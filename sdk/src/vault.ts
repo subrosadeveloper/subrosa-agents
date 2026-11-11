@@ -1,0 +1,39 @@
+// AgentVault helpers: counterfactual address (fund before deploy) and the owner's gasless typed data.
+import { encodeAbiParameters, keccak256, concat, getContractAddress, type Address, type Hex } from "viem";
+
+export interface Policy { agent: Address; agentUntil: bigint; dayCapUsd6: bigint; maxTradeUsd6: bigint; maxSlippageBps: number }
+
+export const cloneInitCode = (impl: Address): Hex =>
+  concat(["0x3d602d80600a3d3981f3363d3d373d3d3d363d73", impl, "0x5af43d82803e903d91602b57fd5bf3"]);
+
+export function vaultAddress(factory: Address, impl: Address, owner: Address, salt: Hex): Address {
+  const s = keccak256(encodeAbiParameters([{ type: "address" }, { type: "bytes32" }], [owner, salt]));
+  return getContractAddress({ opcode: "CREATE2", from: factory, salt: s, bytecodeHash: keccak256(cloneInitCode(impl)) });
+}
+
+export const domain = (factory: Address, chainId: number) => ({ name: "Agent Vaults", version: "1", chainId, verifyingContract: factory });
+
+const PolicyT = [
+  { name: "agent", type: "address" }, { name: "agentUntil", type: "uint64" }, { name: "dayCapUsd6", type: "uint64" },
+  { name: "maxTradeUsd6", type: "uint64" }, { name: "maxSlippageBps", type: "uint16" }] as const;
+
+export const openTypedData = (factory: Address, chainId: number, owner: Address, salt: Hex, policy: Policy, nonce: bigint, deadline: bigint) => ({
+  domain: domain(factory, chainId),
+  types: { Open: [{ name: "owner", type: "address" }, { name: "salt", type: "bytes32" }, { name: "policy", type: "Policy" }, { name: "nonce", type: "uint256" }, { name: "deadline", type: "uint256" }], Policy: PolicyT },
+  primaryType: "Open" as const,
+  message: { owner, salt, policy, nonce, deadline },
+});
+
+export const withdrawTypedData = (factory: Address, chainId: number, vault: Address, token: Address, to: Address, amount: bigint, nonce: bigint, deadline: bigint) => ({
+  domain: domain(factory, chainId),
+  types: { Withdraw: [{ name: "vault", type: "address" }, { name: "token", type: "address" }, { name: "to", type: "address" }, { name: "amount", type: "uint256" }, { name: "nonce", type: "uint256" }, { name: "deadline", type: "uint256" }] },
+  primaryType: "Withdraw" as const,
+  message: { vault, token, to, amount, nonce, deadline },
+});
+
+export const revokeTypedData = (factory: Address, chainId: number, vault: Address, nonce: bigint, deadline: bigint) => ({
+  domain: domain(factory, chainId),
+  types: { Revoke: [{ name: "vault", type: "address" }, { name: "nonce", type: "uint256" }, { name: "deadline", type: "uint256" }] },
+  primaryType: "Revoke" as const,
+  message: { vault, nonce, deadline },
+});

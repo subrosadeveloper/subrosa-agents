@@ -1,0 +1,19 @@
+{
+  "name": "@subrosa-agents/sdk",
+  "version": "0.1.0",
+  "type": "module",
+  "license": "MIT",
+  "main": "src/index.ts",
+  "scripts": {
+    "pretest": "node scripts/compile.mjs",
+    "test": "bun test",
+    "typecheck": "tsc -p ."
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.4",
+    "@types/node": "^26.6.6",
+    "solc": "0.8.28",
+    "typescript": "^7.0.2",
+    "viem": "^2.57.18"
+  }
+}
