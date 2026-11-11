@@ -1,0 +1,13 @@
+# one case-insensitive regex per line; private vocabulary that must never appear in the public backend
+kill criteria
+what not to say
+launch strategy
+tokenomics
+\bKOL\b
+sibling product
+
+# Subrosa private vocabulary
+kill criteria
+SBRS
+W1 \+ (30|60|90)
+desk channel
