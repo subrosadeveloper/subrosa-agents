@@ -1,0 +1,335 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.28;
+
+import {AgentFixture} from "./utils/AgentFixture.sol";
+import {AgentVault} from "../src/AgentVault.sol";
+import {AgentVaultFactory} from "../src/AgentVaultFactory.sol";
+import {AgentRegistry} from "../src/AgentRegistry.sol";
+import {Policy} from "../src/libraries/AgentTypes.sol";
+import {MockSwapAdapter} from "../src/mocks/MockSwapAdapter.sol";
+
+contract AgentVaultTest is AgentFixture {
+    // ───────────────────────────── factory ─────────────────────────────
+
+    function test_address_is_predictable_before_open() public {
+        bytes32 salt = keccak256("strategy-2");
+        address predicted = factory.vaultOf(owner, salt);
+        assertEq(predicted.code.length, 0, "not yet deployed");
+        usdg.mint(predicted, 1e6); // counterfactual funding
+        vm.prank(owner);
+        address v = factory.open(salt, _policy());
+        assertEq(v, predicted, "address");
+        assertEq(usdg.balanceOf(v), 1e6, "pre-funded balance kept");
+        assertEq(AgentVault(v).owner(), owner, "owner");
+    }
+
+    function test_same_salt_different_owner_different_vault() public view {
+        assertTrue(factory.vaultOf(owner, SALT) != factory.vaultOf(attacker, SALT), "owner-bound address");
+        assertEq(factory.vaultOf(owner, SALT), address(vault), "fixture vault");
+    }
+
+    function test_cannot_open_twice_or_reinit() public {
+        Policy memory p = _policy();
+        vm.prank(owner);
+        vm.expectRevert();
+        factory.open(SALT, p);
+        vm.prank(attacker);
+        vm.expectRevert(AgentVault.AlreadyInit.selector);
+        vault.init(attacker, registry, p);
+        AgentVault impl = AgentVault(factory.implementation());
+        vm.expectRevert(AgentVault.AlreadyInit.selector);
+        impl.init(attacker, registry, p);
+    }
+
+    function test_openBySig_gasless_and_no_replay() public {
+        bytes32 salt = keccak256("relayed");
+        Policy memory p = _policy();
+        uint256 deadline = block.timestamp + 1 hours;
+        bytes32 sh = keccak256(
+            abi.encode(factory.OPEN_TYPEHASH(), owner, salt, factory.policyHash(p), factory.nonces(owner), deadline)
+        );
+        bytes memory sig = _sig(ownerPk, factory.digest(sh));
+        vm.prank(relayer);
+        address v = factory.openBySig(owner, salt, p, deadline, sig);
+        assertEq(AgentVault(v).owner(), owner, "owner is signer, not relayer");
+        vm.prank(relayer);
+        vm.expectRevert();
+        factory.openBySig(owner, salt, p, deadline, sig);
+    }
+
+    function test_openBySig_rejects_tampered_policy() public {
+        bytes32 salt = keccak256("tamper");
+        Policy memory p = _policy();
+        uint256 deadline = block.timestamp + 1 hours;
+        bytes32 sh = keccak256(
+            abi.encode(factory.OPEN_TYPEHASH(), owner, salt, factory.policyHash(p), factory.nonces(owner), deadline)
+        );
+        bytes memory sig = _sig(ownerPk, factory.digest(sh));
+        p.dayCapUsd6 = 1_000_000e6; // relayer inflates the cap
+        p.maxTradeUsd6 = 1_000_000e6;
+        vm.prank(relayer);
+        vm.expectRevert(AgentVaultFactory.BadSigner.selector);
+        factory.openBySig(owner, salt, p, deadline, sig);
+    }
+
+    // ───────────────────────────── agent swaps ─────────────────────────────
+
+    function test_agent_swaps_within_policy() public {
+        vm.prank(agent);
+        uint256 got = vault.swap(address(adapter), address(usdg), address(nvda), 1_000e6, "");
+        assertEq(got, 5e18, "1000 USDG -> 5 NVDA at $200");
+        assertEq(usdg.balanceOf(address(vault)), 19_000e6, "spent");
+        assertEq(usdg.allowance(address(vault), address(adapter)), 0, "approval reset");
+        assertEq(vault.headroomUsd6(), 9_000e6, "headroom");
+    }
+
+    function test_round_trip_back_to_usdg() public {
+        vm.prank(agent);
+        vault.swap(address(adapter), address(usdg), address(nvda), 1_000e6, "");
+        vm.prank(agent);
+        uint256 back = vault.swap(address(adapter), address(nvda), address(usdg), 5e18, "");
+        assertEq(back, 1_000e6, "back to USDG");
+        assertEq(vault.headroomUsd6(), 8_000e6, "both legs count");
+    }
+
+    function test_slippage_floor_is_oracle_based() public {
+        adapter.setMode(MockSwapAdapter.Mode.Underpay);
+        vm.prank(agent);
+        vm.expectRevert(AgentVault.Slippage.selector);
+        vault.swap(address(adapter), address(usdg), address(nvda), 1_000e6, "");
+        // a quote 1% worse passes, 1.01% worse fails (slippage 100 bps)
+        adapter.setMode(MockSwapAdapter.Mode.Honest);
+        adapter.setRate(address(usdg), address(nvda), 495e25); // exactly -1%
+        vm.prank(agent);
+        vault.swap(address(adapter), address(usdg), address(nvda), 1_000e6, "");
+        adapter.setRate(address(usdg), address(nvda), 4949e24); // -1.02%
+        vm.prank(agent);
+        vm.expectRevert(AgentVault.Slippage.selector);
+        vault.swap(address(adapter), address(usdg), address(nvda), 1_000e6, "");
+    }
+
+    function test_oracle_moves_floor_not_agent() public {
+        nvdaFeed.pushNow(100e8); // NVDA halves on the oracle; the old 5e27 adapter rate now underpays 2x
+        vm.prank(agent);
+        vm.expectRevert(AgentVault.Slippage.selector);
+        vault.swap(address(adapter), address(usdg), address(nvda), 1_000e6, "");
+    }
+
+    function test_partial_pull_is_fine_but_counted_on_actual() public {
+        adapter.setMode(MockSwapAdapter.Mode.PullLess);
+        vm.prank(agent);
+        vm.expectRevert(AgentVault.Slippage.selector); // got half the minOut for the declared input
+        vault.swap(address(adapter), address(usdg), address(nvda), 1_000e6, "");
+    }
+
+    function test_trade_and_day_caps() public {
+        vm.prank(agent);
+        vm.expectRevert(AgentVault.TradeTooLarge.selector);
+        vault.swap(address(adapter), address(usdg), address(nvda), 5_001e6, "");
+        vm.prank(agent);
+        vault.swap(address(adapter), address(usdg), address(nvda), 5_000e6, "");
+        vm.prank(agent);
+        vault.swap(address(adapter), address(usdg), address(nvda), 5_000e6, "");
+        vm.prank(agent);
+        vm.expectRevert(AgentVault.DayCapHit.selector);
+        vault.swap(address(adapter), address(usdg), address(nvda), 1e6, "");
+        // next UTC day the cap resets
+        vm.warp(block.timestamp + 1 days);
+        nvdaFeed.pushNow(200e8);
+        vm.prank(agent);
+        vault.swap(address(adapter), address(usdg), address(nvda), 1_000e6, "");
+    }
+
+    function test_only_live_agent() public {
+        vm.prank(attacker);
+        vm.expectRevert(AgentVault.NotAgent.selector);
+        vault.swap(address(adapter), address(usdg), address(nvda), 1e6, "");
+        vm.prank(owner); // the owner is not the agent either
+        vm.expectRevert(AgentVault.NotAgent.selector);
+        vault.swap(address(adapter), address(usdg), address(nvda), 1e6, "");
+        vm.warp(block.timestamp + 31 days);
+        nvdaFeed.pushNow(200e8);
+        vm.prank(agent);
+        vm.expectRevert(AgentVault.AgentExpired.selector);
+        vault.swap(address(adapter), address(usdg), address(nvda), 1e6, "");
+    }
+
+    function test_unlisted_adapter_or_token() public {
+        MockSwapAdapter rogue = new MockSwapAdapter();
+        vm.prank(agent);
+        vm.expectRevert(AgentVault.NotAdapter.selector);
+        vault.swap(address(rogue), address(usdg), address(nvda), 1e6, "");
+        vm.prank(agent);
+        vm.expectRevert(AgentRegistry.NotListed.selector);
+        vault.swap(address(adapter), address(usdg), address(rogue), 1e6, "");
+    }
+
+    function test_stale_feed_stops_stock_trading() public {
+        vm.warp(block.timestamp + 27 hours); // weekend-style gap on a 24/5 feed
+        vm.prank(agent);
+        vm.expectRevert(AgentRegistry.Stale.selector);
+        vault.swap(address(adapter), address(usdg), address(nvda), 1e6, "");
+    }
+
+    function test_corporate_action_window_blocks_trading() public {
+        nvda.schedule(2e18, block.timestamp + 12 hours); // 2:1 split tomorrow morning
+        vm.prank(agent);
+        vm.expectRevert(AgentRegistry.CorporateAction.selector);
+        vault.swap(address(adapter), address(usdg), address(nvda), 1e6, "");
+    }
+
+    function test_adapter_cannot_reenter_or_steal() public {
+        adapter.setMode(MockSwapAdapter.Mode.Reenter);
+        vm.prank(agent);
+        vm.expectRevert();
+        vault.swap(address(adapter), address(usdg), address(nvda), 1e6, "");
+        adapter.setMode(MockSwapAdapter.Mode.Steal);
+        vm.prank(agent);
+        vm.expectRevert();
+        vault.swap(address(adapter), address(usdg), address(nvda), 1e6, "");
+        assertEq(usdg.balanceOf(address(vault)), 20_000e6, "untouched");
+    }
+
+    function test_registry_removal_is_instant() public {
+        vm.prank(safe);
+        registry.removeAdapter(address(adapter));
+        vm.prank(agent);
+        vm.expectRevert(AgentVault.NotAdapter.selector);
+        vault.swap(address(adapter), address(usdg), address(nvda), 1e6, "");
+    }
+
+    // ───────────────────────────── venue funding ─────────────────────────────
+
+    function test_venue_funding_only_to_owner_account() public {
+        vm.prank(agent);
+        vm.expectRevert(AgentVault.NoVenueAccount.selector);
+        vault.fundVenue(address(venue), address(usdg), 1_000e6);
+        vm.prank(agent); // agent cannot set the destination
+        vm.expectRevert(AgentVault.NotOwner.selector);
+        vault.setVenueAccount(address(venue), bytes32(uint256(0xBAD)));
+        vm.prank(owner);
+        vault.setVenueAccount(address(venue), ACCT);
+        vm.prank(agent);
+        vault.fundVenue(address(venue), address(usdg), 1_000e6);
+        assertEq(venue.credited(ACCT, address(usdg)), 1_000e6, "credited to owner account");
+        assertEq(vault.headroomUsd6(), 9_000e6, "counts toward day cap");
+    }
+
+    function test_venue_greedy_gateway_reverts() public {
+        vm.prank(owner);
+        vault.setVenueAccount(address(venue), ACCT);
+        venue.setGreedy(true);
+        vm.prank(agent);
+        vm.expectRevert();
+        vault.fundVenue(address(venue), address(usdg), 1_000e6);
+    }
+
+    function test_unlisted_venue() public {
+        vm.prank(owner);
+        vault.setVenueAccount(address(0x1234), ACCT);
+        vm.prank(agent);
+        vm.expectRevert(AgentVault.NotVenue.selector);
+        vault.fundVenue(address(0x1234), address(usdg), 1e6);
+    }
+
+    // ───────────────────────────── exit is never gated ─────────────────────────────
+
+    function test_owner_withdraws_anytime_agent_never() public {
+        vm.prank(agent);
+        vm.expectRevert(AgentVault.NotOwner.selector);
+        vault.withdraw(address(usdg), agent, 1);
+        vm.prank(safe); // brand Safe has no path either
+        vm.expectRevert(AgentVault.NotOwner.selector);
+        vault.withdraw(address(usdg), safe, 1);
+        // registry delists everything and feeds die: exit still works
+        vm.startPrank(safe);
+        registry.delistAsset(address(usdg));
+        registry.removeAdapter(address(adapter));
+        vm.stopPrank();
+        vm.warp(block.timestamp + 365 days);
+        vm.prank(owner);
+        vault.withdraw(address(usdg), owner, type(uint256).max);
+        assertEq(usdg.balanceOf(owner), 20_000e6, "full exit");
+    }
+
+    function test_revoke_kills_agent() public {
+        vm.prank(owner);
+        vault.revoke();
+        assertFalse(vault.agentLive(), "dead");
+        vm.prank(agent);
+        vm.expectRevert(AgentVault.NotAgent.selector);
+        vault.swap(address(adapter), address(usdg), address(nvda), 1e6, "");
+    }
+
+    function test_withdrawBySig_and_replay() public {
+        uint256 deadline = block.timestamp + 1 hours;
+        bytes32 sh = keccak256(
+            abi.encode(
+                factory.WITHDRAW_TYPEHASH(), address(vault), address(usdg), owner, 500e6, factory.nonces(owner), deadline
+            )
+        );
+        bytes memory sig = _sig(ownerPk, factory.digest(sh));
+        vm.prank(relayer);
+        factory.withdrawBySig(address(vault), address(usdg), owner, 500e6, deadline, sig);
+        assertEq(usdg.balanceOf(owner), 500e6, "relayed exit");
+        vm.prank(relayer);
+        vm.expectRevert(AgentVaultFactory.BadSigner.selector); // nonce moved on
+        factory.withdrawBySig(address(vault), address(usdg), owner, 500e6, deadline, sig);
+    }
+
+    function test_withdrawBySig_cannot_redirect() public {
+        uint256 deadline = block.timestamp + 1 hours;
+        bytes32 sh = keccak256(
+            abi.encode(
+                factory.WITHDRAW_TYPEHASH(), address(vault), address(usdg), owner, 500e6, factory.nonces(owner), deadline
+            )
+        );
+        bytes memory sig = _sig(ownerPk, factory.digest(sh));
+        vm.prank(relayer);
+        vm.expectRevert(AgentVaultFactory.BadSigner.selector);
+        factory.withdrawBySig(address(vault), address(usdg), relayer, 500e6, deadline, sig);
+        vm.warp(deadline + 1);
+        vm.prank(relayer);
+        vm.expectRevert(AgentVaultFactory.Expired.selector);
+        factory.withdrawBySig(address(vault), address(usdg), owner, 500e6, deadline, sig);
+    }
+
+    function test_revokeBySig() public {
+        uint256 deadline = block.timestamp + 1 hours;
+        bytes32 sh = keccak256(abi.encode(factory.REVOKE_TYPEHASH(), address(vault), factory.nonces(owner), deadline));
+        bytes memory sig = _sig(ownerPk, factory.digest(sh));
+        vm.prank(relayer);
+        factory.revokeBySig(address(vault), deadline, sig);
+        assertFalse(vault.agentLive(), "revoked by relay");
+    }
+
+    function test_bad_policy_rejected() public {
+        Policy memory p = _policy();
+        p.maxSlippageBps = 2_001;
+        vm.prank(owner);
+        vm.expectRevert(AgentVault.BadPolicy.selector);
+        vault.setPolicy(p);
+        p = _policy();
+        p.maxTradeUsd6 = p.dayCapUsd6 + 1;
+        vm.prank(owner);
+        vm.expectRevert(AgentVault.BadPolicy.selector);
+        vault.setPolicy(p);
+    }
+
+    // ───────────────────────────── fuzz ─────────────────────────────
+
+    /// The agent can never move more than the day cap in one UTC day, whatever sequence of sizes it tries.
+    function testFuzz_day_cap_holds(uint256 a, uint256 b, uint256 c) public {
+        uint256[3] memory sizes = [bound(a, 1, 6_000e6), bound(b, 1, 6_000e6), bound(c, 1, 6_000e6)];
+        uint256 moved;
+        for (uint256 i; i < 3; ++i) {
+            vm.prank(agent);
+            (bool ok,) = address(vault).call(
+                abi.encodeCall(AgentVault.swap, (address(adapter), address(usdg), address(nvda), sizes[i], ""))
+            );
+            if (ok) moved += sizes[i];
+        }
+        assertTrue(moved <= 10_000e6, "cap held");
+        assertEq(20_000e6 - usdg.balanceOf(address(vault)), moved, "accounting");
+    }
+}

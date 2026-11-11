@@ -1,0 +1,115 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.28;
+
+import {AgentFixture} from "./utils/AgentFixture.sol";
+import {AgentRegistry} from "../src/AgentRegistry.sol";
+import {Asset} from "../src/libraries/AgentTypes.sol";
+import {MockAggregator} from "../src/mocks/MockAggregator.sol";
+import {MockStock} from "../src/mocks/MockStock.sol";
+
+contract AgentRegistryTest is AgentFixture {
+    function test_adding_power_waits() public {
+        address a2 = address(0xADA);
+        vm.prank(safe);
+        registry.queueAdapter(a2);
+        vm.expectRevert(AgentRegistry.TooEarly.selector);
+        registry.applyAdapter(a2);
+        vm.warp(block.timestamp + 1 days);
+        registry.applyAdapter(a2); // anyone can apply once due
+        assertTrue(registry.isAdapter(a2), "live");
+    }
+
+    function test_only_owner_queues() public {
+        vm.prank(attacker);
+        vm.expectRevert();
+        registry.queueAdapter(attacker);
+        vm.prank(attacker);
+        vm.expectRevert();
+        registry.removeAdapter(address(adapter));
+    }
+
+    function test_removal_cancels_pending() public {
+        address a2 = address(0xADA);
+        vm.startPrank(safe);
+        registry.queueAdapter(a2);
+        registry.removeAdapter(a2);
+        vm.stopPrank();
+        vm.warp(block.timestamp + 1 days);
+        vm.expectRevert(AgentRegistry.NotQueued.selector);
+        registry.applyAdapter(a2);
+    }
+
+    function test_asset_needs_feed_unless_fixed() public {
+        vm.prank(safe);
+        vm.expectRevert(AgentRegistry.BadAsset.selector);
+        registry.queueAsset(address(0xA55E7), Asset(true, false, true, true, 18, 0, 0, address(0)));
+    }
+
+    function test_delay_change_is_timelocked() public {
+        vm.prank(safe);
+        registry.queueDelay(2 days);
+        vm.expectRevert(AgentRegistry.TooEarly.selector);
+        registry.applyDelay();
+        vm.warp(block.timestamp + 1 days);
+        registry.applyDelay();
+        assertEq(registry.delay(), 2 days, "delay");
+        vm.prank(safe);
+        vm.expectRevert(AgentRegistry.BadDelay.selector);
+        registry.queueDelay(1 hours);
+    }
+
+    function test_prices_and_multiplier_handling() public {
+        assertEq(registry.priceUsd18(address(usdg)), 1e18, "USDG fixed");
+        assertEq(registry.valueUsd6(address(usdg), 123e6), 123e6, "USDG value");
+        assertEq(registry.priceUsd18(address(nvda)), 200e18, "NVDA");
+        assertEq(registry.valueUsd6(address(nvda), 5e18), 1_000e6, "5 NVDA");
+        // embedded feed: multiplier on the token changes nothing
+        nvda.setMultiplier(2e18);
+        assertEq(registry.priceUsd18(address(nvda)), 200e18, "embedded feed ignores token multiplier");
+        // non-embedded feed: price per raw token scales with the multiplier
+        tsla.setMultiplier(15e17);
+        assertEq(registry.priceUsd18(address(tsla)), 600e18, "TSLA x1.5");
+        assertEq(registry.amountForUsd6(address(tsla), 600e6), 1e18, "inverse");
+    }
+
+    function test_bad_and_future_prices() public {
+        nvdaFeed.pushNow(0);
+        vm.expectRevert(AgentRegistry.BadPrice.selector);
+        registry.priceUsd18(address(nvda));
+        nvdaFeed.push(200e8, block.timestamp + 10);
+        vm.expectRevert(AgentRegistry.Stale.selector);
+        registry.priceUsd18(address(nvda));
+    }
+
+    function test_corporate_action_window_edges() public {
+        uint256 at = block.timestamp + 3 days;
+        nvda.schedule(2e18, at);
+        registry.priceUsd18(address(nvda)); // 3 days out: fine (guard is 1 day)
+        vm.warp(at - 1 days - 1);
+        nvdaFeed.pushNow(200e8);
+        registry.priceUsd18(address(nvda));
+        vm.warp(at - 1 days);
+        nvdaFeed.pushNow(200e8);
+        vm.expectRevert(AgentRegistry.CorporateAction.selector);
+        registry.priceUsd18(address(nvda));
+        vm.warp(at + 1 days + 1);
+        nvdaFeed.pushNow(200e8);
+        registry.priceUsd18(address(nvda)); // past the window
+    }
+
+    function test_delist_is_instant() public {
+        vm.prank(safe);
+        registry.delistAsset(address(nvda));
+        vm.expectRevert(AgentRegistry.NotListed.selector);
+        registry.priceUsd18(address(nvda));
+    }
+
+    function testFuzz_value_roundtrip(uint256 usd, uint256 px) public {
+        usd = bound(usd, 1e6, 1e12);
+        px = bound(px, 1e8, 1e13); // $1 .. $100k
+        nvdaFeed.pushNow(int256(px));
+        uint256 amt = registry.amountForUsd6(address(nvda), usd);
+        uint256 back = registry.valueUsd6(address(nvda), amt);
+        assertTrue(back <= usd && usd - back <= 1, "round down, within 1 micro-dollar");
+    }
+}
