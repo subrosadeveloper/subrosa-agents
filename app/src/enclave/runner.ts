@@ -52,6 +52,10 @@ export interface FeedSnapshot {
   venueTimeMs?: Partial<Record<AgentVenue, number>>;
   /** D32: stock token uiMultipliers (symbol -> multiplier), so protect re-bases its high after a split. */
   multipliers?: Record<string, number>;
+  /** Board line 79: when each multiplier took (or takes) effect, epoch ms; 0 = never changed. */
+  multiplierEffectiveAt?: Record<string, number>;
+  /** Board line 79: highs, holdings and multipliers come from the market feed; a stock missing one gets nothing new. */
+  strict?: boolean;
   /** Price feed (todo 19): a reason when `symbol` has no fresh, venue-matched quote for new risk; null to allow.
    *  Never consulted for reduce-only intents, so a stale price never holds back a close. */
   refuseNewRisk?: (venue: AgentVenue, symbol: string) => string | null;
@@ -306,7 +310,7 @@ export class Runner {
 
     if (m.mandate && feed) {
       const view = { nowMs, prices: feed.prices, highs20d: feed.highs20d, stockExposureUsd: feed.stockExposureUsd, positions: this.bookPositions(m), weekSpentUsd: m.weekSpentUsd,
-        ...(feed.multipliers ? { multipliers: feed.multipliers } : {}) };
+        ...(feed.multipliers ? { multipliers: feed.multipliers } : {}), ...(feed.strict ? { strict: true } : {}) };
       for (const r of this.ruleSet(m)) {
         const prev = m.ruleState[r.id] ?? r.initial();
         const out = r.evaluate(view, prev);

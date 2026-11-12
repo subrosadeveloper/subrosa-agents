@@ -16,6 +16,9 @@ export interface MarketView {
   weekSpentUsd: number;
   /** D32: each stock token's current uiMultiplier (split factor), when the feed knows it. */
   multipliers?: Record<string, number>;
+  /** Board line 79: the view comes from the market feed. A stock without a 20-day high, a holding (protect) or a
+   *  multiplier then gets no new position, and a missing holding is never read as zero. Closes are never held back. */
+  strict?: boolean;
 }
 
 export type Json = null | boolean | number | string | Json[] | { [k: string]: Json };
@@ -110,16 +113,21 @@ function protect(id: string, p: ProtectParams, stock: string, venue: PerpVenue):
       let high0 = s.high as number;
       const seen: RuleState = finitePos(mult) ? { mult } : finitePos(s.mult) ? { mult: s.mult } : {};
       if (finitePos(mult) && finitePos(s.mult) && mult !== s.mult) high0 = high0 * (s.mult / mult);
-      const high = Math.max(high0, price);
+      // the reference is the higher of the high since the mandate started and the feed's 20-day high (current basis)
+      const h20 = v.highs20d?.[stock];
+      const high = Math.max(high0, price, finitePos(h20) ? h20 : 0);
+      const known = typeof v.stockExposureUsd[stock] === "number" && Number.isFinite(v.stockExposureUsd[stock]);
       const exposure = finitePos(v.stockExposureUsd[stock]) ? v.stockExposureUsd[stock] : 0;
+      // fail closed (strict view): nothing new without a 20-day high, a holding and a multiplier for this stock
+      const complete = !v.strict || (finitePos(h20) && known && finitePos(mult));
       if (s.hedged) {
-        // recovered above high x (1 - drop/2), or nothing left to protect
-        if (price * 200 > high * (200 - p.dropPct) || exposure <= 0) {
+        // recovered above high x (1 - drop/2), or nothing left to protect (a holding that could not be read is not zero)
+        if (price * 200 > high * (200 - p.dropPct) || (exposure <= 0 && (known || !v.strict))) {
           return { intents: [closeShort(venue, stock, heldOn(v.positions, venue, stock), s.notional as number)], next: { high, hedged: false, notional: 0, closing: true, ...seen } };
         }
         return { intents: [], next: { ...s, high, ...seen } };
       }
-      if (exposure > 0 && price * 100 <= high * (100 - p.dropPct)) {
+      if (complete && exposure > 0 && price * 100 <= high * (100 - p.dropPct)) {
         const usd = cents(p.coverRatio * exposure);
         if (usd > 0) return { intents: [open(venue, stock, "short", usd)], next: { high, hedged: true, notional: usd, ...seen } };
       }
@@ -145,6 +153,7 @@ function quietDip(id: string, p: QuietDipParams): Rule {
         if (remaining < p.weeklyLimitUsd * PIECE_MIN_FRAC) break;
         const price = v.prices[stock], high = v.highs20d[stock];
         if (!finitePos(price) || !finitePos(high)) continue;
+        if (v.strict && !finitePos(v.multipliers?.[stock])) continue; // fail closed: basis of the high unknown
         if (last[stock] !== undefined && v.nowMs - last[stock] < PIECE_GAP_MS) continue;
         if (price * 100 > high * (100 - p.dipPct)) continue;
         const usd = cents(Math.min(p.weeklyLimitUsd * PIECE_MAX_FRAC, remaining));

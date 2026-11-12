@@ -8,6 +8,7 @@ import { QuoteBook } from "./book";
 import { makePacer } from "./http";
 import { ARCUS_URL, CHAINLINK_MAINNET, HL_URL, RHC_RPC, readArcus, readChainlink, readHl } from "./sources";
 import type { OrderVenue, PriceBook, PriceConfig, Quote } from "./types";
+import type { MarketState } from "./market";
 
 export const FEED_LOG_ID = "price-feed";
 
@@ -118,18 +119,23 @@ export function bookFromLog(entries: ReplayEntry[], limits?: PriceConfig["limits
 // ---------- the runner's one reading point ----------
 /** Feeds for the runner. Prices for the rules are reduce prices (R4: a close is never held back for age);
  *  `refuseNewRisk` is what holds back opening orders without a fresh, venue-matched quote (R1-R3, R8).
- *  `base` supplies what this feed does not (20-day highs, held Stock Token exposure). */
-export function priceFeeds(book: PriceBook & { check?: QuoteBook["check"] }, network: PriceConfig["network"], symbols: string[], base?: Feeds): Feeds {
+ *  `base` supplies what this feed does not (20-day highs, held Stock Token exposure). With `market` (board line 79)
+ *  highs, holdings (x the reduce price) and multipliers come from the market state instead, and the view is strict:
+ *  a stock missing any of them gets no new position from protect or quiet dip. */
+export function priceFeeds(book: PriceBook & { check?: QuoteBook["check"] }, network: PriceConfig["network"], symbols: string[], base?: Feeds,
+  market?: { state: MarketState; watch?(master: string): void }): Feeds {
   return {
     async snapshot(masterId, nowMs): Promise<FeedSnapshot> {
       const b = base ? await base.snapshot(masterId, nowMs) : { prices: {}, highs20d: {}, stockExposureUsd: {} };
       const prices: Record<string, number> = {};
       for (const s of symbols) {
         const q = book.forReduce(s, nowMs, firstVenueListing(network, s) as OrderVenue | undefined);
-        if (q) prices[s] = q.px;
+        if (q) prices[s] = market ? market.state.rebasePx(s, q.px, q.tsMs, nowMs) : q.px;
       }
+      market?.watch?.(masterId);
+      const md = market ? market.state.view(masterId, symbols, nowMs, prices) : {};
       return {
-        ...b, prices,
+        ...b, ...md, prices,
         refuseNewRisk: (venue: AgentVenue, symbol: string) => {
           if (venue !== "hl-tradexyz" && venue !== "arcus") return `no_price_source ${symbol} ${venue}`;
           if (book.check) { const v = book.check(symbol, nowMs, venue); return v.ok ? null : v.reason; }
