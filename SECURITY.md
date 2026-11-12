@@ -54,3 +54,14 @@ contract, the steps to reproduce and the impact. We will acknowledge the report 
    why the vault and venue rules, not the enclave, carry the safety claim.
 6. Weekend prices. The 24/5 equity feeds go stale at weekends. Spot swaps stop; exits are unaffected.
 7. No external audit yet.
+8. Relayer allowance ceiling (pre-funded vaults). All relayer-paid exits share one daily gas ceiling. Vaults that held a
+   listed token before 00:00 UTC count as established, so an attacker who parks real tokens in many vaults can use up
+   the ceiling for a day. Cost to the attacker: the parked capital; the ceiling and an alert bound it. When it is used up,
+   honest users get "send this signature yourself" (the same signature works from their own wallet) and a revoke of a
+   live agent is still always relayed. No funds can be taken or locked.
+9. Enclave state rollback. Whoever runs the enclave host can restore an older copy of its sealed state (there is no
+   monotonic counter yet). This can replay an older agent state or link record; it cannot move funds (agent keys cannot
+   withdraw, and the vault and venue limits still apply). Planned fix: a monotonic counter in the dstack key service.
+10. Enclave image digests. The compose file names image tags, not digests, until the first image is built. Digests are
+   pinned in the compose file at the first build, before any attestation is published; an unpinned build is never
+   given keys.
