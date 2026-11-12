@@ -15,6 +15,7 @@ export interface Limits {
   exitPendingPerOwner: number; // queued + sent items of one owner, any kind, beyond which a new exit is not relayed
   openPendingPerOwner: number; // queued + sent items of one owner beyond which a new open/venueAccount is refused
   bodyMaxBytes: number;
+  gasPerHour: number; gasPerDay: number; // global relayed-gas budget (gas units); opens may use half of it
 }
 
 export const DEFAULT_LIMITS: Limits = {
@@ -25,6 +26,7 @@ export const DEFAULT_LIMITS: Limits = {
   exitPendingPerOwner: 8,
   openPendingPerOwner: 3,
   bodyMaxBytes: 8192,
+  gasPerHour: 60_000_000, gasPerDay: 600_000_000,
 };
 
 /** Token buckets keyed by an opaque string. Bounded: idle (full) buckets are dropped first when the map is full. */

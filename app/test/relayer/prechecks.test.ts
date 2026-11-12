@@ -45,10 +45,10 @@ test("R2 eth_call simulation reverts -> sim_revert", async () => {
   const r = relayer(ch, s, { account: hw.account });
   const o = newOwner();
   const vault = await openDirect(ch, s, o);
-  // the vault holds no tokens: the transfer reverts in simulation
+  // the vault holds no tokens: refused before simulation as moving nothing (r2-relayer-01), with the self-submit hint
   const req = await signWithdraw(o, s, vault, s.token, o.address, 5n, await nonceOf(ch, s, o.address), await deadline(ch));
   const res = await post(r, req);
-  expect(res.status).toBe(400); expect(res.json.code).toBe("sim_revert");
+  expect(res.status).toBe(400); expect(res.json.code).toBe("no_value"); expect(res.json.hint).toBe("self-submit");
   // opening the same salt twice: the vault exists, simulation reverts
   const again = await signOpen(o, s, salt("v1"), policy(o.address), await nonceOf(ch, s, o.address), await deadline(ch));
   expect((await post(r, again)).json.code).toBe("sim_revert");

@@ -17,7 +17,7 @@ import { promNum, runwayFrom, type Mined } from "./runway";
 
 export type State = "queued" | "sent" | "mined" | "failed";
 export type Lane = "exit" | "open";
-export type Code = "bad_sig" | "expired" | "nonce_used" | "sim_revert" | "bad_args" | "busy" | "not_relayed" | "too_costly" | "rpc_down";
+export type Code = "bad_sig" | "expired" | "nonce_used" | "sim_revert" | "bad_args" | "busy" | "not_relayed" | "too_costly" | "rpc_down" | "no_value";
 
 export interface Item {
   id: Hex; kind: Kind; lane: Lane; data: Hex; gas: bigint;
@@ -26,6 +26,7 @@ export interface Item {
   fees?: { maxFeePerGas: bigint; maxPriorityFeePerGas: bigint }; sentAt?: number;
   raw?: Hex; ambiguous?: boolean; attempts?: number; // r1-relayer-04: the signed bytes, kept for rebroadcast
   inFlight?: boolean; // r2-relayer-02: picked and inside send(); out of its lane but not lost
+  moves?: { vault: Address; token: Address; amount: bigint }; // a withdraw's value, counted against later ones
 }
 
 export interface RelayerConfig {
@@ -58,6 +59,11 @@ const REGISTRY_ABI = [
 ] as const;
 const NONCE_LOOKBACK = 4n; // bounded: each step is one signature recovery on the event loop (r1-relayer-03)
 const ZERO = "0x0000000000000000000000000000000000000000";
+const ERC20_ABI = [
+  { type: "function", name: "balanceOf", stateMutability: "view", inputs: [{ type: "address" }], outputs: [{ type: "uint256" }] },
+] as const;
+const MAX_UINT = 2n ** 256n - 1n;
+const HOUR_MS = 3_600_000, DAY_MS = 86_400_000;
 const VAULT_ABI = [
   { type: "function", name: "policy", stateMutability: "view", inputs: [], outputs: [
     { name: "agent", type: "address" }, { name: "agentUntil", type: "uint64" }, { name: "dayCapUsd6", type: "uint64" },
@@ -96,6 +102,25 @@ export function createRelayer(cfg: RelayerConfig) {
     exitIp: new Buckets(lim.exitPerIp, now), exitVault: new Buckets(lim.exitPerVault, now),
     openIp: new Buckets(lim.openPerIp, now), openOwner: new Buckets(lim.openPerOwner, now),
   };
+
+  // r2-relayer-01: one global relayed-gas budget per hour and per day, charged with each queued item's gas limit.
+  // Opens may use only half of it, so exits always have the rest. Past it an exit is answered with the self-submit
+  // hint (the same signature works on chain from any address), never refused outright, and ops get one alert.
+  const spentLog: { at: number; gas: number }[] = [];
+  let overAlerted = false;
+  function spent(): { hour: number; day: number } {
+    const t = now();
+    while (spentLog.length && spentLog[0].at <= t - DAY_MS) spentLog.shift();
+    let hour = 0, day = 0;
+    for (const e of spentLog) { day += e.gas; if (e.at > t - HOUR_MS) hour += e.gas; }
+    return { hour, day };
+  }
+  function budgetFits(gas: bigint, exit: boolean): boolean {
+    const share = exit ? 1 : 0.5;
+    const s = spent(), g = Number(gas);
+    return s.hour + g <= lim.gasPerHour * share && s.day + g <= lim.gasPerDay * share;
+  }
+  function charge(gas: bigint) { spentLog.push({ at: now(), gas: Number(gas) }); }
 
   const read = (functionName: "nonces" | "ownerOf", a: Address) =>
     pub.readContract({ address: cfg.factory, abi: FACTORY_ABI, functionName, args: [a] }) as Promise<any>;
@@ -163,6 +188,23 @@ export function createRelayer(cfg: RelayerConfig) {
     if (kind === "withdraw" && (args as any).amount === 0n) return { code: "bad_args", detail: "amount is 0; nothing to withdraw" };
     if (kind === "withdraw" && !(await listed((args as any).token)))
       return { code: "not_relayed", detail: "the relayer pays only for withdrawals of listed tokens; send this signature yourself" };
+    // r2-relayer-01: the relayer pays only for a withdraw that moves value now. MAX on an empty vault, an amount above
+    // what the vault will hold once this owner's earlier withdraws land, or a transfer back to the vault itself move
+    // nothing. The owner can still send such a signature on chain; the relayer just does not pay for it.
+    let moves: Item["moves"];
+    if (kind === "withdraw") {
+      const a = args as any;
+      const vault = getAddress(a.vault), token = getAddress(a.token);
+      if (getAddress(a.to) === vault) return { code: "no_value", detail: "this sends the tokens back to the vault itself; nothing moves" };
+      let avail = (await pub.readContract({ address: token, abi: ERC20_ABI, functionName: "balanceOf", args: [vault] })) as bigint;
+      for (const p of items.values()) {
+        if (!p.moves || (p.state !== "queued" && p.state !== "sent") || p.moves.vault !== vault || p.moves.token !== token) continue;
+        avail = p.moves.amount === MAX_UINT || p.moves.amount >= avail ? 0n : avail - p.moves.amount;
+      }
+      if (avail === 0n) return { code: "no_value", detail: "the vault holds none of this token once earlier withdraws land; nothing to move" };
+      if (a.amount !== MAX_UINT && a.amount > avail) return { code: "no_value", detail: "amount is above what the vault holds; nothing would move" };
+      moves = { vault, token, amount: a.amount };
+    }
     if (kind === "revoke" && !deferred) {
       const p = (await pub.readContract({ address: (args as any).vault, abi: VAULT_ABI, functionName: "policy" })) as readonly unknown[];
       if (String(p[0]).toLowerCase() === ZERO) return { code: "bad_args", detail: "this vault has no agent to revoke" };
@@ -178,16 +220,43 @@ export function createRelayer(cfg: RelayerConfig) {
       }
       if (gas > caps[kind]) return { code: "too_costly", detail: "this action needs more gas than the relayer pays; send this signature yourself" };
     }
-    return { id, kind, lane: isExit(kind) ? "exit" : "open", data, gas, owner, ownerNonce: n + k, deferred, state: "queued", hashes: [] };
+    return { id, kind, lane: isExit(kind) ? "exit" : "open", data, gas, owner, ownerNonce: n + k, deferred, state: "queued", hashes: [], ...(moves ? { moves } : {}) };
+  }
+
+  // r2-relayer-01: the exit lane is served round-robin per owner. The next exit is the earliest one of the owner who
+  // was served longest ago (never served counts as oldest), so one owner's backlog never sits in front of another's.
+  // Within one owner the lane order (their nonce order) is kept.
+  const served = new Map<string, number>();
+  let serveSeq = 0;
+  function nextExit(): number {
+    let best = -1, bestAt = Infinity;
+    const seen = new Set<string>();
+    for (let i = 0; i < lanes.exit.length; i++) {
+      const o = lanes.exit[i].owner.toLowerCase();
+      if (seen.has(o)) continue;
+      seen.add(o);
+      const at = served.get(o) ?? -1;
+      if (at < bestAt) { bestAt = at; best = i; }
+    }
+    return best;
+  }
+  function markServed(owner: Address) {
+    served.set(owner.toLowerCase(), ++serveSeq);
+    if (served.size > 50_000) { // bounded: forget the owners served longest ago
+      const cut = serveSeq - 25_000;
+      for (const [k, v] of served) if (v < cut) served.delete(k);
+    }
   }
 
   /** Next item to send. Exit lane first, always; an exit's earlier same-owner open-lane action is pulled forward. */
   function pick(feeOk: boolean): Item | undefined {
-    const ex = lanes.exit[0];
-    if (ex) {
+    const i = nextExit();
+    if (i >= 0) {
+      const ex = lanes.exit[i];
+      markServed(ex.owner);
       const dep = lanes.open.findIndex((o) => o.owner === ex.owner && o.ownerNonce < ex.ownerNonce);
       if (dep >= 0) return lanes.open.splice(dep, 1)[0];
-      return lanes.exit.shift();
+      return lanes.exit.splice(i, 1)[0];
     }
     return feeOk ? lanes.open.shift() : undefined;
   }
@@ -412,6 +481,8 @@ export function createRelayer(cfg: RelayerConfig) {
       "# HELP relayer_runway_low 1 when runway is under 7 days.", "# TYPE relayer_runway_low gauge", `relayer_runway_low ${r.low ? 1 : 0}`,
       "# HELP relayer_queue_depth Items waiting to be sent, per lane.", "# TYPE relayer_queue_depth gauge",
       `relayer_queue_depth{lane="exit"} ${lanes.exit.length}`, `relayer_queue_depth{lane="open"} ${lanes.open.length}`,
+      "# HELP relayer_gas_budget_used Relayed gas charged against the global budget, per window.", "# TYPE relayer_gas_budget_used gauge",
+      `relayer_gas_budget_used{window="hour"} ${spent().hour}`, `relayer_gas_budget_used{window="day"} ${spent().day}`,
       "# HELP relayer_last_mined_ts Unix time of the last mined relay.", "# TYPE relayer_last_mined_ts gauge", `relayer_last_mined_ts ${lastMinedTs}`,
       "",
     ].join("\n");
@@ -479,7 +550,7 @@ export function createRelayer(cfg: RelayerConfig) {
     if ("detail" in r) {
       log({ event: "refused", kind, id, code: r.code });
       if (r.code === "busy") return c.json({ code: r.code, detail: r.detail, ...(exit ? { hint: "self-submit", guide } : {}) }, 429);
-      if (r.code === "not_relayed" || r.code === "too_costly") return c.json({ code: r.code, detail: r.detail, ...(exit ? { hint: "self-submit", guide } : {}) }, 400);
+      if (r.code === "not_relayed" || r.code === "too_costly" || r.code === "no_value") return c.json({ code: r.code, detail: r.detail, ...(exit ? { hint: "self-submit", guide } : {}) }, 400);
       return c.json({ code: r.code, detail: r.detail }, 400);
     }
 
@@ -489,6 +560,17 @@ export function createRelayer(cfg: RelayerConfig) {
       return c.json({ code: "runway_empty", detail: "relayer has no gas; opens resume after a top-up" }, 503);
     }
     if (items.has(id)) { const s = items.get(id)!; return c.json({ id, state: s.state }, 202); } // raced duplicate
+    if (!budgetFits(r.gas, exit)) {
+      log({ event: "refused", kind, id, code: "gas_budget" });
+      if (!exit) return c.json({ code: "busy", detail: "the relayer is not taking new accounts right now; try again later" }, 503);
+      if (!overAlerted) {
+        overAlerted = true;
+        try { await cfg.alert?.(`relayer gas budget used up on chain ${cfg.chainId}: exits answer self-submit until it refills (runbook relayer.md)`); } catch {}
+      }
+      return c.json({ code: "busy", detail: "the relayer's gas budget is used up for now; send this signature yourself", hint: "self-submit", guide }, 429, { "Retry-After": "600" });
+    }
+    if (exit) overAlerted = false;
+    charge(r.gas);
     items.set(id, r);
     lanes[r.lane].push(r);
     log({ event: "queued", kind, id });
