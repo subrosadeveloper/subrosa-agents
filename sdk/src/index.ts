@@ -4,6 +4,7 @@ export * from "./exec";
 export * from "./rng";
 export * from "./receipts";
 export * from "./derive";
+export * from "./statementkey";
 export * from "./geofence";
 export * from "./vault";
 export * as hyperliquid from "./venues/hyperliquid";

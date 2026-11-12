@@ -15,7 +15,11 @@ export const REPORTER_PATH = "reporter/v1";
 
 export interface VenueSigner extends Signer { readonly role: "venue"; readonly venue: EvmVenue; readonly masterId: string }
 export interface ArcusVenueSigner extends ArcusKeySigner { readonly role: "venue"; readonly venue: "arcus"; readonly masterId: string }
-export interface ReporterSigner extends Signer { readonly role: "reporter"; signMessage(msg: string): Promise<`0x${string}`> }
+export interface ReporterSigner extends Signer {
+  readonly role: "reporter"; signMessage(msg: string): Promise<`0x${string}`>;
+  /** ReceiptBoard posts only (todo 12): signs a serialisable tx request; the statements job checks the target. */
+  signTransaction(tx: unknown): Promise<`0x${string}`>;
+}
 
 export interface AgentRecord {
   masterId: string; venue: AgentVenue; seq: number;
@@ -163,6 +167,7 @@ export class KeyVault {
     this.rep = Object.freeze({ role: "reporter", address: acct.address,
       signTypedData: (td: unknown) => acct.signTypedData(td as Parameters<typeof acct.signTypedData>[0]),
       signMessage: (msg: string) => acct.signMessage({ message: msg }),
+      signTransaction: (tx: unknown) => acct.signTransaction(tx as Parameters<typeof acct.signTransaction>[0]),
       toJSON: () => ({ role: "reporter", address: acct.address }) }) as ReporterSigner;
     return this.rep;
   }
