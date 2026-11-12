@@ -177,21 +177,61 @@ export function buildApi(d: ApiDeps): Hono {
     await next();
   });
 
-  // ---- EV-1: the slow lane. Recoveries past the failure budget run one per slowLaneIntervalMs at most, in arrival
-  // order, so a flood of strangers' signatures costs the event loop (shared with the runner) a bounded share. A request
-  // waits here rather than being refused; only a full lane refuses, and engaging the brake is never refused.
-  const lane: (() => void)[] = [];
-  let pumping = false;
+  // ---- EV-1 / R1: the slow lane. Recoveries past the failure budget run one per slowLaneIntervalMs at most, so a flood
+  // of strangers' signatures costs the event loop (shared with the runner) a bounded share. Nothing about the request
+  // is trusted here: the body is unsigned until recovery, so a brake waits like any other request. Each source (client,
+  // master) has its own queue of at most slowLanePerSource waiters, and the sources are served in turn, so one
+  // source's flood delays another source by one interval per busy source, never by the length of the flood. A source
+  // whose share is full drops its own oldest waiter (429); when the whole lane (slowLaneMax) is full, a newcomer
+  // drops the oldest waiter of the longest queue if that queue is longer than the newcomer's own, else it is refused.
+  // So the latest request of a source always gets a place, and a source's waiter is displaced by others only when
+  // they hold fewer: a lone waiter only by a source with none waiting (a junk flood from more sources than the lane
+  // holds, all one deep, is the one case where the owner can still be displaced, and then only by a later arrival).
+  type Waiter = (ok: boolean) => void;
+  const lanes = new Map<string, Waiter[]>(); // insertion order is the service order: a served source moves to the back
+  const byLen: Map<string, true>[] = []; // byLen[n]: sources with n waiters
+  let waiting = 0, pumping = false;
+  const relen = (src: string, from: number, to: number) => {
+    byLen[from]?.delete(src);
+    if (to > 0) (byLen[to] ??= new Map()).set(src, true);
+  };
+  const dropOldest = (src: string) => {
+    const q = lanes.get(src)!;
+    const w = q.shift()!;
+    waiting--; relen(src, q.length + 1, q.length);
+    if (q.length === 0) lanes.delete(src);
+    w(false);
+  };
   const pump = () => {
-    const next = lane.shift();
-    if (!next) { pumping = false; return; }
-    next();
+    const first = lanes.entries().next();
+    if (first.done) { pumping = false; return; }
+    const [src, q] = first.value;
+    const w = q.shift()!;
+    waiting--; relen(src, q.length + 1, q.length);
+    lanes.delete(src);
+    if (q.length > 0) lanes.set(src, q);
+    w(true);
     setTimeout(pump, lim.slowLaneIntervalMs);
   };
-  const slowLane = (brake: boolean): Promise<void> | null => {
-    if (!brake && lane.length >= lim.slowLaneMax) return null;
-    return new Promise<void>((res) => {
-      lane.push(res);
+  const share = Math.max(1, Math.min(lim.slowLanePerSource, lim.slowLaneMax));
+  const slowLane = (src: string): Promise<boolean> | null => {
+    const mine = lanes.get(src)?.length ?? 0;
+    if (mine >= share) dropOldest(src);
+    else if (waiting >= lim.slowLaneMax) {
+      let victim: string | null = null;
+      for (let n = share; n >= 1 && n > mine; n--) {
+        const b = byLen[n];
+        if (b && b.size > 0) { victim = b.keys().next().value as string; break; }
+      }
+      if (!victim) return null;
+      dropOldest(victim);
+    }
+    return new Promise<boolean>((res) => {
+      const q = lanes.get(src) ?? [];
+      const before = q.length;
+      q.push(res); waiting++;
+      if (before === 0) lanes.set(src, q);
+      relen(src, before, before + 1);
       if (!pumping) { pumping = true; setTimeout(pump, lim.slowLaneIntervalMs); }
     });
   };
@@ -231,10 +271,10 @@ export function buildApi(d: ApiDeps): Hono {
       const keys = failKeys(ipOf(c), m);
       if (keys.every(([k, max]) => !win.full(k, max, t))) { for (const [k, max] of keys) win.take(k, max, 60_000, t); reserved = keys; }
       else {
-        const brake = brakeRoute && c.req.method === "POST" && bodyOf(c)?.on === true;
-        const wait = slowLane(brake);
-        if (!wait) return limited(c);
-        await wait;
+        // R1: nothing is read from the unsigned body here; the queue is per (client, master) and always bounded
+        const wait = slowLane(`${ipOf(c)}|${m}`);
+        if (!wait || !(await wait)) return limited(c);
+        if (Math.abs(now() - ts) > AUTH_WINDOW_MS) return c.json({ error: "unauthorized" }, 401);
         if (Math.abs(now() - ts) > AUTH_WINDOW_MS) return c.json({ error: "unauthorized" }, 401);
       }
     }
