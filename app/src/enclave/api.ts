@@ -61,6 +61,7 @@ export async function sealTokenHashes(sealer: Sealer, env: { operator?: string; 
 export function buildApi(d: ApiDeps): Hono {
   const now = d.now;
   const seen = new Map<string, number>(); // signature -> expiry
+  let lastPrune = 0;
   const pending = new Map<string, { venue: AgentVenue; body: unknown; validUntilMs: number; typedData: unknown; atMs: number }>();
   const lim: ApiLimits = { ...DEFAULT_LIMITS, ...d.limits };
   const win = new Windows();
@@ -104,7 +105,9 @@ export function buildApi(d: ApiDeps): Hono {
     const ts = Number(c.req.header("x-subrosa-ts")), sig = c.req.header("x-subrosa-sig") ?? "";
     const t = now();
     if (!Number.isSafeInteger(ts) || Math.abs(t - ts) > AUTH_WINDOW_MS || !/^0x[0-9a-fA-F]{130}$/.test(sig)) return c.json({ error: "unauthorized" }, 401);
-    for (const [s, exp] of seen) if (exp < t) seen.delete(s);
+    // r2-enclave-01: prune at most once a second, so a flood of fresh signatures does not make every request O(seen)
+    if (t - lastPrune >= 1000) { lastPrune = t; for (const [s, exp] of seen) if (exp < t) seen.delete(s); }
+    else { const e = seen.get(sig.toLowerCase()); if (e !== undefined && e < t) seen.delete(sig.toLowerCase()); }
     if (seen.has(sig.toLowerCase())) return c.json({ error: "unauthorized" }, 401);
     const body = c.req.method === "GET" ? "" : await c.req.text();
     const msg = `${c.req.method}\n${new URL(c.req.url).pathname}\n${sha256Hex(body)}\n${ts}`;
@@ -197,10 +200,18 @@ export function buildApi(d: ApiDeps): Hono {
   });
 
   // The user's own brake: on by default; {on:false} lifts it, and only this signed route (same master) can.
+  // r2-enclave-01: a key with no runner state and no active agent has nothing to brake, so it gets {ok:true} and no state
+  // or seal. Engaging the brake is never limited; a repeat of the current value seals nothing; only lifting it (new risk)
+  // is bounded per master, after auth, so a real owner's brake can never be blocked.
   app.post("/v1/masters/:master/reduce-only", async (c) => {
     const b = bodyOf(c) ?? {};
-    const master = c.req.param("master");
-    await d.runner.setUserBrake(master, b.on === undefined ? true : b.on === true);
+    const master = c.req.param("master").toLowerCase();
+    const on = b.on === undefined ? true : b.on === true;
+    const m = d.runner.master(master);
+    if (!m && !d.vault.records(master).some((r) => r.active)) return c.json({ ok: true });
+    if (m && m.userBrake === on) return c.json({ ok: true });
+    if (!on && !win.take(`brake-lift|${master}`, lim.brakeLiftsPerMasterPerMin, 60_000, now())) return limited(c);
+    await d.runner.setUserBrake(master, on);
     return c.json({ ok: true });
   });
 

@@ -12,6 +12,7 @@ export interface ApiLimits {
   newMastersPerHour: number; //       the same, across every client
   relaysPerMin: number; //            outbound approval posts to venues (createApiKey, approveAgent), global
   pendingTtlMs: number; //            an unactivated agent request expires after this
+  brakeLiftsPerMasterPerMin: number; // reduce-only {on:false} per master (engaging the brake is never limited)
 }
 
 export const DEFAULT_LIMITS: ApiLimits = {
@@ -23,6 +24,7 @@ export const DEFAULT_LIMITS: ApiLimits = {
   newMastersPerHour: 500,
   relaysPerMin: 30,
   pendingTtlMs: 10 * 60_000,
+  brakeLiftsPerMasterPerMin: 30,
 };
 
 const MAX_KEYS = 200_000;
