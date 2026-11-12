@@ -7,7 +7,7 @@ export async function statementReady(day: string, d: Pick<BotDeps, "store" | "cf
 }
 
 /** `sent` remembers (link, venue) pairs already told for this expiry window; memory only. The enclave gives a bucket
- *  (ok / under 7 days / expired), never exact days (r2-enclave-05). */
+ *  (ok / this week / expired), judged once a UTC day, never exact days (r2-enclave-05, r3-enclave-02). */
 export async function keyExpiring(d: BotDeps, sent: Set<string>): Promise<TgSend[]> {
   const out: TgSend[] = [];
   for (const l of await d.store.allLinks()) {
@@ -16,7 +16,7 @@ export async function keyExpiring(d: BotDeps, sent: Set<string>): Promise<TgSend
       const key = `${l.linkId}:${k.venue}`;
       if (k.state !== "ok" && !sent.has(key)) {
         sent.add(key);
-        out.push({ chatId: l.chatId, text: k.state === "expired" ? `Agent key for ${k.venue} has expired. Renew it on the website.` : `Agent key for ${k.venue} expires within 7 days. Renew it on the website.` });
+        out.push({ chatId: l.chatId, text: k.state === "expired" ? `Agent key for ${k.venue} has expired. Renew it on the website.` : `Agent key for ${k.venue} expires this week. Renew it on the website.` });
       }
       if (k.state === "ok") sent.delete(key);
     }

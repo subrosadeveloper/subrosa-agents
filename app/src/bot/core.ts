@@ -20,9 +20,8 @@ export function describeStatus(n: number, s: LinkStatus): string {
     `Mandate: ${s.mandate ?? "none set"}`,
     `Open positions: ${s.positions}`,
     `Down from peak: ${s.drawdown}`,
-    `Reduce-only brake: ${s.killed ? "on" : "off"}`,
   ];
-  for (const k of s.keys) lines.push(k.state === "expired" ? `Agent key for ${k.venue}: expired` : `Agent key for ${k.venue}: ${k.state === "ok" ? "valid" : "under 7 days left"}`);
+  for (const k of s.keys) lines.push(k.state === "expired" ? `Agent key for ${k.venue}: expired` : `Agent key for ${k.venue}: ${k.state === "ok" ? "valid" : "expires this week"}`);
   return lines.join("\n");
 }
 

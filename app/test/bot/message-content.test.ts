@@ -6,7 +6,7 @@ test("R5 status shows coarse buckets and no address or long digits (r2-enclave-0
   expect(t).toContain("Open positions: 1-3");
   expect(t).toContain("Down from peak: 1-5%");
   expect(t).not.toContain("Today");
-  expect(t).toContain("Agent key for hl-tradexyz: under 7 days left");
+  expect(t).toContain("Agent key for hl-tradexyz: expires this week");
   expect(t).not.toMatch(/0x[0-9a-f]{6}/i);
   expect(t).not.toMatch(/\d+\.\d/);
   expect(t).not.toMatch(/\d{5,}/);

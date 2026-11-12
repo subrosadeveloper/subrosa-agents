@@ -22,8 +22,9 @@ export interface LinkStatus {
   positions: "none" | "1-3" | "4+";
   /** Drawdown from the account's peak equity (not today's PnL). */
   drawdown: "none" | "under 1%" | "1-5%" | "over 5%";
-  killed: boolean;
-  keys: { venue: string; state: "ok" | "under 7 days" | "expired" }[];
+  /** r3-enclave-02: judged once per UTC day against a per-key threshold (about a week, never exact). The brake state
+   *  is not sent to the bot: the website shows it. */
+  keys: { venue: string; state: "ok" | "this week" | "expired" }[];
 }
 export type RedeemResult = { ok: true; linkId: string } | { ok: false; reason: "bad_code" | "down" };
 

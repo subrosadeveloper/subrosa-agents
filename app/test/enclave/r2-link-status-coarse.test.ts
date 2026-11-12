@@ -31,10 +31,10 @@ describe("r2-r2_enclave-05 coarse bot status", () => {
   test("r2-enclave-05: only buckets, no numbers", async () => {
     const { bot, linkId } = await linked();
     const j = await (await bot("GET", `/v1/links/${linkId}/status`)).json();
-    expect(Object.keys(j).sort()).toEqual(["drawdown", "keys", "killed", "mandate", "positions"]);
+    expect(Object.keys(j).sort()).toEqual(["drawdown", "keys", "mandate", "positions"]);
     expect(j.positions).toBe("1-3");
     expect(j.drawdown).toBe("1-5%");
-    expect(j.keys).toEqual([{ venue: "hl-tradexyz", state: "under 7 days" }]);
+    expect(j.keys).toEqual([{ venue: "hl-tradexyz", state: "this week" }]);
     expect(JSON.stringify(j)).not.toMatch(/:\s*-?\d/); // no numeric field at all
   });
 
@@ -60,10 +60,10 @@ describe("r2-r2_enclave-05 coarse bot status", () => {
   });
 
   test("r2-enclave-05: the bot copy names drawdown from peak, never 'Today'", () => {
-    const text = describeStatus(1, { mandate: "steady", positions: "1-3", drawdown: "1-5%", killed: false, keys: [{ venue: "hl-tradexyz", state: "under 7 days" }] } as never);
+    const text = describeStatus(1, { mandate: "steady", positions: "1-3", drawdown: "1-5%", keys: [{ venue: "hl-tradexyz", state: "this week" }] } as never);
     expect(text).not.toContain("Today");
     expect(text).toContain("Down from peak: 1-5%");
     expect(text).toContain("Open positions: 1-3");
-    expect(text).toContain("Agent key for hl-tradexyz: under 7 days left");
+    expect(text).toContain("Agent key for hl-tradexyz: expires this week");
   });
 });

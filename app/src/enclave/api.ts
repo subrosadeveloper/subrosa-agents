@@ -2,7 +2,7 @@
 // `${method}\n${path}\n${sha256(body)}\n${tsMs}` (sha256 as 0x-hex of the raw body), headers x-subrosa-ts and
 // x-subrosa-sig, 60 s window, each signature accepted once (R9). No route returns key bytes (R1); errors are generic.
 // The enclave has no withdraw, transfer or revoke route: exits go wallet -> relayer or chain directly (R7).
-import { randomBytes, randomInt, timingSafeEqual } from "node:crypto";
+import { createHmac, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
 import { Hono, type Context } from "hono";
 import { isAddress, recoverMessageAddress, verifyTypedData } from "viem";
 import { splitSig } from "../../../sdk/src/venues/arcus";
@@ -25,14 +25,23 @@ export const LINK_STATUS_PER_HOUR = 6;
 export const LINK_SNAPSHOT_MS = 3_600_000;
 export type PositionsBucket = "none" | "1-3" | "4+";
 export type DrawdownBucket = "none" | "under 1%" | "1-5%" | "over 5%";
-export type KeyState = "ok" | "under 7 days" | "expired";
+export type KeyState = "ok" | "this week" | "expired";
 export const positionsBucket = (n: number): PositionsBucket => (n <= 0 ? "none" : n <= 3 ? "1-3" : "4+");
 export function drawdownBucket(peak: number, last: number): DrawdownBucket {
   if (!(peak > 0) || !(last < peak)) return "none";
   const dd = (peak - last) / peak;
   return dd < 0.01 ? "under 1%" : dd <= 0.05 ? "1-5%" : "over 5%";
 }
-export const keyState = (validUntilMs: number, t: number): KeyState => (validUntilMs <= t ? "expired" : validUntilMs - t < 7 * 86_400_000 ? "under 7 days" : "ok");
+const DAY_MS = 86_400_000;
+/** r3-enclave-02: the bot's key state is judged once per UTC day, at the day's start, against a per-key threshold fixed
+ *  by a sealed secret: "this week" from a point uniform in [validUntil - 8 d, validUntil - 6 d], "expired" from a point
+ *  uniform in [validUntil, validUntil + 1 d]. A flip lands on a UTC midnight and moves the key's public valid_until by
+ *  days, never hours. `jitter` gives two fractions in [0, 1). The website shows the exact expiry. */
+export function keyState(validUntilMs: number, t: number, jitter: [number, number] = [0.5, 0]): KeyState {
+  const day = Math.floor(t / DAY_MS) * DAY_MS;
+  const warnAt = validUntilMs - 8 * DAY_MS + jitter[0] * 2 * DAY_MS, expiredAt = validUntilMs + jitter[1] * DAY_MS;
+  return day >= expiredAt ? "expired" : day >= warnAt ? "this week" : "ok";
+}
 /** No 0/O, 1/I/l: a code read off a screen and typed into Telegram must not be misread. */
 export const LINK_CODE_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
 const newLinkCode = (): string => Array.from({ length: LINK_CODE_LEN }, () => LINK_CODE_ALPHABET[randomInt(LINK_CODE_ALPHABET.length)]).join("");
@@ -90,6 +99,18 @@ export function buildApi(d: ApiDeps): Hono {
   const loadLinks = async (): Promise<Links> => (links ??= (await d.sealer.has("links/index")) ? { links: JSON.parse(fromUtf8(await d.sealer.unseal("links/index"))).links ?? {} } : { links: {} });
   const codes = new Map<string, { master: string; expMs: number }>(), codeOf = new Map<string, string>();
   const snapshots = new Map<string, { atMs: number; body: Record<string, unknown> }>();
+  // r3-enclave-02: key states per link, computed once per UTC day
+  const keyDays = new Map<string, { day: number; keys: { venue: string; state: KeyState }[] }>();
+  let keySalt: Buffer | null = null;
+  const loadKeySalt = async (): Promise<Buffer> => {
+    if (keySalt) return keySalt;
+    if (!(await d.sealer.has("config/key-state-salt"))) await d.sealer.seal("config/key-state-salt", new Uint8Array(randomBytes(32)));
+    return (keySalt = Buffer.from(await d.sealer.unseal("config/key-state-salt")));
+  };
+  const jitterOf = (salt: Buffer, master: string, venue: string, validUntilMs: number): [number, number] => {
+    const h = createHmac("sha256", salt).update(`${master}|${venue}|${validUntilMs}`).digest();
+    return [h.readUInt32BE(0) / 2 ** 32, h.readUInt32BE(4) / 2 ** 32];
+  };
   const dropCode = (code: string) => { const e = codes.get(code); if (e) { codes.delete(code); if (codeOf.get(e.master) === code) codeOf.delete(e.master); } };
   const saveLinks = async () => d.sealer.seal("links/index", utf8(JSON.stringify(links)));
   const sealedHash = async (name: string) => ((await d.sealer.has(name)) ? fromUtf8(await d.sealer.unseal(name)) : null);
@@ -333,24 +354,32 @@ export function buildApi(d: ApiDeps): Hono {
     if (!master) return c.json({ error: "not_found" }, 404);
     const linkId = c.req.param("linkId"), t = now();
     // r2-enclave-05: a few reads per link per hour, and only coarse buckets from a snapshot at most an hour old, so the
-    // bot host cannot build a series to match against a public venue account. The brake state is the user's own and live.
+    // bot host cannot build a series to match against a public venue account. r3-enclave-02: the snapshot belongs to a
+    // fixed UTC hour (served until the hour ends, whenever the first read came), key states to a UTC day with a
+    // per-key threshold, and the brake state is not sent at all: it would date the user's public exit withdrawal.
     if (!win.take(`link|${linkId}`, LINK_STATUS_PER_HOUR, LINK_SNAPSHOT_MS, t)) return limited(c);
+    const hour = Math.floor(t / LINK_SNAPSHOT_MS) * LINK_SNAPSHOT_MS, day = Math.floor(t / DAY_MS) * DAY_MS;
+    let kd = keyDays.get(linkId);
+    if (!kd || kd.day !== day) {
+      const salt = await loadKeySalt();
+      kd = { day, keys: expiries(master, t).map((k) => ({ venue: k.venue, state: keyState(k.validUntilMs, t, jitterOf(salt, master, k.venue, k.validUntilMs)) })) };
+      keyDays.set(linkId, kd);
+    }
     let snap = snapshots.get(linkId);
-    if (!snap || t - snap.atMs >= LINK_SNAPSHOT_MS) {
+    if (!snap || snap.atMs !== hour) {
       const m = d.runner.master(master);
       let open = 0;
       for (const byV of Object.values(m?.posByVenue ?? {})) for (const u of Object.values(byV)) if (Math.abs(u) > 0) open++;
-      snap = { atMs: t, body: { mandate: m?.mandate?.template ?? null, positions: positionsBucket(open),
-        drawdown: drawdownBucket(m?.peakEquityUsd ?? 0, m?.lastEquityUsd ?? 0),
-        keys: expiries(master, t).map((k) => ({ venue: k.venue, state: keyState(k.validUntilMs, t) })) } };
+      snap = { atMs: hour, body: { mandate: m?.mandate?.template ?? null, positions: positionsBucket(open),
+        drawdown: drawdownBucket(m?.peakEquityUsd ?? 0, m?.lastEquityUsd ?? 0) } };
       snapshots.set(linkId, snap);
     }
-    return c.json({ ...snap.body, killed: d.runner.killed(master) });
+    return c.json({ ...snap.body, keys: kd.keys });
   });
   app.delete("/v1/links/:linkId", async (c) => {
     const l = await loadLinks();
     delete l.links[c.req.param("linkId")];
-    snapshots.delete(c.req.param("linkId"));
+    snapshots.delete(c.req.param("linkId")); keyDays.delete(c.req.param("linkId"));
     await saveLinks();
     return c.json({ ok: true });
   });

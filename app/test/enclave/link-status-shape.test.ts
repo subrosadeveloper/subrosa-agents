@@ -27,7 +27,7 @@ describe("RC18 link status shape", () => {
     const { bot, linkId } = await linked();
     const r = await bot("GET", `/v1/links/${linkId}/status`);
     const j = await r.json();
-    expect(Object.keys(j).sort()).toEqual(["drawdown", "keys", "killed", "mandate", "positions"]); // r2-enclave-05 buckets
+    expect(Object.keys(j).sort()).toEqual(["drawdown", "keys", "mandate", "positions"]); // r2-enclave-05 buckets; r3-enclave-02 no brake flag
     expect(j.positions).toBe("1-3");
     const text = JSON.stringify(j);
     for (const s of ["NVDA", "AAPL", "1230", "1234"]) expect(text).not.toContain(s);
