@@ -170,14 +170,19 @@ export function buildApi(d: ApiDeps): Hono {
     const p = venue ? pending.get(key) : undefined;
     if (p && t - p.atMs > lim.pendingTtlMs) pending.delete(key);
     if (!venue || !p || t - p.atMs > lim.pendingTtlMs) return c.json({ error: "no_pending_agent" }, 400);
-    if (!win.take(`agents-m|${master}`, lim.agentsPerMasterPerHour, HOUR, t) || !win.take(`agents-ip|${ip}`, lim.agentsPerIpPerHour, HOUR, t)) return limited(c);
+    if (win.full(`agents-m|${master}`, lim.agentsPerMasterPerHour, t) || win.full(`agents-ip|${ip}`, lim.agentsPerIpPerHour, t)) return limited(c);
     if (typeof b.signature !== "string" || !/^0x[0-9a-fA-F]{130}$/.test(b.signature)) return c.json({ error: "bad_signature" }, 400);
     // RC3: a signature that does not recover to this master over the pending typed data never reaches a venue
     if (p.typedData) {
       const ok = await verifyTypedData({ ...(p.typedData as Parameters<typeof verifyTypedData>[0]), address: master, signature: b.signature as `0x${string}` }).catch(() => false);
       if (!ok) return c.json({ error: "bad_signature" }, 400);
     }
-    if (venue !== "rhc-spot" && !win.take("relay", lim.relaysPerMin, 60_000, t)) return limited(c);
+    // r2-enclave-02: the global relay bucket is for masters with no approved agent yet; a master renewing an active key
+    // is bounded by its own bucket only, so strangers filling the global one cannot stop a renewal. A 429 here costs the
+    // master nothing: its own tokens are taken only once the relay is admitted.
+    const known = d.vault.records(master).some((r) => r.active);
+    if (venue !== "rhc-spot" && !known && !win.take("relay", lim.relaysPerMin, 60_000, t)) return limited(c);
+    win.take(`agents-m|${master}`, lim.agentsPerMasterPerHour, HOUR, t); win.take(`agents-ip|${ip}`, lim.agentsPerIpPerHour, HOUR, t);
     const r = await d.poster.post(venue, master, p.body, b.signature);
     if (!r.ok) { pending.delete(key); return c.json({ error: "venue_rejected", code: r.code ?? "venue_error" }, 502); }
     await d.vault.activate(master, venue, p.validUntilMs);

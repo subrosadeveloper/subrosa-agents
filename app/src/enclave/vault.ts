@@ -27,7 +27,9 @@ export interface AgentRecord {
   createdMs: number; validUntilMs: number | null; active: boolean; accountIndex?: number;
 }
 
-interface Index { agents: Record<string, AgentRecord>; used: string[]; seq: number }
+/** `pending`: a requested key not yet approved on its venue. r2-enclave-02: it never replaces the active key until
+ *  activate(), so a renewal that fails (or is refused) leaves the working agent in place. */
+interface Index { agents: Record<string, AgentRecord>; pending?: Record<string, AgentRecord>; used: string[]; seq: number }
 
 const keyOf = (masterId: string, venue: string) => `${masterId.toLowerCase()}|${venue}`;
 const blobName = (r: AgentRecord) => `key/${r.masterId.toLowerCase()}/${r.venue}/${r.seq}`;
@@ -66,19 +68,31 @@ export class KeyVault {
   isUsed(addr: string): boolean { return this.used.has(addr.toLowerCase()); }
   async markUsed(addr: string): Promise<void> { if (!this.used.has(addr.toLowerCase())) { this.used.add(addr.toLowerCase()); await this.persist(); } }
 
+  /** The active (or last approved) record; a pending request shows only where no approved record exists. */
   record(masterId: string, venue: string): AgentRecord | undefined {
-    const r = this.idx.agents[keyOf(masterId, venue)];
+    const k = keyOf(masterId, venue);
+    const r = this.idx.agents[k] ?? this.idx.pending?.[k];
     return r ? { ...r } : undefined;
   }
   records(masterId: string): AgentRecord[] {
-    return Object.values(this.idx.agents).filter((r) => r.masterId.toLowerCase() === masterId.toLowerCase()).map((r) => ({ ...r }));
+    const id = masterId.toLowerCase();
+    const out = Object.values(this.idx.agents).filter((r) => r.masterId.toLowerCase() === id);
+    for (const r of Object.values(this.idx.pending ?? {})) if (r.masterId.toLowerCase() === id && !this.idx.agents[keyOf(id, r.venue)]) out.push(r);
+    return out.map((r) => ({ ...r }));
+  }
+  /** The pending (not yet approved) request for this venue, if any. */
+  pendingRecord(masterId: string, venue: string): AgentRecord | undefined {
+    const r = this.idx.pending?.[keyOf(masterId, venue)];
+    return r ? { ...r } : undefined;
   }
 
+  /** A new request replaces an older pending one only; the active key is kept until activate(). */
   private async replace(masterId: string, venue: AgentVenue, rec: AgentRecord): Promise<void> {
-    const old = this.idx.agents[keyOf(masterId, venue)];
+    const k = keyOf(masterId, venue);
+    this.idx.pending ??= {};
+    const old = this.idx.pending[k];
     if (old) await this.sealer.remove(blobName(old));
-    this.cache.delete(keyOf(masterId, venue));
-    this.idx.agents[keyOf(masterId, venue)] = rec;
+    this.idx.pending[k] = rec;
   }
 
   async newEvmAgent(masterId: string, venue: EvmVenue, nowMs: number): Promise<{ address: `0x${string}` }> {
@@ -119,13 +133,23 @@ export class KeyVault {
 
   /** Called once the user's approval for this key is posted: starts its validity window. */
   async activate(masterId: string, venue: AgentVenue, validUntilMs: number): Promise<void> {
-    const r = this.idx.agents[keyOf(masterId, venue)];
+    const k = keyOf(masterId, venue);
+    const p = this.idx.pending?.[k];
+    if (p) {
+      // swap only now: the old approved key's blob goes, the new one takes its place
+      const old = this.idx.agents[k];
+      if (old) await this.sealer.remove(blobName(old));
+      this.cache.delete(k);
+      this.idx.agents[k] = p;
+      delete this.idx.pending![k];
+    }
+    const r = this.idx.agents[k];
     if (!r) throw new VaultError("no agent for this master and venue");
     r.validUntilMs = validUntilMs; r.active = true;
     await this.persist();
   }
   async setPendingExpiry(masterId: string, venue: AgentVenue, validUntilMs: number): Promise<void> {
-    const r = this.idx.agents[keyOf(masterId, venue)];
+    const r = this.idx.pending?.[keyOf(masterId, venue)] ?? this.idx.agents[keyOf(masterId, venue)];
     if (!r) throw new VaultError("no agent for this master and venue");
     r.validUntilMs = validUntilMs;
     await this.persist();
@@ -175,8 +199,10 @@ export class KeyVault {
   /** After revoke or expiry: delete the sealed key and stop using it. The address stays in the used set. */
   async forget(masterId: string, venue: string): Promise<void> {
     const k = keyOf(masterId, venue);
+    const p = this.idx.pending?.[k];
+    if (p) { await this.sealer.remove(blobName(p)); delete this.idx.pending![k]; }
     const r = this.idx.agents[k];
-    if (!r) return;
+    if (!r) { if (p) await this.persist(); return; }
     await this.sealer.remove(blobName(r));
     delete this.idx.agents[k];
     this.cache.delete(k);
