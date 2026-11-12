@@ -120,11 +120,9 @@ jobs:
         with:
           python-version: "3.12"
       - run: python -m pip install semgrep==1.181.0
-      # Fails on ERROR-severity findings. gcm-no-tag-length (AES-GCM decrypt without an explicit tag length in
-      # app/src/enclave/sealer.ts and sdk/src/receipts.ts) is a known open item, tracked outside this file.
+      # Fails on ERROR-severity findings. No rules are excluded.
       - run: >-
           semgrep --config p/default --metrics=off --error --severity ERROR
-          --exclude-rule javascript.node-crypto.security.gcm-no-tag-length.gcm-no-tag-length
           --exclude node_modules --exclude out --exclude cache --exclude dist .
 
   gitleaks:

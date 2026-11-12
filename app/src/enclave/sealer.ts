@@ -27,7 +27,7 @@ export function assertName(name: string): void {
 /** AES-256-GCM, 12-byte IV, AAD = context. Output: iv | ciphertext | tag. */
 export function aeadSeal(key: Uint8Array, plain: Uint8Array, aad: string): Uint8Array {
   const iv = randomBytes(12);
-  const c = createCipheriv("aes-256-gcm", key, iv);
+  const c = createCipheriv("aes-256-gcm", key, iv, { authTagLength: 16 });
   c.setAAD(Buffer.from(aad));
   const ct = Buffer.concat([c.update(plain), c.final()]);
   return new Uint8Array(Buffer.concat([iv, ct, c.getAuthTag()]));
@@ -36,7 +36,7 @@ export function aeadSeal(key: Uint8Array, plain: Uint8Array, aad: string): Uint8
 export function aeadOpen(key: Uint8Array, box: Uint8Array, aad: string): Uint8Array {
   if (box.length < 28) throw new SealError("sealed blob too short");
   const b = Buffer.from(box);
-  const d = createDecipheriv("aes-256-gcm", key, b.subarray(0, 12));
+  const d = createDecipheriv("aes-256-gcm", key, b.subarray(0, 12), { authTagLength: 16 });
   d.setAAD(Buffer.from(aad));
   d.setAuthTag(b.subarray(b.length - 16));
   try {

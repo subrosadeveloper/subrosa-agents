@@ -40,7 +40,7 @@ export function seal(s: Statement, recipientPublicKey: string): Sealed {
   const epk = e.publicKey.export({ type: "spki", format: "der" });
   const key = kdf(diffieHellman({ privateKey: e.privateKey, publicKey: pub(recipientPublicKey) }), epk);
   const iv = randomBytes(12);
-  const c = createCipheriv("aes-256-gcm", key, iv);
+  const c = createCipheriv("aes-256-gcm", key, iv, { authTagLength: 16 });
   const ct = Buffer.concat([c.update(JSON.stringify(s), "utf8"), c.final()]);
   return { epk: b64(epk), iv: b64(iv), ct: b64(ct), tag: b64(c.getAuthTag()) };
 }
@@ -48,8 +48,11 @@ export function seal(s: Statement, recipientPublicKey: string): Sealed {
 export function open(x: Sealed, recipientPrivateKey: string): Statement {
   const epk = ub64(x.epk);
   const key = kdf(diffieHellman({ privateKey: priv(recipientPrivateKey), publicKey: createPublicKey({ key: epk, format: "der", type: "spki" }) }), epk);
-  const d = createDecipheriv("aes-256-gcm", key, ub64(x.iv));
-  d.setAuthTag(ub64(x.tag));
+  const tag = ub64(x.tag);
+  // a GCM tag shorter than 16 bytes makes forgery far cheaper: accept only the full tag
+  if (tag.length !== 16) throw new Error("statement tag must be 16 bytes");
+  const d = createDecipheriv("aes-256-gcm", key, ub64(x.iv), { authTagLength: 16 });
+  d.setAuthTag(tag);
   return JSON.parse(Buffer.concat([d.update(ub64(x.ct)), d.final()]).toString("utf8"));
 }
 

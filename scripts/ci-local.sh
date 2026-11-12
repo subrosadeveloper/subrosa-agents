@@ -34,7 +34,6 @@ step web-vitest     web       bunx vitest run
 step web-build      web       bun run build
 step slither        contracts slither . --filter-paths "test/|src/mocks/|script/" --exclude reentrancy-balance --fail-high
 step semgrep        .         semgrep --config p/default --metrics=off --error --severity ERROR \
-  --exclude-rule javascript.node-crypto.security.gcm-no-tag-length.gcm-no-tag-length \
   --exclude node_modules --exclude out --exclude cache --exclude dist --exclude ci-local-out .
 step gitleaks       .         gitleaks git --redact --no-banner --log-opts="--all" -c .gitleaks.toml .
 
