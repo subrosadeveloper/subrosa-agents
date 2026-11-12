@@ -57,7 +57,7 @@ See SECURITY.md for what each key can and cannot do and for the accepted risks.
 ## Requirements
 
 - Foundry (solc 0.8.28, evm_version cancun). Test helpers are vendored; nothing to install.
-- Bun for `sdk/`, `app/` and `web/`.
+- Bun 1.4.4 for `sdk/`, `app/` and `web/` (pinned in each `package.json`; installs use `--frozen-lockfile`).
 - Node for the SDK contract compile step.
 
 ## Run each suite
@@ -72,9 +72,40 @@ See SECURITY.md for what each key can and cannot do and for the accepted risks.
 | Web build | `cd web && bun run build` |
 | Web phone e2e (390 px) | `cd web && bunx playwright test` |
 | Pre-commit guard | `.githooks/public-guard.sh` |
+| All CI steps on this machine (suites, slither, semgrep, gitleaks) | `bash scripts/ci-local.sh` |
 
 Each service reads its own env file; copy the matching example from `app/env/` and `web/env.example`. Nothing secret is
 committed.
+
+## Deploy from a fresh clone
+
+Nothing is deployed to mainnet. These steps are what the owner scripts do; run them first against a local anvil
+(chain 31337), where they always broadcast. Requirements: Foundry (`~/.foundry/bin/forge` and `cast`), `jq`, `/bin/bash`.
+
+1. Fill the config. `contracts/script/config/<chainId>.json` needs `safe`, `usdg` and the four `payees` (ops, treasury,
+   perks, burn), plus the venue addresses; a missing or zero field stops the script. `registryDelaySecs` is 172800 (2 days).
+   `contracts/script/listings/<chainId>.json` is the list of assets, adapters and venues to queue.
+2. Dry run. `/bin/bash scripts/deploy/deploy.sh <chainId> <rpcUrl>` simulates against the live chain, sends nothing and
+   ends with `DRY RUN`. It checks the chain id, the config and that the Safe has code.
+3. Arm. Off 31337 nothing is broadcast unless `SUBROSA_ARM=<chainId>` is set. On 4663 the chain id is typed again at a
+   prompt. A mismatched value stops with nothing sent. The signer is the Foundry keystore account `subrosa-deployer`;
+   forge asks for its password at a hidden prompt.
+4. Deploy. With the arm set, the same command deploys every contract that is not already live and writes
+   `contracts/deployments/<chainId>.json`. Re-running skips a stage whose recorded address still holds the recorded code. It then
+   checks that the registry and router are owned by the Safe, with no pending owner, and that the delay matches the config.
+   The deployer key never owns a contract.
+5. Queue listings. `/bin/bash scripts/deploy/queue-listings.sh <chainId> <rpcUrl>` reads the chain, leaves out what is
+   already listed or pending, and writes a Safe Transaction Builder batch to
+   `scripts/deploy/out/<chainId>/queue-batch.json` (also `queue-calls.txt`, one call per line). It sends nothing; the
+   Safe signers sign and execute the batch. The batch holds only `queueAsset`, `queueAdapter`, `queueVenue` and `openBook`
+   calls. The Arcus gateway is never queued by the script. A listed asset whose on-chain config differs from the file is
+   reported, not re-queued.
+6. Apply listings. After the delay, `/bin/bash scripts/deploy/apply-listings.sh <chainId> <rpcUrl>` applies every queued
+   item whose eta has passed (the apply calls are permissionless) and prints the UTC eta of any that must still wait.
+   It is armed the same way as step 3.
+
+Checks that run in the test suite: `scripts/deploy/test/` (owners are the Safe, unarmed is a dry run, a re-run skips,
+the batch holds only queue calls, apply waits for the eta). Local public CI steps: `bash scripts/ci-local.sh`.
 
 ## Networks
 
@@ -94,6 +125,11 @@ tests only.
 - Region: closed unless the region is on the allowed list; unknown is closed.
 - Arcus margin and Lighter withdrawals follow those venues' own rules.
 - Not audited. An external audit of the vault and registry has not been done.
+
+## More documents
+
+`SECURITY.md` (keys, accepted risks), `INVARIANTS.md` (each invariant and its test), `AUDIT-SCOPE.md` (files for a reviewer),
+`THIRD_PARTY.md` (provenance of helper code), `CHANGELOG.md`.
 
 ## License
 
