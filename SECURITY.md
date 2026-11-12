@@ -60,8 +60,9 @@ contract, the steps to reproduce and the impact. We will acknowledge the report 
    honest users get "send this signature yourself" (the same signature works from their own wallet) and a revoke of a
    live agent is still always relayed. No funds can be taken or locked.
 9. Enclave state rollback. Whoever runs the enclave host can restore an older copy of its sealed state (there is no
-   monotonic counter yet). This can replay an older agent state or link record; it cannot move funds (agent keys cannot
-   withdraw, and the vault and venue limits still apply). Planned fix: a monotonic counter in the dstack key service.
+   monotonic counter yet). This can replay an older agent state, link record or request-key index (an older key works
+   again); it cannot move funds (agent keys cannot withdraw, and the vault and venue limits still apply). Planned fix:
+   a monotonic counter in the dstack key service.
 10. Enclave image digests. The compose file names image tags, not digests, until the first image is built. Digests are
    pinned in the compose file at the first build, before any attestation is published; an unpinned build is never
    given keys.

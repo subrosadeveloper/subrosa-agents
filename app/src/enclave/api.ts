@@ -278,9 +278,14 @@ export function buildApi(d: ApiDeps): Hono {
     ["pa-all", lim.preAuthGlobalPerMin], [`pf|${ip}|${m}`, lim.recoverFailsPerIpMasterPerMin],
   ];
 
-  // EV-1r: separate keys from the unkeyed ones, so strangers' failures counted before the master was keyed never carry over
+  // EV-1r: separate keys from the unkeyed ones, so strangers' failures counted before the master was keyed never carry over.
+  // EV-1r tiers (todo 27): plus keyed per-client, per-/48 and global budgets, so one key holder's many self-registered
+  // keyed masters cannot multiply the per-master budgets. Own names, apart from the pre-auth tiers: only a request past
+  // a master's MAC check reaches them, so strangers without a key never spend them.
   const keyedFailKeys = (ip: string, m: string): [string, number][] => [
     [`kpf|${ip}|${m}`, lim.recoverFailsPerIpMasterPerMin], [`kf|${m}`, lim.recoverFailsPerKeyedMasterPerMin],
+    [`k-ip|${ip}`, lim.keyedFailsPerIpPerMin], [`k-48|${net48(ip)}`, lim.keyedFailsPerNet48PerMin],
+    ["k-all", lim.keyedFailsGlobalPerMin],
   ];
 
   // ---- master auth (R9) ----
@@ -317,8 +322,9 @@ export function buildApi(d: ApiDeps): Hono {
     let reserved: [string, number][] | null = null;
     if (isLive) {
       // a live master without a request key yet (approved before todo 25): the pre-auth tiers and its (client, master)
-      // budget. EV-1r (todo 26): a keyed master past its MAC check reserves only budgets the key holder alone can spend
-      // (per (client, master) and per master), so strangers still cannot slow the owner; past them, the same slow lane.
+      // budget. EV-1r (todo 26): a keyed master past its MAC check reserves only budgets key holders alone can spend
+      // (per (client, master), per master, and the keyed per-client, per-/48 and global tiers of todo 27), so strangers
+      // still cannot slow the owner; past any of them, the same slow lane.
       const keys = reqKey ? keyedFailKeys(ipOf(c), m) : failKeys(ipOf(c), m);
       if (keys.every(([k, max]) => !win.full(k, max, t))) { for (const [k, max] of keys) win.take(k, max, 60_000, t); reserved = keys; }
       else {

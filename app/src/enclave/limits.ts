@@ -37,6 +37,13 @@ export interface ApiLimits {
   // so only the key holder spends them; once either is spent its recoveries wait in the slow lane like an unkeyed
   // master's (never refused sooner than an unkeyed master's would be).
   recoverFailsPerKeyedMasterPerMin: number;
+  // EV-1r tiers (todo 27): a correct-MAC recovery also reserves one unit of each of these keyed budgets, so one key
+  // holder with many self-registered keyed masters is bounded per client, per /48 and in total. They are separate
+  // from the pre-auth tiers above (own names): only requests past a master's MAC check spend them, so strangers
+  // without a key never can. Past any of them, the same slow lane, so never a refusal sooner than an unkeyed master's.
+  keyedFailsPerIpPerMin: number; //     per client IP (an IPv6 client by its /64)
+  keyedFailsPerNet48PerMin: number; //  per IPv6 /48
+  keyedFailsGlobalPerMin: number; //    across every client
   slowLaneIntervalMs: number;
   slowLaneMax: number;
   slowLanePerSource: number;
@@ -60,6 +67,9 @@ export const DEFAULT_LIMITS: ApiLimits = {
   getsPerMasterPerMin: 600,
   recoverFailsPerIpMasterPerMin: 120,
   recoverFailsPerKeyedMasterPerMin: 240,
+  keyedFailsPerIpPerMin: 600,
+  keyedFailsPerNet48PerMin: 2_400,
+  keyedFailsGlobalPerMin: 6_000,
   slowLaneIntervalMs: 5, //  at most 200 slow recoveries a second, under 10% of one core at 0.44 ms each
   slowLaneMax: 4_096,
   slowLanePerSource: 4,
