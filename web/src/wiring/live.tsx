@@ -114,7 +114,14 @@ export function LiveProvider({ children, render }: { children?: ReactNode; rende
     },
     async runExit(o, onStep) {
       const keyExpiries = state.keys.filter((k) => k.expiresAtMs).map((k) => ({ venue: k.venue, expiresAtMs: k.expiresAtMs! }));
-      for await (const s of exitAll([...currentMasters()], { destination: o.destination as Address, confirmedDestination: o.confirmed, selfSubmit: o.selfSubmit, keyExpiries })) onStep(s);
+      // r2-r2_web_exit-02: an aborted run (the user chose "send it myself") stops at once, even mid-step.
+      const it = exitAll([...currentMasters()], { destination: o.destination as Address, confirmedDestination: o.confirmed, selfSubmit: o.selfSubmit, keyExpiries, signal: o.signal });
+      const stop = new Promise<"stop">((r) => { if (o.signal?.aborted) r("stop"); o.signal?.addEventListener("abort", () => r("stop"), { once: true }); });
+      for (;;) {
+        const n = await Promise.race([it.next(), stop]);
+        if (n === "stop" || n.done) break;
+        onStep(n.value);
+      }
       setTick((n) => n + 1);
     },
     async decrypt(epoch) {

@@ -40,6 +40,10 @@ export interface ExitOpts {
   confirmedDestination: string;
   chainId?: number;
   deps?: Partial<ExitDeps>;
+  /** r2-r2_web_exit-02: the longest one relay call may take; tracking gets RELAY_TRACK_FACTOR times this. */
+  relayTimeoutMs?: number;
+  /** Aborting stops the run before its next step (the page does this when the user switches to "send it myself"). */
+  signal?: AbortSignal;
   /** Key expiry dates to show for the revoke group, when known. */
   keyExpiries?: { venue: string; expiresAtMs: number }[];
 }
@@ -47,6 +51,24 @@ export interface ExitOpts {
 export const LINKAGE_WARNING = "Sending it yourself pays gas from your connected wallet, which links that wallet to this account on chain.";
 const TTL_S = 3600;
 const RECEIPT_TIMEOUT_MS = 180_000;
+/** Relayer answers about this one step (the relayer itself is working); anything else means skip it from now on. */
+const STEP_CODES = new Set(["bad_sig", "expired", "nonce_used", "sim_revert", "bad_args", "resign_needed"]);
+const RELAY_TIMEOUT_MS = 12_000, RELAY_TRACK_FACTOR = 8, VENUE_FETCH_MS = 15_000;
+/** Resolves to `late()` once `ms` passes, whatever `p` does (it is left to settle on its own). */
+function within<T>(p: Promise<T>, ms: number, late: () => T): Promise<T> {
+  let t: ReturnType<typeof setTimeout> | undefined;
+  p.catch(() => {});
+  return Promise.race([p, new Promise<T>((r) => { t = setTimeout(() => r(late()), ms); })]).finally(() => clearTimeout(t));
+}
+/** A venue request (headers and body) cut off after VENUE_FETCH_MS. */
+async function venueJson(url: string, init: RequestInit): Promise<{ ok: boolean; j: unknown }> {
+  const ac = new AbortController();
+  const t = setTimeout(() => ac.abort(), VENUE_FETCH_MS);
+  try {
+    const r = await fetch(url, { ...init, signal: ac.signal });
+    return { ok: r.ok, j: await r.json().catch(() => { if (ac.signal.aborted) throw new Error("venue unreachable"); return {}; }) };
+  } catch { throw new Error("venue unreachable"); } finally { clearTimeout(t); }
+}
 const short = (a: string) => `${a.slice(0, 6)}...${a.slice(-4)}`;
 
 const defaults: ExitDeps = {
@@ -68,17 +90,17 @@ const defaults: ExitDeps = {
     ]);
   },
   async hlWithdrawable(master) {
-    const r = await fetch(`${hlApi()}/info`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ type: "clearinghouseState", user: master }), credentials: "omit" });
+    const r = await venueJson(`${hlApi()}/info`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ type: "clearinghouseState", user: master }), credentials: "omit" });
     if (!r.ok) throw new Error("venue unreachable");
-    return String(((await r.json()) as { withdrawable?: string }).withdrawable ?? "0");
+    return String((r.j as { withdrawable?: string }).withdrawable ?? "0");
   },
   async hlWithdraw(m, destination, amountUsd) {
     const time = Date.now();
     const { action, typedData } = withdraw3TypedData({ destination, amountUsd, time, mainnet: hlMainnet() });
     const sig = await masterSigner(m).signTypedData(typedData as never);
     const r = (sig.slice(2, 66)), s = sig.slice(66, 130), v = parseInt(sig.slice(130, 132), 16);
-    const res = await fetch(`${hlApi()}/exchange`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action, nonce: time, signature: { r: `0x${r}`, s: `0x${s}`, v } }), credentials: "omit" });
-    const j = (await res.json().catch(() => ({}))) as { status?: string };
+    const res = await venueJson(`${hlApi()}/exchange`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action, nonce: time, signature: { r: `0x${r}`, s: `0x${s}`, v } }), credentials: "omit" });
+    const j = res.j as { status?: string };
     if (!res.ok || j.status === "err") throw new Error("the venue refused the withdrawal");
   },
   nowMs: () => Date.now(),
@@ -103,6 +125,7 @@ export async function* exitAll(ms: Master[], opts: ExitOpts): AsyncGenerator<Exi
   const ch = chainId;
 
   let stalled = false;
+  const relayMs = opts.relayTimeoutMs ?? RELAY_TIMEOUT_MS;
   const send = async (kind: "withdraw" | "revoke", args: Record<string, unknown>, sig: Hex): Promise<{ ok: boolean; detail?: string; canSelf?: boolean; tx?: Hex }> => {
     if (opts.selfSubmit) {
       // Broadcast is not done: wait for the receipt, and report a revert or a missing receipt as not done.
@@ -114,12 +137,16 @@ export async function* exitAll(ms: Master[], opts: ExitOpts): AsyncGenerator<Exi
     }
     // Any relayer refusal, failure or timeout offers "send it myself": the user's own wallet is always a way out, and
     // an exit the relayer accepted but never mined must not leave the user waiting on our service.
-    // After one accepted-but-unmined timeout the relayer is stalled: later steps do not wait on it again.
-    if (stalled) return { ok: false, detail: "The relayer has not sent your earlier step yet. Send this one yourself.", canSelf: true };
-    const r = await d.relay(kind, args, sig);
-    if (!r.ok) return { ok: false, detail: r.message, canSelf: true };
-    const done = r.state === "mined" ? r : await d.track(r.id!);
-    if (!done.ok && done.code === "timeout") stalled = true;
+    // r2-r2_web_exit-02: every relayer call is bounded in time, and every relayer-wide failure
+    // (unreachable, hung, 5xx, busy, region, unmined, or a "self-submit" hint) marks it stalled: later steps do not wait
+    // on it again and go straight to "send it myself".
+    if (opts.signal?.aborted) return { ok: false, detail: "Stopped.", canSelf: true };
+    if (stalled) return { ok: false, detail: "The relayer did not send an earlier step. Send this one yourself.", canSelf: true };
+    const r = await within(d.relay(kind, args, sig), relayMs, () => ({ ok: false, code: "timeout", message: "The relayer did not answer in time. Send it yourself.", selfSubmit: true }));
+    if (!r.ok) { if (!STEP_CODES.has(r.code ?? "")) stalled = true; return { ok: false, detail: r.message, canSelf: true }; }
+    if (r.state !== "mined" && r.selfSubmit) stalled = true; // this step is still tracked (bounded); later ones skip it
+    const done = r.state === "mined" ? r : await within(d.track(r.id!), relayMs * RELAY_TRACK_FACTOR, () => ({ ok: false, code: "timeout", message: "The relayer did not answer in time. Send it yourself.", selfSubmit: true }));
+    if (!done.ok && !STEP_CODES.has(done.code ?? "")) stalled = true;
     return done.ok ? { ok: true, tx: done.txHash } : { ok: false, detail: done.message, canSelf: true };
   };
 
