@@ -21,7 +21,7 @@ export const AUTH_WINDOW_MS = 60_000;
 
 // EV-3: only canonical secp256k1 signatures: 0 < r < n, 0 < s <= n/2 (low-s) and v in {27, 28}. Every other spelling
 // of the same signature (v as 0/1, the high-s twin) is refused, so the replay set keyed on the signature holds.
-const SECP256K1_N = BigInt(`0x${"fffffffffffffffffffffffffffffffe"}${"baaedce6af48a03bbfd25e8cd0364141"}`); // the curve order n, split so the key guard does not read it as a key
+const SECP256K1_N = BigInt("0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141"); // not-a-key: the public secp256k1 curve order n
 export function canonicalSig(sig: string): boolean {
   if (!/^0x[0-9a-fA-F]{130}$/.test(sig)) return false;
   const r = BigInt(`0x${sig.slice(2, 66)}`), s = BigInt(`0x${sig.slice(66, 130)}`), v = parseInt(sig.slice(130), 16);

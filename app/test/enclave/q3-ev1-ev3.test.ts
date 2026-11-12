@@ -21,7 +21,7 @@ const SMALL = { preAuthPerIpPerMin: 40, preAuthPerNet48PerMin: 160, preAuthGloba
 const JUNK = `0x${"ab".repeat(65)}`;
 const QD = { watchlist: ["NVDA"], dipPct: 2, weeklyLimitUsd: 5000, venue: "hl-tradexyz" };
 const N = SMALL.preAuthPerIpPerMin + 200;
-const SECP_N = BigInt(`0x${"fffffffffffffffffffffffffffffffe"}${"baaedce6af48a03bbfd25e8cd0364141"}`); // the curve order n, split so the key guard does not read it as a key
+const SECP_N = BigInt("0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141"); // not-a-key: the public secp256k1 curve order n
 
 function appAt(env: any, ip: string, limits: Record<string, number> = {}) {
   const inner = buildApi({ vault: env.vault, runner: env.runner, sealer: env.sealer, network: "testnet", version: "t", composeHash: async () => "dev", poster: env.poster, now: testClock, region: TEST_REGION, limits: { ...SMALL, ...limits } });
