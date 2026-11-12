@@ -114,6 +114,27 @@ nor sends; a missing source prints `unknown (why)` instead of a guess.
 - Tests (fixtures, no network): `cd app && bun test ./test/usage/report.test.ts` and
   `/bin/bash scripts/usage/test/run.sh`.
 
+## Monitoring watcher (read-only)
+
+`scripts/monitor/watch.ts` follows the deployed contracts of one chain (`contracts/deployments/<chain>.json`, assets
+and feeds from `contracts/script/listings/<chain>.json`) and prints one plain line per event: owner changes and
+waiting 2-step transfers, every timelock queue, apply and cancel, delists and relists, receipt-board reporter
+rotations, large or unusual vault outflows, price feeds stale past the listing's `maxStale`, the relayer's allowance
+ceiling (from its `/metrics`) and a change of the enclave's `/v1/health` digest. It never signs, sends or pauses
+anything. What each line means and who acts: [SECURITY.md](SECURITY.md) "Contacts and monitoring".
+
+- Once, from the deploy block: `bun scripts/monitor/watch.ts --chain 46630 --once --from deploy --verbose`
+- Continuously: `bun scripts/monitor/watch.ts --chain 4663 --interval 60` (`--rpc` or `MONITOR_RPC_URL` for another
+  RPC). The state file (`~/.subrosa/monitor/state-<chain>.json`, or `--state`) keeps the last block and open
+  conditions, so a restart does not alert twice.
+- Config: copy `scripts/monitor/config.example.json` outside the repo and set `MONITOR_CONFIG` (outflow line in USD,
+  burst count and window, security contact, relayer metrics and enclave health URLs; the last three can also come
+  from `MONITOR_SECURITY_CONTACT`, `MONITOR_RELAYER_METRICS_URL`, `MONITOR_ENCLAVE_URL`).
+- Telegram: set `MONITOR_TELEGRAM_BOT_TOKEN` and `MONITOR_TELEGRAM_CHAT_ID` in the environment only. ACT and NOTE
+  lines are sent, INFO lines stay in the log, and a catch-up pass with many lines sends one summary.
+- Tests (recorded testnet logs, network off): `cd scripts/monitor && bun test`. Re-record with `--once --from deploy
+  --record scripts/monitor/test/fixtures/testnet-46630.json` (hashes are stored without `0x` for the commit guard).
+
 ## Run the enclave on the simulator
 
 The enclave service is built to run in a dstack confidential VM. Until a real TDX host is rented it runs on the free

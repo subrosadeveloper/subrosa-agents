@@ -72,3 +72,34 @@ contract, the steps to reproduce and the impact. We will acknowledge the report 
    under a local name, with no registry; the `linux/amd64` image must be built, pushed and re-pinned (which changes the
    compose hash), and a real quote's signature, collateral and OS measurements must be verified. A simulator quote
    proves none of that and is never published as an attestation. An unpinned build is never given keys.
+
+## Contacts and monitoring
+
+- Security contact: private vulnerability reporting on this repository (above). The deployment's security email is set
+  in the watcher's config or `MONITOR_SECURITY_CONTACT` (the committed example holds the placeholder
+  `security@example.invalid`), and the watcher prints it at start.
+- Watcher: `scripts/monitor/watch.ts` follows the deployed contracts named in `contracts/deployments/<chain>.json`. It
+  is read-only: it reads logs and views, the relayer's `/metrics` and the enclave's `/v1/health`; it never signs,
+  sends a transaction or pauses anything. A stale or odd reading is reported to people, who decide. It keeps a state
+  file so a restart does not alert twice, and sends to Telegram only when the token and chat id are in its environment.
+- What it watches, and what each line asks of the team (ACT: someone must look now; NOTE: a change took effect;
+  INFO: log only):
+
+| Watched | Source | Line |
+|---|---|---|
+| Owner change started, owner changed, owner change still waiting | `OwnershipTransferStarted`, `OwnershipTransferred`, `pendingOwner()` on the registry and the subscription router | ACT |
+| Every timelock queue | `AssetQueued`, `AdapterQueued`, `VenueQueued`, `DelayQueued`, `PlanQueued`, `PayeesQueued`, `RotationQueued` (our book) | ACT |
+| Every apply and cancel | `AssetSet`, `AdapterSet`, `VenueSet`, `DelaySet`, `DelayCancelled`, `PlanSet`, `PlanCancelled`, `PayeesSet`, `PayeesCancelled`, `ReporterRotated` | NOTE |
+| Asset, adapter or venue delist and relist | `AssetDelisted`, `AdapterSet(false)`, `VenueSet(false)`, then a later set (named a relist) | NOTE |
+| Large or unusual vault outflow | `Withdrawn`, `VenueFunded` from vaults found through `VaultOpened`: at or above the configured USD line, an unlisted token, or more than the configured count from one vault in a window | ACT |
+| Price feed stale past the listing's `maxStale` | `latestRoundData()` per listed feed, next to the registry's own `priceUsd18` | ACT when the market is open, INFO when closed |
+| Relayer allowance ceiling reached | relayer `/metrics` (`relayer_allowance_gas_used`, `relayer_allowance_gas_ceiling`), once per UTC day | ACT |
+| Enclave digest changed | enclave `/v1/health` (version and compose hash) | ACT |
+
+- Stale inputs: a stale price feed is a warning, never a pause. The registry already refuses new risk on a stale price
+  and never blocks an exit, so the line says "nothing to pause"; when the watcher and the registry disagree about
+  staleness, the line says so and suggests a clock or RPC problem.
+- Who acts: the Safe signers. Owner changes, timelock queues and reporter rotations follow
+  [RUNBOOK-TIMELOCK.md](RUNBOOK-TIMELOCK.md) (an unplanned queue is removed or cancelled by the Safe; removals are
+  instant). Relayer ceiling lines follow the relayer runbook. A large outflow is an owner's right; the team checks
+  it matches a known user and never touches the vault.
