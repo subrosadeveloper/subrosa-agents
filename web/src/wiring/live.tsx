@@ -16,7 +16,9 @@ import { loadStatements } from "./statements";
 import { getWallet, injectedWallet, setWallet, subscribeWallet } from "./wallet";
 import { useSyncExternalStore } from "react";
 
-const EMPTY: AppState = { nowMs: Date.now(), wallet: { connected: false }, region: "open", relayer: "up", killSwitch: false, accounts: [], keys: [], statements: [], positions: [], mandate: null, nextRun: null, exitSteps: [] };
+// region starts closed: an unknown region is closed for new risk (R2). Only an explicit {allowed: true} opens it. The
+// exit, statements and status never read it.
+const EMPTY: AppState = { nowMs: Date.now(), wallet: { connected: false }, region: "closed", relayer: "up", killSwitch: false, accounts: [], keys: [], statements: [], positions: [], mandate: null, nextRun: null, exitSteps: [] };
 
 async function getJson<T>(url: string): Promise<T | null> {
   try { const r = await fetch(url, { credentials: "omit", referrerPolicy: "no-referrer" }); return r.ok ? ((await r.json()) as T) : null; } catch { return null; }
@@ -45,7 +47,7 @@ export function LiveProvider({ children, render }: { children?: ReactNode; rende
       relayerUrl ? getJson<{ ok: boolean }>(`${relayerUrl}/v1/health`) : null,
       statementsUrl ? getJson<{ epoch: number }>(`${statementsUrl}/v1/epochs/latest`) : null,
     ]);
-    if (region) next.region = region.allowed ? "open" : "closed";
+    next.region = region?.allowed === true ? "open" : "closed";
     next.relayer = relayerUrl && !health ? "down" : "up";
     if (latest?.epoch) {
       const eps: Statement[] = [];
