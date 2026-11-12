@@ -1,0 +1,30 @@
+{
+  "recordedAt": "2026-11-12T01:00:21.021Z",
+  "net": "testnet",
+  "master": "0xDd79b3E02Ac80c373A846e14a0E2E7f23cf390Ba",
+  "apiKey": "6e5c17a758468e25c09869e2ce624cc47cabd9252d931c902feb2da749c35ba3",
+  "keyAccountIndex": 1,
+  "createApiKey": {
+    "status": 200,
+    "body": {
+      "apiKey": "6e5c17a758468e25c09869e2ce624cc47cabd9252d931c902feb2da749c35ba3",
+      "address": "0xDd79b3E02Ac80c373A846e14a0E2E7f23cf390Ba",
+      "accountIndex": 1,
+      "allSubaccounts": false,
+      "validUntil": 1794618020041,
+      "createdAt": 1794445220260782
+    }
+  },
+  "withdrawWithKey": {
+    "status": 403,
+    "body": {
+      "error": "API key does not have withdraw permission"
+    }
+  },
+  "orderOnIndex2": {
+    "status": 403,
+    "body": {
+      "error": "account_index does not match API key account"
+    }
+  }
+}
