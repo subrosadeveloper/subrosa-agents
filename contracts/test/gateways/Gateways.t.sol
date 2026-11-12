@@ -144,4 +144,28 @@ contract GatewaysTest is AgentFixture {
         vm.expectRevert(LighterGateway.BadAccount.selector);
         vault.fundVenue(address(lighter), address(usdg), 10e6);
     }
+
+    // ─────────────── RC1 (r1-vault-01, r1-adapters-01): a donation never blocks funding ───────────────
+
+    function test_donation_of_one_wei_does_not_brick_lighter_funding() public {
+        usdg.mint(attacker, 1);
+        vm.prank(attacker);
+        usdg.transfer(address(lighter), 1);
+        _fund(address(lighter), address(usdg), 2e6);
+        assertEq(lighterMock.credited(owner), 2e6, "owner not credited after donation");
+        assertEq(usdg.balanceOf(address(lighter)), 1, "the donated wei is not the vault's");
+        _fund(address(lighter), address(usdg), 2e6); // and again: the dust never sticks
+        assertEq(lighterMock.credited(owner), 4e6, "second funding failed");
+    }
+
+    function test_donation_of_one_wei_does_not_brick_arcus_funding() public {
+        tsla.mint(attacker, 1);
+        vm.prank(attacker);
+        tsla.transfer(address(arcus), 1);
+        _fund(address(arcus), address(tsla), 1e18);
+        assertEq(bridge.pending(owner, 2, address(tsla)), 1e18, "not pending after donation");
+        assertEq(tsla.balanceOf(address(arcus)), 1, "the donated wei is not the vault's");
+        _fund(address(arcus), address(tsla), 1e18);
+        assertEq(bridge.pending(owner, 2, address(tsla)), 2e18, "second funding failed");
+    }
 }

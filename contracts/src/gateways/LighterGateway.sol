@@ -36,10 +36,12 @@ contract LighterGateway is IVenueGateway {
         if (owner == address(0)) revert BadAccount();
         if (owner != IVaultOwner(msg.sender).owner()) revert OwnerMismatch();
 
+        // Per-call delta, not the absolute balance: a stranger's donation must never block funding.
+        uint256 pre = AdapterLib.balance(token);
         AdapterLib.pull(token, amount);
         AdapterLib.approve(token, address(lighter), amount);
         lighter.deposit(owner, USDG_ASSET_INDEX, ROUTE_ONCHAIN, amount);
         AdapterLib.approve(token, address(lighter), 0);
-        if (AdapterLib.balance(token) != 0) revert Leftover();
+        if (AdapterLib.balance(token) != pre) revert Leftover();
     }
 }

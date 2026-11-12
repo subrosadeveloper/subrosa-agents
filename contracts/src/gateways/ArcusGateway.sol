@@ -43,6 +43,8 @@ contract ArcusGateway is IVenueGateway {
         if (!allowed) revert TokenNotAllowed();
         if (amount == 0 || amount < minAmount) revert BelowMinimum();
 
+        // Per-call delta, not the absolute balance: a stranger's donation must never block funding.
+        uint256 pre = AdapterLib.balance(token);
         AdapterLib.pull(token, amount);
         AdapterLib.approve(token, address(bridge), amount);
         (bool ok, bytes memory ret) = address(bridge).call(
@@ -50,7 +52,7 @@ contract ArcusGateway is IVenueGateway {
         );
         if (!ok) revert DepositFailed(ret);
         AdapterLib.approve(token, address(bridge), 0);
-        if (AdapterLib.balance(token) != 0) revert Leftover();
+        if (AdapterLib.balance(token) != pre) revert Leftover();
     }
 
     function encodeAccount(address owner, uint8 index) external pure returns (bytes32) {
