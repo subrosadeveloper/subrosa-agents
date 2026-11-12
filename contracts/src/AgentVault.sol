@@ -129,8 +129,10 @@ contract AgentVault {
         _approve(tokenIn, adapter, 0);
 
         uint256 inAfter = IERC20(tokenIn).balanceOf(address(this));
+        // slither-disable-next-line reentrancy-balance (both balances re-read under nonReentrant; approval reset to 0)
         if (inBefore - inAfter > amountIn) revert OverPull();
         got = IERC20(tokenOut).balanceOf(address(this)) - outBefore;
+        // slither-disable-next-line reentrancy-balance (both balances re-read under nonReentrant; approval reset to 0)
         if (got < minOut) revert Slippage();
         emit Swapped(tokenIn, tokenOut, inBefore - inAfter, got);
     }
@@ -148,6 +150,7 @@ contract AgentVault {
         _approve(token, venue, amount);
         IVenueGateway(venue).deposit(token, amount, account);
         _approve(token, venue, 0);
+        // slither-disable-next-line reentrancy-balance (both balances re-read under nonReentrant; approval reset to 0)
         if (before - IERC20(token).balanceOf(address(this)) > amount) revert OverPull();
         emit VenueFunded(venue, token, amount);
     }
