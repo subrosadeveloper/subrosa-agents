@@ -44,7 +44,9 @@ export interface ApiDeps {
   region: RegionConfig;
 }
 
-interface Links { codes: Record<string, { master: string; expMs: number }>; links: Record<string, string> }
+/** Sealed: linkId -> master only. r2-enclave-06: link codes live in memory (10 minutes; a restart just drops them). */
+interface Links { links: Record<string, string> }
+export const MAX_LIVE_LINK_CODES = 100_000;
 
 const json = (o: unknown) => JSON.parse(JSON.stringify(o, (_k, v) => (typeof v === "bigint" ? v.toString() : v)));
 const hashOk = (token: string | undefined, sealedHex: string | null): boolean => {
@@ -73,7 +75,9 @@ export function buildApi(d: ApiDeps): Hono {
   const HOUR = 3_600_000;
   const limited = (c: Context) => c.json({ error: "rate_limited" }, 429);
   let links: Links | null = null;
-  const loadLinks = async (): Promise<Links> => (links ??= (await d.sealer.has("links/index")) ? JSON.parse(fromUtf8(await d.sealer.unseal("links/index"))) : { codes: {}, links: {} });
+  const loadLinks = async (): Promise<Links> => (links ??= (await d.sealer.has("links/index")) ? { links: JSON.parse(fromUtf8(await d.sealer.unseal("links/index"))).links ?? {} } : { links: {} });
+  const codes = new Map<string, { master: string; expMs: number }>(), codeOf = new Map<string, string>();
+  const dropCode = (code: string) => { const e = codes.get(code); if (e) { codes.delete(code); if (codeOf.get(e.master) === code) codeOf.delete(e.master); } };
   const saveLinks = async () => d.sealer.seal("links/index", utf8(JSON.stringify(links)));
   const sealedHash = async (name: string) => ((await d.sealer.has(name)) ? fromUtf8(await d.sealer.unseal(name)) : null);
   const bearer = (c: Context) => c.req.header("authorization")?.replace(/^Bearer\s+/i, "");
@@ -232,12 +236,19 @@ export function buildApi(d: ApiDeps): Hono {
       nextRunAt: d.runner.nextRunAt(t), keyExpiries: expiries(master, t).filter((k) => k.expiresSoon) });
   });
 
+  // r2-enclave-06: only a master with an active agent, a few per master, one live code per master (a new one replaces
+  // the old), held in memory: a mint seals nothing.
   app.post("/v1/masters/:master/tg-link", async (c) => {
-    const l = await loadLinks(), t = now();
-    for (const [k, v] of Object.entries(l.codes)) if (v.expMs < t) delete l.codes[k];
+    const master = c.req.param("master").toLowerCase(), t = now();
+    if (!d.vault.records(master).some((r) => r.active)) return c.json({ error: "no_active_agent" }, 409);
+    if (!win.take(`tg-link|${master}`, lim.tgLinksPerMasterPerHour, HOUR, t)) return limited(c);
+    const old = codeOf.get(master);
+    if (old) dropCode(old);
+    if (codes.size >= MAX_LIVE_LINK_CODES) for (const [k, v] of codes) if (v.expMs < t) dropCode(k);
+    if (codes.size >= MAX_LIVE_LINK_CODES) return limited(c);
     const code = newLinkCode();
-    l.codes[code] = { master: c.req.param("master").toLowerCase(), expMs: t + LINK_CODE_MS };
-    await saveLinks();
+    codes.set(code, { master, expMs: t + LINK_CODE_MS });
+    codeOf.set(master, code);
     return c.json({ code });
   });
 
@@ -249,9 +260,9 @@ export function buildApi(d: ApiDeps): Hono {
   app.post("/v1/links/redeem", async (c) => {
     const l = await loadLinks(), t = now();
     const code = (await c.req.json().catch(() => ({})))?.code;
-    const e = typeof code === "string" ? l.codes[code] : undefined;
-    if (!e || e.expMs < t) return c.json({ error: "bad_code" }, 400);
-    delete l.codes[code];
+    const e = typeof code === "string" ? codes.get(code) : undefined;
+    if (!e || e.expMs < t) { if (e) dropCode(code); return c.json({ error: "bad_code" }, 400); }
+    dropCode(code);
     const linkId = randomBytes(16).toString("hex");
     l.links[linkId] = e.master;
     await saveLinks();

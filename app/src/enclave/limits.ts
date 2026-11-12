@@ -13,6 +13,7 @@ export interface ApiLimits {
   relaysPerMin: number; //            outbound approval posts to venues (createApiKey, approveAgent), global
   pendingTtlMs: number; //            an unactivated agent request expires after this
   brakeLiftsPerMasterPerMin: number; // reduce-only {on:false} per master (engaging the brake is never limited)
+  tgLinksPerMasterPerHour: number; // POST /tg-link per master (an active agent is required)
 }
 
 export const DEFAULT_LIMITS: ApiLimits = {
@@ -25,6 +26,7 @@ export const DEFAULT_LIMITS: ApiLimits = {
   relaysPerMin: 30,
   pendingTtlMs: 10 * 60_000,
   brakeLiftsPerMasterPerMin: 30,
+  tgLinksPerMasterPerHour: 10,
 };
 
 const MAX_KEYS = 200_000;

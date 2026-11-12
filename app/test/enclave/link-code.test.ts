@@ -11,9 +11,14 @@ async function setup() {
   await sealTokenHashes(env.sealer, { bot: sha256Hex(BOT).slice(2) });
   let t = T0;
   const app = buildApi({ vault: env.vault, runner: env.runner, sealer: env.sealer, network: "testnet", version: "test", composeHash: async () => "dev-unmeasured", poster: env.poster, now: () => t, region: TEST_REGION });
-  const u = newUser();
   let n = 0; // a distinct timestamp per request, so the replay guard sees distinct signatures
-  const mint = async (): Promise<string> => (await (await signed(app, u, "POST", `/v1/masters/${u.address}/tg-link`, {}, { ts: t - 30_000 + ++n })).json()).code;
+  // r2-enclave-06: a code needs an active agent and each master holds one live code, so each mint is a fresh master
+  const mint = async (): Promise<string> => {
+    const u = newUser();
+    await env.vault.newEvmAgent(u.address, "hl-tradexyz", T0 - 1000);
+    await env.vault.activate(u.address, "hl-tradexyz", T0 + 30 * 86_400_000);
+    return (await (await signed(app, u, "POST", `/v1/masters/${u.address}/tg-link`, {}, { ts: t - 30_000 + ++n })).json()).code;
+  };
   const redeem = (code: string) => app.fetch(new Request("http://enclave/v1/links/redeem", { method: "POST", body: JSON.stringify({ code }), headers: { authorization: `Bearer ${BOT}`, "content-type": "application/json" } }));
   return { mint, redeem, setT: (n: number) => { t = n; } };
 }
