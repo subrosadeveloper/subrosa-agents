@@ -59,8 +59,8 @@ export function Home() {
       <section aria-labelledby="pricing">
         <h2 id="pricing">Pricing</h2>
         <div className="grid2">
-          <div className="card"><h3>Solo</h3><p className="price">19 USDG per month</p><p>One person, up to three private accounts.</p></div>
-          <div className="card"><h3>Plus</h3><p className="price">49 USDG per month</p><p>The same agent on the higher plan.</p></div>
+          <div className="card"><h3>Solo</h3><p className="price">19 USDG per month</p><p>One agent, one strategy account, all templates, daily statements.</p></div>
+          <div className="card"><h3>Plus</h3><p className="price">49 USDG per month</p><p>Up to three strategy accounts. Custom mandates and a weekly performance attestation as they ship.</p></div>
         </div>
         <p className="muted">Paid in USDG on Robinhood Chain. Fees are flat; there is no cut of your trades.</p>
       </section>
