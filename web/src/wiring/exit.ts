@@ -96,14 +96,20 @@ export async function* exitAll(ms: Master[], opts: ExitOpts): AsyncGenerator<Exi
   }
   const ch = chainId;
 
+  let stalled = false;
   const send = async (kind: "withdraw" | "revoke", args: Record<string, unknown>, sig: Hex): Promise<{ ok: boolean; detail?: string; canSelf?: boolean; tx?: Hex }> => {
     if (opts.selfSubmit) {
       try { return { ok: true, tx: await d.selfSend(ch, kind, args, sig) }; } catch (e) { return { ok: false, detail: (e as Error).message }; }
     }
+    // Any relayer refusal, failure or timeout offers "send it myself": the user's own wallet is always a way out, and
+    // an exit the relayer accepted but never mined must not leave the user waiting on our service.
+    // After one accepted-but-unmined timeout the relayer is stalled: later steps do not wait on it again.
+    if (stalled) return { ok: false, detail: "The relayer has not sent your earlier step yet. Send this one yourself.", canSelf: true };
     const r = await d.relay(kind, args, sig);
-    if (!r.ok) return { ok: false, detail: r.message, canSelf: r.selfSubmit !== false };
+    if (!r.ok) return { ok: false, detail: r.message, canSelf: true };
     const done = r.state === "mined" ? r : await d.track(r.id!);
-    return done.ok ? { ok: true, tx: done.txHash } : { ok: false, detail: done.message, canSelf: done.selfSubmit };
+    if (!done.ok && done.code === "timeout") stalled = true;
+    return done.ok ? { ok: true, tx: done.txHash } : { ok: false, detail: done.message, canSelf: true };
   };
 
   const found: { m: Master; vault: Address }[] = [];

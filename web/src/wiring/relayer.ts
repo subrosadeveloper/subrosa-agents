@@ -44,8 +44,9 @@ export async function track(id: string, opts: { tries?: number; delayMs?: number
       j = (await r.json()) as typeof j;
     } catch { return { ok: false, id, code: "unreachable", message: "Lost contact with the relayer.", selfSubmit: true }; }
     if (j.state === "mined") return { ok: true, id, state: "mined", txHash: j.txHash };
-    if (j.state === "failed") return { ok: false, id, state: "failed", code: j.code, message: j.code === "resign_needed" ? RESIGN_MESSAGE : describeCode(j.code) };
+    if (j.state === "failed") return { ok: false, id, state: "failed", code: j.code, message: j.code === "resign_needed" ? RESIGN_MESSAGE : describeCode(j.code), selfSubmit: true };
     await new Promise((r) => setTimeout(r, delay));
   }
-  return { ok: false, id, code: "timeout", message: "Still waiting. Check back or send the signature yourself." };
+  // accepted but not mined in time: the user can always send it from their own wallet
+  return { ok: false, id, code: "timeout", message: "Still waiting. Check back or send the signature yourself.", selfSubmit: true };
 }
