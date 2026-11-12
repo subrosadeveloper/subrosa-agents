@@ -22,7 +22,8 @@ async function makeSealer(c: EnclaveConfig): Promise<Sealer> {
   return new DevSealer(c.ENCLAVE_DATA_DIR);
 }
 
-export async function start(env: Record<string, string | undefined> = process.env) {
+/** `clock` is the one place the enclave reads wall time; everything downstream takes nowMs from it (replay, R4). */
+export async function start(env: Record<string, string | undefined> = process.env, clock: () => number = () => Date.now()) {
   const c = loadConfig(env);
   const net = c.NET;
   const sealer = await makeSealer(c);
@@ -42,7 +43,7 @@ export async function start(env: Record<string, string | undefined> = process.en
   bindReplay(log, runner.seedKeyForReplay);
   const dstack = c.ENCLAVE_SEALER === "dstack" ? new DstackClient() : null;
   const composeHash = async () => (dstack ? (await dstack.info()).composeHash : "dev-unmeasured");
-  const app = buildApi({ vault, runner, sealer, network: net, version: c.ENCLAVE_VERSION, composeHash, poster: httpPoster(net), allowedVenues: c.ENCLAVE_VENUES });
+  const app = buildApi({ vault, runner, sealer, network: net, version: c.ENCLAVE_VERSION, composeHash, poster: httpPoster(net), allowedVenues: c.ENCLAVE_VENUES, now: clock });
   const server = c.ENCLAVE_JOBS.includes("api") ? Bun.serve({ port: c.ENCLAVE_PORT, hostname: c.ENCLAVE_HOST, fetch: app.fetch }) : null;
   let timer: ReturnType<typeof setInterval> | null = null;
   if (c.ENCLAVE_JOBS.includes("runner")) {
@@ -50,7 +51,7 @@ export async function start(env: Record<string, string | undefined> = process.en
     timer = setInterval(async () => {
       if (busy) return;
       busy = true;
-      try { await runner.tick(Date.now()); } catch { console.log("tick failed"); } finally { busy = false; }
+      try { await runner.tick(clock()); } catch { console.log("tick failed"); } finally { busy = false; }
     }, c.ENCLAVE_TICK_MS);
   }
   console.log(`enclave up net=${net} sealer=${sealer.kind} port=${server?.port ?? "-"} jobs=${c.ENCLAVE_JOBS.join(",")}`);

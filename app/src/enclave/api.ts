@@ -25,7 +25,9 @@ export interface VenuePoster {
 
 export interface ApiDeps {
   vault: KeyVault; runner: Runner; sealer: Sealer; network: Network; version: string;
-  composeHash: () => Promise<string>; poster: VenuePoster; now?: () => number;
+  composeHash: () => Promise<string>; poster: VenuePoster;
+  /** The only clock the API reads (main.ts injects the process clock; tests inject a fixed one). */
+  now: () => number;
   allowedVenues?: AgentVenue[];
 }
 
@@ -44,7 +46,7 @@ export async function sealTokenHashes(sealer: Sealer, env: { operator?: string; 
 }
 
 export function buildApi(d: ApiDeps): Hono {
-  const now = d.now ?? Date.now;
+  const now = d.now;
   const seen = new Map<string, number>(); // signature -> expiry
   const pending = new Map<string, { venue: AgentVenue; body: unknown; validUntilMs: number }>();
   let links: Links | null = null;
@@ -159,7 +161,7 @@ export function buildApi(d: ApiDeps): Hono {
     const master = c.req.param("master").toLowerCase(), t = now();
     const m = d.runner.master(master);
     return c.json({ mandateHash: m?.mandate?.hash ?? null, positions: positionsOf(master), killed: d.runner.killed(master),
-      nextRunAt: d.runner.nextRunAt(), keyExpiries: expiries(master, t).filter((k) => k.expiresSoon) });
+      nextRunAt: d.runner.nextRunAt(t), keyExpiries: expiries(master, t).filter((k) => k.expiresSoon) });
   });
 
   app.post("/v1/masters/:master/tg-link", async (c) => {

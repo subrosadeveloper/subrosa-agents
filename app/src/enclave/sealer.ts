@@ -129,7 +129,9 @@ export class DstackSealer extends FileSealer {
 /** In-memory sealer for unit tests and simulations (no disk). Keys derive from a random per-instance root. */
 export class MemorySealer implements Sealer {
   readonly kind = "memory" as const;
-  private root = new Uint8Array(randomBytes(32));
+  private root: Uint8Array;
+  /** `root` fixes the derived keys (deterministic simulations); omitted, it is random per instance. */
+  constructor(root?: Uint8Array) { this.root = new Uint8Array(root ?? randomBytes(32)); }
   private blobs = new Map<string, Uint8Array>();
   async deriveKey(path: string): Promise<Uint8Array> { if (!path) throw new SealError("empty key path"); return hmac(this.root, `derive|${path}`); }
   async seal(name: string, bytes: Uint8Array): Promise<void> { assertName(name); this.blobs.set(name, aeadSeal(await this.deriveKey("seal/v1"), bytes, `sealed:${name}`)); }

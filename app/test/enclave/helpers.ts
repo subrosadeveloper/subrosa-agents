@@ -113,7 +113,13 @@ export function venueOf(env: Env, master: string, venue: AgentVenue = "hl-tradex
   return v;
 }
 
-export function api(env: Env, now: () => number = Date.now) {
+/** Test clock: never the wall clock, so a test gives the same answer whatever day it runs. `signed` without a ts
+ *  advances it by 1 ms (each default request gets a fresh timestamp); `api` without a clock reads it. */
+export const TEST_T0 = Date.UTC(2026, 10, 16, 15, 0);
+let testNow = TEST_T0;
+export const testClock = (): number => testNow;
+
+export function api(env: Env, now: () => number = testClock) {
   return buildApi({ vault: env.vault, runner: env.runner, sealer: env.sealer, network: "testnet", version: "test", composeHash: async () => "dev-unmeasured", poster: env.poster, now });
 }
 
@@ -122,7 +128,7 @@ export const newUser = (): PrivateKeyAccount => privateKeyToAccount(generatePriv
 export async function signed(app: { fetch: (r: Request) => Response | Promise<Response> }, user: PrivateKeyAccount, method: string, path: string,
   body: unknown = undefined, o: { ts?: number; sig?: string; as?: string } = {}): Promise<Response> {
   const raw = method === "GET" ? "" : JSON.stringify(body ?? {});
-  const ts = o.ts ?? Date.now();
+  const ts = o.ts ?? ++testNow;
   const sig = o.sig ?? (await user.signMessage({ message: `${method}\n${path}\n${sha256Hex(raw)}\n${ts}` }));
   return app.fetch(new Request(`http://enclave${path}`, { method, body: method === "GET" ? undefined : raw,
     headers: { "content-type": "application/json", "x-subrosa-ts": String(ts), "x-subrosa-sig": sig } }));

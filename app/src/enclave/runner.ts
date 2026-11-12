@@ -25,13 +25,16 @@ export interface KillSwitch { global: boolean; masters: Set<string> } // reduce-
 export interface Pending {
   id: string; masterId: string; venue: AgentVenue; market: string; side: "long" | "short"; reduceOnly: boolean;
   leverage: number; usd: number; atMs: number; clientId: `0x${string}`;
+  /** New risk only: the UTC days this child's USD is reserved against (its planned day, plus the next day when it
+   *  could be sent after midnight). Absent on records sealed before this field existed: then [utcDay(atMs)]. */
+  resDays?: string[];
 }
 export interface Resting { venue: AgentVenue; market: string; clientId: string; reduceOnly: boolean }
 
 export interface MasterState {
   masterId: string; network: Network; mandate: Mandate | null; ruleState: Record<string, RuleState>;
   peakEquityUsd: number; lastEquityUsd: number;
-  newRiskByDay: Record<string, number>; // UTC day of each child's send time -> new-risk USD planned
+  newRiskByDay: Record<string, number>; // UTC day -> new-risk USD reserved by children that may be sent that day
   week: string; weekSpentUsd: number;
   userBrake: boolean; //                  the user's own reduce-only (lifted only by the same user's signed request)
   posByVenue: Record<string, Record<string, number>>; // last good read: venue -> symbol -> signed USD
@@ -171,6 +174,23 @@ export class Runner {
     return Math.max(m.newRiskByDay[today] ?? 0, m.newRiskByDay[tomorrow] ?? 0);
   }
 
+  private reserve(m: MasterState, day: string, usd: number): void {
+    m.newRiskByDay[day] = Math.max(0, Math.round(((m.newRiskByDay[day] ?? 0) + usd) * 100) / 100);
+  }
+
+  /** Moves a due new-risk child's reservation onto the UTC day it is actually sent. False when that day has no room
+   *  left: the child is then not sent, so new risk sent per master per UTC day never exceeds dayCapUsd. */
+  private settleDay(m: MasterState, p: Pending, nowMs: number): boolean {
+    const sendDay = utcDay(nowMs);
+    const held = p.resDays ?? [utcDay(p.atMs)];
+    for (const day of held) if (day !== sendDay) this.reserve(m, day, -p.usd);
+    p.resDays = [sendDay];
+    if (held.includes(sendDay)) return true;
+    if ((m.newRiskByDay[sendDay] ?? 0) + p.usd > this.o.config.policy.dayCapUsd + 0.001) { p.resDays = []; return false; }
+    this.reserve(m, sendDay, p.usd);
+    return true;
+  }
+
   private say(s: string) { this.o.logLine?.(s); }
 
   async tick(nowMs: number): Promise<TickResult> {
@@ -243,9 +263,14 @@ export class Runner {
       decision: d, children, venueResults: [] });
     res[d.action]++;
     children.forEach((c, i) => {
-      m.pending.push({ id: `${e.hash}:${i}`, masterId: m.masterId, venue: v, market: intent.market, side: intent.side, reduceOnly: intent.reduceOnly,
-        leverage: d.leverage, usd: c.usd, atMs: c.atMs, clientId: `0x${sha256Hex(`${e.hash}|${i}`).slice(2, 34)}` });
-      if (!intent.reduceOnly) { const day = utcDay(c.atMs); m.newRiskByDay[day] = Math.round(((m.newRiskByDay[day] ?? 0) + c.usd) * 100) / 100; }
+      const p: Pending = { id: `${e.hash}:${i}`, masterId: m.masterId, venue: v, market: intent.market, side: intent.side, reduceOnly: intent.reduceOnly,
+        leverage: d.leverage, usd: c.usd, atMs: c.atMs, clientId: `0x${sha256Hex(`${e.hash}|${i}`).slice(2, 34)}` };
+      if (!intent.reduceOnly) {
+        // A child is sent on the first tick at or after atMs, which can fall on the next UTC day: reserve it on both.
+        p.resDays = [...new Set([utcDay(c.atMs), utcDay(c.atMs + TICK_MS)])];
+        for (const day of p.resDays) this.reserve(m, day, c.usd);
+      }
+      m.pending.push(p);
     });
     for (const k of Object.keys(m.newRiskByDay)) if (k < utcDay(nowMs - 2 * 86_400_000)) delete m.newRiskByDay[k];
   }
@@ -286,6 +311,7 @@ export class Runner {
     for (const p of due) {
       let result: { clientId: string; ok: boolean; code?: string; attempts: number; usd: number; reduceOnly: boolean };
       if (!p.reduceOnly && this.killed(m.masterId)) result = { clientId: p.clientId, ok: false, code: "kill_switch", attempts: 0, usd: p.usd, reduceOnly: false };
+      else if (!p.reduceOnly && !this.settleDay(m, p, nowMs)) result = { clientId: p.clientId, ok: false, code: "day_cap", attempts: 0, usd: p.usd, reduceOnly: false };
       else if (this.keyState(m, p.venue, nowMs) !== "ok") result = { clientId: p.clientId, ok: false, code: "key_expired", attempts: 0, usd: p.usd, reduceOnly: p.reduceOnly };
       else {
         const order: VenueOrder = { market: this.marketId(m.network, p.venue, p.market), side: p.side === "long" ? "buy" : "sell", usd: p.usd,
@@ -309,7 +335,8 @@ export class Runner {
     }
   }
 
-  nextRunAt(): number { return (this.lastTickMs || Date.now()) + TICK_MS; }
+  /** Next pass time from the injected clock only: the last tick, or `nowMs` before the first one. */
+  nextRunAt(nowMs: number): number { return (this.lastTickMs || nowMs) + TICK_MS; }
 }
 
 let current: Runner | null = null;

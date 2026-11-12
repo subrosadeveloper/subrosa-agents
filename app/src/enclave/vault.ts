@@ -81,7 +81,7 @@ export class KeyVault {
     this.idx.agents[keyOf(masterId, venue)] = rec;
   }
 
-  async newEvmAgent(masterId: string, venue: EvmVenue, nowMs = Date.now()): Promise<{ address: `0x${string}` }> {
+  async newEvmAgent(masterId: string, venue: EvmVenue, nowMs: number): Promise<{ address: `0x${string}` }> {
     if (venue !== "hl-tradexyz" && venue !== "rhc-spot") throw new VaultError("unknown evm venue");
     await this.markUsed(masterId);
     for (let tries = 0; tries < 8; tries++) {
@@ -100,7 +100,7 @@ export class KeyVault {
     throw new VaultError("could not draw a fresh agent address");
   }
 
-  async newEd25519Agent(masterId: string, venue: "arcus", nowMs = Date.now(), accountIndex = 1): Promise<{ publicKeyHex: string }> {
+  async newEd25519Agent(masterId: string, venue: "arcus", nowMs: number, accountIndex = 1): Promise<{ publicKeyHex: string }> {
     if (venue !== "arcus") throw new VaultError("unknown ed25519 venue");
     await this.markUsed(masterId);
     const rec: AgentRecord = { masterId: masterId.toLowerCase(), venue, seq: ++this.idx.seq, createdMs: nowMs, validUntilMs: null, active: false, accountIndex };
@@ -132,7 +132,7 @@ export class KeyVault {
   }
 
   /** A signing closure. Throws for an expired key: an expired key is never used (R3). No getter for bytes exists. */
-  async signer(masterId: string, venue: AgentVenue, nowMs = Date.now()): Promise<VenueSigner | ArcusVenueSigner> {
+  async signer(masterId: string, venue: AgentVenue, nowMs: number): Promise<VenueSigner | ArcusVenueSigner> {
     const k = keyOf(masterId, venue);
     const r = this.idx.agents[k];
     if (!r || !r.active) throw new VaultError("no active agent for this master and venue");

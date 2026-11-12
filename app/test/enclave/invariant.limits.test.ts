@@ -1,9 +1,12 @@
 // Invariant (simulated, 50 masters, random mandates and prices, 10,000 ticks): for every master, total new-risk USD
 // sent in a UTC day <= dayCapUsd, every order <= maxOrderUsd x sizeMult, gross <= maxGrossUsd.
-import { describe, expect, test } from "bun:test";
+// Fully deterministic: master ids and the sealer root come from the seed, and time only from T0 + t x 60 s, so the
+// same run must give the same digest whatever the process clock says (checked below at three wall times).
+import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 import { rng } from "../../../sdk/src/rng";
 import { brand } from "../../../sdk/src/brands/active";
-import { utcDay } from "../../src/enclave/canon";
+import { canon, sha256Hex, utcDay } from "../../src/enclave/canon";
+import { MemorySealer } from "../../src/enclave/sealer";
 import { addMaster, makeEnv, type MockVenue } from "./helpers";
 
 const MASTERS = 50, TICKS = 10_000;
@@ -12,12 +15,12 @@ const STOCKS = ["NVDA", "TSLA", "AAPL", "MSFT", "AMZN", "META", "GOOGL"];
 const P = brand.policy;
 const EPS = 0.005;
 
-describe("invariant: day cap, order size, gross", () => {
-  test(`${MASTERS} masters x ${TICKS} ticks`, async () => {
+/** One full simulated run; asserts the invariants and returns a digest of everything sent and logged. */
+async function runInvariant(): Promise<string> {
     const r = rng("invariant-limits-1");
     const pick = <T>(a: readonly T[]) => a[Math.floor(r() * a.length)];
     const sub = () => STOCKS.filter(() => r() < 0.4).concat(pick(STOCKS)).filter((s, i, a) => a.indexOf(s) === i);
-    const env = await makeEnv({ equity: 60_000 });
+    const env = await makeEnv({ equity: 60_000, sealer: new MemorySealer(new Uint8Array(32).fill(7)) });
     const masters: string[] = [];
     const exposure = new Map<string, Record<string, number>>();
     for (let i = 0; i < MASTERS; i++) {
@@ -28,7 +31,8 @@ describe("invariant: day cap, order size, gross", () => {
         : { hedgeRatio: 0.25 + Math.round(r() * 3) / 4, index: venue === "arcus" ? pick(["SPX", "NDX"] as const) : "NDX", venue };
       // protect routes to the first venue listing the stock (hl-tradexyz on testnet)
       const v = kind === "protect" ? "hl-tradexyz" : venue;
-      const m = await addMaster(env, T0 - 1000, kind, params, v);
+      const id = `0x${sha256Hex(`invariant-master|${i}`).slice(26)}` as `0x${string}`;
+      const m = await addMaster(env, T0 - 1000, kind, params, v, id);
       masters.push(m);
       exposure.set(m, Object.fromEntries(STOCKS.map((s) => [s, Math.round(r() * 40_000)])));
     }
@@ -64,9 +68,11 @@ describe("invariant: day cap, order size, gross", () => {
     for (const [k, usd] of sentByDay) if (usd > P.dayCapUsd + EPS) throw new Error(`day cap broken ${k}: ${usd}`);
     // every decision within maxOrderUsd x sizeMult of its regime; every child within its parent
     let decisions = 0;
+    const logged: string[] = [];
     const days = [...new Set(Array.from({ length: 8 }, (_, d) => utcDay(T0 + d * 86_400_000)))];
     for (const day of days) {
       for (const e of await env.log.verified(day)) {
+        logged.push(sha256Hex(canon(e)));
         if (e.kind !== "decide" || !e.decision || e.inputs!.intent.reduceOnly) continue;
         decisions++;
         const cap = P.maxOrderUsd * P.regimes[e.decision.regime].sizeMult;
@@ -81,5 +87,26 @@ describe("invariant: day cap, order size, gross", () => {
     expect(newRiskOrders).toBeGreaterThan(500);
     expect(roOrders).toBeGreaterThan(0);
     expect(maxDay).toBeGreaterThan(P.dayCapUsd * 0.5); // the caps were actually exercised
+    return sha256Hex(canon({ sent: [...sentByDay].sort(), logged, decisions, newRiskOrders, roOrders }));
+}
+
+describe("invariant: day cap, order size, gross", () => {
+  afterEach(() => setSystemTime());
+  let digest = "";
+
+  test(`(a) ${MASTERS} masters x ${TICKS} ticks`, async () => {
+    digest = await runInvariant();
   }, 300_000);
+
+  // (b) the process clock must not matter: the day the 2026-11-12 failure started, the day before, and a wall time
+  // across the US DST change. Each run must pass and give the byte-identical digest of run (a).
+  for (const wall of ["2026-11-11T23:30:00Z", "2026-11-12T00:30:00Z", "2027-03-14T07:30:00Z"]) {
+    test(`(b) same invariant and same digest with the process clock at ${wall}`, async () => {
+      setSystemTime(new Date(wall));
+      expect(new Date().toISOString()).toBe(new Date(wall).toISOString());
+      const d = await runInvariant();
+      setSystemTime();
+      expect(d).toBe(digest || (await runInvariant()));
+    }, 300_000);
+  }
 });
