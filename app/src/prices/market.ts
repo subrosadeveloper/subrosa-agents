@@ -46,21 +46,23 @@ export function parseCandles(raw: unknown): Candle[] {
 }
 
 /** A multiplier change that the window may straddle: candles that closed before it are scaled by `ratio`
- *  (old / new) into the current share basis; `ratio` null = the old multiplier is unknown, so those candles are dropped
+ *  (old / new) into the next share basis; `ratio` null = the old multiplier is unknown, so those candles are dropped
  *  (a lower high only ever proposes less). The candle that contains the change is always dropped (mixed basis). */
 export interface Rebase { effectiveAtMs: number; ratio: number | null }
 
 /** The highest daily high over the last HIGH_WINDOW_DAYS days up to `nowMs`, in the share basis of `nowMs`.
- *  Null when no candle is usable (=> missing => fail closed). */
-export function high20d(candles: Candle[], nowMs: number, rebase?: Rebase | null): number | null {
+ *  Every change that has taken effect after a candle's close scales it (the product of their ratios), so a split
+ *  followed by a dividend keeps the split adjustment. Null when no candle is usable (=> missing => fail closed). */
+export function high20d(candles: Candle[], nowMs: number, rebase?: Rebase | Rebase[] | null): number | null {
   const from = nowMs - HIGH_WINDOW_DAYS * DAY_MS;
+  const list = (rebase ? (Array.isArray(rebase) ? rebase : [rebase]) : []).filter((r) => r.effectiveAtMs > 0 && r.effectiveAtMs <= nowMs);
   let best = 0;
-  for (const c of candles) {
+  next: for (const c of candles) {
     if (c.t > nowMs || c.T < from) continue;
     let h = c.h;
-    if (rebase && rebase.effectiveAtMs <= nowMs && rebase.effectiveAtMs > 0) {
-      if (c.t < rebase.effectiveAtMs && c.T >= rebase.effectiveAtMs) continue;
-      if (c.T < rebase.effectiveAtMs) { if (rebase.ratio === null) continue; h = h * rebase.ratio; }
+    for (const r of list) {
+      if (c.t < r.effectiveAtMs && c.T >= r.effectiveAtMs) continue next;
+      if (c.T < r.effectiveAtMs) { if (r.ratio === null) continue next; h = h * r.ratio; }
     }
     if (h > best) best = h;
   }
@@ -105,6 +107,10 @@ export class MarketState {
   private mults = new Map<string, { m: MultRead; atMs: number }>();
   /** Every multiplier in force that was ever observed, per symbol, oldest first: how a rebase learns old / new. */
   private seen = new Map<string, { mult: string; atMs: number }[]>();
+  /** Every multiplier change observed per symbol, by effectiveAt: old (null = never read before it) and new. A token
+   *  reports only its latest change, so an earlier one is kept here once seen, and a newly scheduled change never
+   *  removes it (r3-r3_prices_feeds-01). */
+  private changes = new Map<string, Map<number, { old: string | null; next: string }>>();
   private holdings = new Map<string, { raw: string; decimals: number; atMs: number }>(); // master|symbol
   constructor(readonly limits: MarketLimits = DEFAULT_MARKET_LIMITS) {}
 
@@ -114,6 +120,7 @@ export class MarketState {
       const m = { ui: o.ui, next: o.next, effectiveAtMs: o.effectiveAtMs };
       this.mults.set(o.symbol, { m, atMs });
       const list = this.seen.get(o.symbol) ?? [];
+      this.noteChange(o.symbol, m, atMs, list);
       const cur = multAt(m, atMs).toString();
       if (list.at(-1)?.mult !== cur) list.push({ mult: cur, atMs });
       this.seen.set(o.symbol, list);
@@ -128,25 +135,47 @@ export class MarketState {
     return raw > 0n ? { raw, effectiveAtMs: x.m.effectiveAtMs, read: x.m } : null;
   }
 
-  /** How candles before the last multiplier change map into today's basis. */
-  rebase(symbol: string, nowMs: number): Rebase | null {
-    const cur = this.multiplier(symbol, nowMs);
-    if (!cur || cur.effectiveAtMs <= 0 || cur.effectiveAtMs > nowMs) return null;
-    const eff = cur.effectiveAtMs;
-    if (eff < nowMs - (HIGH_WINDOW_DAYS + 1) * DAY_MS) return null; // the change is older than the window
-    // the old multiplier: a read taken before the change (ui then = old), or the last different one observed before it
-    const before = (this.seen.get(symbol) ?? []).filter((s) => s.atMs < eff && s.mult !== cur.raw.toString()).at(-1);
-    const sameBefore = (this.seen.get(symbol) ?? []).some((s) => s.atMs < eff && s.mult === cur.raw.toString());
-    if (before) return { effectiveAtMs: eff, ratio: Number(BigInt(before.mult) * 10n ** 12n / cur.raw) / 1e12 };
-    if (sameBefore) return { effectiveAtMs: eff, ratio: 1 };
-    return { effectiveAtMs: eff, ratio: null };
+  private noteChange(symbol: string, m: MultRead, atMs: number, seen: { mult: string; atMs: number }[]): void {
+    const ch = this.changes.get(symbol) ?? new Map<number, { old: string | null; next: string }>();
+    this.changes.set(symbol, ch);
+    for (const k of [...ch.keys()]) {
+      if (k > atMs && k !== m.effectiveAtMs) ch.delete(k); // a scheduled change that was replaced never happened
+      else if (k < atMs - (HIGH_WINDOW_DAYS + 2) * DAY_MS) ch.delete(k); // older than any candle in the window
+    }
+    const eff = m.effectiveAtMs;
+    if (eff <= 0) return;
+    if (atMs < eff) { ch.set(eff, { old: m.ui, next: m.next }); return; } // before the change, ui is the old value
+    const known = ch.get(eff);
+    if (known && known.old !== null) return;
+    // read after the change (the token then reports the new value from both getters): old = the last value seen before it
+    const before = seen.filter((s) => s.atMs < eff).at(-1);
+    ch.set(eff, { old: before ? before.mult : null, next: m.next });
   }
 
-  /** A quote taken before the last multiplier change is in the old share basis: scale it into today's, so a quote
-   *  that is still pre-split when the multiplier flips never reads as a new high. Unknown ratio: left as it is. */
+  /** Every multiplier change in force at nowMs that candles in the window may predate, oldest first. Empty without a
+   *  fresh multiplier (then high() fails closed anyway). */
+  rebase(symbol: string, nowMs: number): Rebase[] {
+    if (!this.multiplier(symbol, nowMs)) return [];
+    const out: Rebase[] = [];
+    for (const [eff, c] of this.changes.get(symbol) ?? []) {
+      if (eff <= 0 || eff > nowMs || eff < nowMs - (HIGH_WINDOW_DAYS + 1) * DAY_MS) continue;
+      const next = BigInt(c.next);
+      out.push({ effectiveAtMs: eff, ratio: c.old === null || next <= 0n ? null : Number(BigInt(c.old) * 10n ** 12n / next) / 1e12 });
+    }
+    return out.sort((a, b) => a.effectiveAtMs - b.effectiveAtMs);
+  }
+
+  /** A quote taken before a multiplier change is in the old share basis: scale it through every later change into
+   *  today's, so a quote that is still pre-split when the multiplier flips never reads as a new high. Unknown ratio:
+   *  left as it is. */
   rebasePx(symbol: string, px: number, tsMs: number, nowMs: number): number {
-    const r = this.rebase(symbol, nowMs);
-    return r && r.ratio !== null && tsMs < r.effectiveAtMs ? px * r.ratio : px;
+    let f = 1;
+    for (const r of this.rebase(symbol, nowMs)) {
+      if (tsMs >= r.effectiveAtMs) continue;
+      if (r.ratio === null) return px;
+      f *= r.ratio;
+    }
+    return px * f;
   }
 
   high(symbol: string, nowMs: number): number | null {
