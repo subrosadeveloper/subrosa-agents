@@ -46,10 +46,11 @@ export function createPriceFeed(cfg: PriceConfig, clock: () => number): PriceFee
     }
     const got = (await Promise.allSettled(reads)).flatMap((r) => (r.status === "fulfilled" ? r.value : []));
     const now = clock();
-    // a jump confirmed by a source read later in the same round gets one retry after the whole round is in
+    // a jump confirmed by another source's raw read in this round stands (peers); a dropped jump gets one retry
+    // after the whole round is in
     const accepted: Quote[] = [], jumps: Quote[] = [];
-    for (const q of got) { const r = book.ingest(q, now); if (r.accepted) accepted.push(q); else if (r.reason === "jump") jumps.push(q); }
-    for (const q of jumps) if (book.ingest(q, now).accepted) accepted.push(q);
+    for (const q of got) { const r = book.ingest(q, now, { peers: got }); if (r.accepted) accepted.push(q); else if (r.reason === "jump") jumps.push(q); }
+    for (const q of jumps) if (book.ingest(q, now, { peers: got }).accepted) accepted.push(q);
     if (accepted.length && cfg.sink) await cfg.sink(accepted, now);
     return accepted;
   }
@@ -80,7 +81,7 @@ export function bookFromLog(entries: ReplayEntry[], limits?: PriceConfig["limits
   const book = new QuoteBook(limits);
   for (const e of entries) {
     if (e.masterId !== FEED_LOG_ID || e.kind !== "event" || e.nowMs > atMs) continue;
-    for (const r of e.venueResults as { quotes?: Quote[] }[]) for (const q of r.quotes ?? []) book.ingest(q, e.nowMs);
+    for (const r of e.venueResults as { quotes?: Quote[] }[]) for (const q of r.quotes ?? []) book.ingest(q, e.nowMs, { replay: true });
   }
   return book;
 }

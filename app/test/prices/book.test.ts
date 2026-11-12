@@ -146,7 +146,7 @@ describe("R5 bad values are dropped", () => {
     expect((await f.pollOnce()).length).toBe(1);
     round = 1;
     const got = await f.pollOnce();
-    expect(got.map((x) => `${x.source}=${x.px}`)).toEqual(["arcus=130.5", "hl=130"]);
+    expect(got.map((x) => `${x.source}=${x.px}`).sort()).toEqual(["arcus=130.5", "hl=130"]); // RC14: same-round peer
     expect(f.book.forReduce("NVDA", T + 1, "hl-tradexyz")!.px).toBe(130);
   });
   test("R5 a jump on one source alone, with the other source still at the old level, is dropped", () => {

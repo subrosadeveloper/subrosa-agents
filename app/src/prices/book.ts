@@ -19,8 +19,16 @@ export class QuoteBook implements PriceBook {
 
   private quotes(symbol: string): Quote[] { return [...(this.last.get(symbol)?.values() ?? [])]; }
 
-  /** R5: drops px <= 0, NaN, future timestamps beyond the skew allowance, and an unconfirmed jump. */
-  ingest(q: Quote, nowMs: number): { accepted: boolean; reason?: string } {
+  private pending = new Map<string, { px: number; tsMs: number; n: number }>(); // source|instrument -> run of jumps
+
+  private maxAge(source: Quote["source"]): number { return source === "chainlink" ? this.limits.chainlinkMaxAgeMs : this.limits.maxAgeMs; }
+
+  /** R5: drops px <= 0, NaN, future timestamps beyond the skew allowance, and an unconfirmed jump.
+   *  A jump stands (RC14, never a permanent deadlock) when: another source agrees, either its last accepted quote or
+   *  its raw read from this same round (`peers`); or the source's own anchor is older than its max age; or
+   *  `jumpConfirmQuotes` consecutive agreeing quotes arrived and no fresh other source disagrees.
+   *  `replay`: the quote was accepted live and is in the log, so the jump filter is not re-run (R6). */
+  ingest(q: Quote, nowMs: number, opts: { peers?: Quote[]; replay?: boolean } = {}): { accepted: boolean; reason?: string } {
     const drop = (reason: string) => { this.dropped.push({ quote: q, reason }); if (this.dropped.length > 200) this.dropped.shift(); return { accepted: false, reason }; };
     if (typeof q.px !== "number" || !Number.isFinite(q.px) || q.px <= 0) return drop("bad_px");
     if (typeof q.tsMs !== "number" || !Number.isFinite(q.tsMs)) return drop("bad_ts");
@@ -28,12 +36,24 @@ export class QuoteBook implements PriceBook {
     const bySym = this.last.get(q.symbol) ?? new Map<string, Quote>();
     const prev = bySym.get(keyOf(q));
     if (prev && q.tsMs < prev.tsMs) return drop("older_than_last");
-    if (prev && Math.abs(q.px / prev.px - 1) * 100 > this.limits.maxJumpPct) {
-      // a jump stands only when another source, on the same instrument and fresh, already agrees with it
-      const confirmed = [...bySym.values()].some((o) => o.source !== q.source && instr(o) === instr(q) && this.fresh(o, nowMs)
-        && bps(o.px, q.px) <= this.limits.maxSpreadBps);
-      if (!confirmed) return drop("jump");
+    const anchorLive = prev !== undefined && nowMs - prev.tsMs <= this.maxAge(prev.source);
+    if (!opts.replay && prev && anchorLive && Math.abs(q.px / prev.px - 1) * 100 > this.limits.maxJumpPct) {
+      const others = [...bySym.values(), ...(opts.peers ?? [])].filter((o) => o.source !== q.source && instr(o) === instr(q)
+        && typeof o.px === "number" && Number.isFinite(o.px) && o.px > 0 && this.fresh(o, nowMs));
+      const confirmed = others.some((o) => bps(o.px, q.px) <= this.limits.maxSpreadBps);
+      if (!confirmed) {
+        const k = keyOf(q), p = this.pending.get(k);
+        let n = 1;
+        if (p && q.tsMs <= p.tsMs) n = p.n; // the same (or an older) quote retried: not a new confirmation
+        else {
+          if (p && bps(p.px, q.px) <= this.limits.maxSpreadBps) n = p.n + 1;
+          this.pending.set(k, { px: q.px, tsMs: q.tsMs, n });
+        }
+        const disagreed = others.some((o) => bps(o.px, q.px) > this.limits.maxSpreadBps);
+        if (n < this.limits.jumpConfirmQuotes || disagreed) return drop("jump");
+      }
     }
+    this.pending.delete(keyOf(q));
     bySym.set(keyOf(q), { ...q });
     this.last.set(q.symbol, bySym);
     return { accepted: true };

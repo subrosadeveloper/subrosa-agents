@@ -32,10 +32,13 @@ export interface Limits {
   maxSpreadBps: number;
   /** R5 */
   maxJumpPct: number;
+  /** R5 recovery (RC14): this many consecutive agreeing quotes from one source let a jump stand when no fresh
+   *  other source disagrees (an instrument only one source prices, a split while another source is closed). */
+  jumpConfirmQuotes: number;
   maxSkewMs: number;
 }
 
-export const DEFAULT_LIMITS: Limits = { maxAgeMs: 60_000, chainlinkMaxAgeMs: 6 * 3_600_000, maxSpreadBps: 150, maxJumpPct: 20, maxSkewMs: 5_000 };
+export const DEFAULT_LIMITS: Limits = { maxAgeMs: 60_000, chainlinkMaxAgeMs: 6 * 3_600_000, maxSpreadBps: 150, maxJumpPct: 20, jumpConfirmQuotes: 3, maxSkewMs: 5_000 };
 
 export interface ChainlinkFeed { proxy: `0x${string}`; instrument: string; session: "24/5" | "24/7" }
 
