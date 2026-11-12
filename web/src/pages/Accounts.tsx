@@ -30,7 +30,7 @@ export function Accounts({ state }: { state: AppState }) {
           {a.opened === false && (
             <section aria-labelledby={`open-${a.index}`}>
               <h3 id={`open-${a.index}`}>Open the vault</h3>
-              <p>This vault is not open yet. Its address is fixed by your account, so you can deposit to it first (see Funding). Once it holds funds, the relayer opens it and pays the gas. You can also open it now and pay the gas from your wallet.</p>
+              <p>This vault is not open yet. Its address is fixed by your account, so you can deposit to it before it opens (see Funding). Once it holds funds, the relayer opens it and pays the gas. You can also open it now and pay the gas from your wallet.</p>
               <p className="row">
                 <button className="btn" disabled={closed || busy || a.balances.length === 0} onClick={open(a.index, false)}>Open with the relayer</button>
                 <button className="btn secondary" disabled={closed || busy} onClick={open(a.index, true)}>Open and pay the gas myself</button>
