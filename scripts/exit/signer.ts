@@ -6,6 +6,7 @@
 import { rootFromSignature, deriveMaster, DERIVE_MESSAGE } from "../../sdk/src/derive";
 import { withdrawTypedData, revokeTypedData } from "../../sdk/src/vault";
 import { withdraw3TypedData } from "../../sdk/src/venues/hyperliquid";
+import { sendAssetTypedData } from "../../web/src/wiring/exit-hl";
 import { arcusWithdrawTypedData, splitSig } from "../../sdk/src/venues/arcus";
 import { brand } from "../../sdk/src/brands/active";
 import { privateKeyToAccount } from "../../sdk/node_modules/viem/accounts/index";
@@ -63,6 +64,18 @@ async function main() {
       const a = account(req.index, req.expect);
       const s = splitSig(await a.signTypedData(typedData as any));
       return out({ signer: a.address, body: { action, nonce: action.time, signature: { r: s.r, s: s.s, v: parseInt(s.v, 16) } } });
+    }
+    case "hlsend": {
+      // ER-1: move USDC between the master's own Hyperliquid dexes (xyz -> main) before withdraw3. Signed by the
+      // master; the destination is always the master itself (there is no destination field to pass in).
+      const p = req.params ?? {};
+      if (typeof p.sourceDex !== "string" || typeof p.destinationDex !== "string" || typeof p.amount !== "string") fail("bad_args");
+      const a = account(req.index, req.expect);
+      let built: ReturnType<typeof sendAssetTypedData>;
+      try { built = sendAssetTypedData({ master: a.address, sourceDex: p.sourceDex, destinationDex: p.destinationDex, amountUsd: p.amount, time: Number(big(p.time, "time")), mainnet: p.mainnet === true }); }
+      catch { return fail("bad_args"); }
+      const s = splitSig(await a.signTypedData(built.typedData as any));
+      return out({ signer: a.address, body: { action: built.action, nonce: built.action.nonce, signature: { r: s.r, s: s.s, v: parseInt(s.v, 16) } } });
     }
     case "arcus": {
       const p = req.params ?? {};

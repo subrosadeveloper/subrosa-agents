@@ -2,18 +2,22 @@
 // Response shapes follow the recorded docs (Hyperliquid /info + /exchange, Arcus /v1/account + /v1/withdraw,
 // Lighter /api/v1/account, the relayer's /v1/relay). Withdrawals are accepted only when the signature recovers to
 // the account's master, exactly as the venue checks it, and then zero the mock balance.
-//   bun mock-venues.ts <port> <state.json>   (state: { hl: {addr: "12.5"}, arcus: {addr: {"0": "20.0"}}, lighter: {addr: {index, collateral}} })
+//   bun mock-venues.ts <port> <state.json>   (state: { hl: {addr: "12.5"}, hlDex: {xyz: {addr: "500.0" | {withdrawable, accountValue}}}, arcus: {addr: {"0": "20.0"}}, lighter: {addr: {index, collateral}} })
 // The relayer part submits withdrawBySig / revokeBySig to MOCK_RPC from the unlocked MOCK_RELAY_FROM account.
 import { recoverTypedDataAddress, encodeFunctionData, parseAbi } from "../../../sdk/node_modules/viem/_esm/index.js";
 import { withdraw3TypedData } from "../../../sdk/src/venues/hyperliquid";
 import { arcusWithdrawTypedData } from "../../../sdk/src/venues/arcus";
+import { sendAssetTypedData } from "../../../web/src/wiring/exit-hl";
 
 const [port, stateFile] = [Number(process.argv[2]), process.argv[3]];
 const state: any = JSON.parse(await Bun.file(stateFile).text());
-state.hl ??= {}; state.arcus ??= {}; state.lighter ??= {};
+state.hl ??= {}; state.hlDex ??= {}; state.arcus ??= {}; state.lighter ??= {};
 const log: string[] = [];
 const relays: Record<string, { state: string; txHash?: string }> = {};
 const lc = (s: string) => String(s).toLowerCase();
+const sends: Record<string, string>[] = [];
+const acct = (v: any): { withdrawable: string; accountValue: string } =>
+  v === undefined ? { withdrawable: "0.0", accountValue: "0.0" } : typeof v === "string" ? { withdrawable: v, accountValue: v } : v;
 const j = (o: unknown, status = 200) => new Response(JSON.stringify(o), { status, headers: { "content-type": "application/json" } });
 const ABI = parseAbi(["function withdrawBySig(address,address,address,uint256,uint256,bytes)", "function revokeBySig(address,uint256,bytes)"]);
 const rpc = async (method: string, params: unknown[]) => {
@@ -29,17 +33,39 @@ Bun.serve({ port, hostname: "127.0.0.1", async fetch(req) {
   if (u.pathname === "/control") { Object.assign(state, body); return j({ ok: true }); }
   // state.fail: { "<path>": <HTTP status> } answers that status (a rate limit, an outage) for that path
   if (state.fail?.[u.pathname]) return j({ error: "injected failure" }, Number(state.fail[u.pathname]));
-  if (u.pathname === "/info" && body.type === "clearinghouseState") return j({ withdrawable: state.hl[lc(body.user)] ?? "0.0", marginSummary: {} });
+  // HIP-3 dexes keep their own clearinghouse (dex "" or absent = the main dex). A value is "12.5" (all free) or
+  // { withdrawable, accountValue } (accountValue above withdrawable = margin held by open positions).
+  if (u.pathname === "/info" && body.type === "clearinghouseState") {
+    if (body.dex && state.failDex?.[body.dex]) return j({ error: "injected failure" }, Number(state.failDex[body.dex]));
+    const a = acct(body.dex ? state.hlDex[body.dex]?.[lc(body.user)] : state.hl[lc(body.user)]);
+    return j({ withdrawable: a.withdrawable, marginSummary: { accountValue: a.accountValue }, assetPositions: [] });
+  }
   if (u.pathname === "/exchange") {
     const a = body.action;
-    const { typedData } = withdraw3TypedData({ destination: a.destination, amountUsd: a.amount, time: a.time, mainnet: a.hyperliquidChain === "Mainnet" });
     const s = body.signature;
-    const v = s.v.toString(16).padStart(2, "0");
-    const who = lc(await recoverTypedDataAddress({ ...(typedData as any), signature: `${s.r}${s.s.slice(2)}${v}` }));
-    if (!(who in state.hl) || Number(state.hl[who]) < Number(a.amount)) return j({ status: "err", response: "User or API Wallet does not exist." });
-    state.hl[who] = "0.0";
+    const sig = `${s.r}${s.s.slice(2)}${s.v.toString(16).padStart(2, "0")}`;
+    if (a.type === "sendAsset") {
+      // the venue checks the signature against the account: only the master itself can move its own margin
+      const { typedData } = sendAssetTypedData({ master: a.destination, sourceDex: a.sourceDex, destinationDex: a.destinationDex, amountUsd: a.amount, time: a.nonce, mainnet: a.hyperliquidChain === "Mainnet" });
+      const who = lc(await recoverTypedDataAddress({ ...(typedData as any), signature: sig as any }));
+      sends.push({ signer: who, destination: lc(a.destination), sourceDex: a.sourceDex, destinationDex: a.destinationDex, amount: a.amount, token: a.token });
+      const src = a.sourceDex ? (state.hlDex[a.sourceDex] ??= {}) : state.hl;
+      const from = acct(src[who]);
+      if (!(who in src) || Number(from.withdrawable) < Number(a.amount)) return j({ status: "err", response: "Insufficient balance." });
+      const dst = a.destinationDex ? (state.hlDex[a.destinationDex] ??= {}) : state.hl;
+      const to = acct(dst[lc(a.destination)]);
+      src[who] = { withdrawable: String(Number(from.withdrawable) - Number(a.amount)), accountValue: String(Number(from.accountValue) - Number(a.amount)) };
+      dst[lc(a.destination)] = { withdrawable: String(Number(to.withdrawable) + Number(a.amount)), accountValue: String(Number(to.accountValue) + Number(a.amount)) };
+      return j({ status: "ok", response: { type: "default" } });
+    }
+    const { typedData } = withdraw3TypedData({ destination: a.destination, amountUsd: a.amount, time: a.time, mainnet: a.hyperliquidChain === "Mainnet" });
+    const who = lc(await recoverTypedDataAddress({ ...(typedData as any), signature: sig as any }));
+    if (!(who in state.hl) || Number(acct(state.hl[who]).withdrawable) < Number(a.amount)) return j({ status: "err", response: "User or API Wallet does not exist." });
+    const left = acct(state.hl[who]);
+    state.hl[who] = { withdrawable: "0.0", accountValue: String(Number(left.accountValue) - Number(left.withdrawable)) };
     return j({ status: "ok", response: { type: "default" } });
   }
+  if (u.pathname === "/hl-sends") return j(sends);
   if (u.pathname === "/v1/account") {
     const acct = state.arcus[lc(u.searchParams.get("address")!)]?.[u.searchParams.get("accountIndex") ?? "0"];
     return acct === undefined ? j({ error: "no activity" }, 404) : j({ equity: acct, freeCollateral: acct });

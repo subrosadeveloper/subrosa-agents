@@ -49,8 +49,8 @@ describe("R6 exit.no-gates", () => {
       if (String(u).includes("relayer.test")) return new Response(JSON.stringify({ id: "0x1", state: "mined" }), { status: 202 });
       throw new Error("down");
     });
-    const deps = w.deps({ relay: undefined, track: undefined, reduceOnly: undefined, hlWithdrawable: undefined });
-    delete (deps as Record<string, unknown>).relay; delete (deps as Record<string, unknown>).track; delete (deps as Record<string, unknown>).reduceOnly; delete (deps as Record<string, unknown>).hlWithdrawable;
+    const deps = w.deps({ relay: undefined, track: undefined, reduceOnly: undefined, hlState: undefined });
+    delete (deps as Record<string, unknown>).relay; delete (deps as Record<string, unknown>).track; delete (deps as Record<string, unknown>).reduceOnly; delete (deps as Record<string, unknown>).hlState;
     const steps = finals(await collect(exitAll(w.ms, opts({ deps }))));
     expect(steps.filter((s) => s.id.startsWith("revoke") || s.id.startsWith("withdraw")).every((s) => s.status === "ok")).toBe(true);
     const urls = f.mock.calls.map((c) => String(c[0]));

@@ -21,6 +21,6 @@ need_tools
 read_derive_sig "$SIGN_WITH"
 list=""; i="$INDEX"; last=$((INDEX + COUNT - 1))
 while [ "$i" -le "$last" ]; do list="$list${list:+,}$i"; i=$((i + 1)); done
-ans="$(signer "{\"op\":\"addr\",\"indexes\":[$list]}")"
+ans="$(derive_masters "$list")" || { say "could not sign, run again (the offline signer did not derive the account addresses)"; exit 2; }
 i="$INDEX"
-for a in $(printf '%s' "$ans" | "$JQ" -r '.addresses[]'); do say "master $i: $a"; i=$((i + 1)); done
+for a in $ans; do say "master $i: $a"; i=$((i + 1)); done

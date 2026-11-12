@@ -89,6 +89,16 @@ signer() {
   printf '%s' "$out"
 }
 
+# derive_masters <comma list of indexes>: one master address per index, in order, or status 1 (nothing printed).
+derive_masters() {
+  local ans addrs want got
+  ans="$(signer "{\"op\":\"addr\",\"indexes\":[$1]}")" || return 1
+  addrs="$(printf '%s' "$ans" | "$JQ" -r '.addresses[]' 2>/dev/null)" || return 1
+  want="$(printf '%s' "$1" | tr ',' '\n' | grep -c .)"; got="$(printf '%s\n' "$addrs" | grep -c '^0x[0-9a-fA-F]\{40\}$' || true)"
+  [ -n "$addrs" ] && [ "$got" = "$want" ] || return 1
+  printf '%s\n' "$addrs"
+}
+
 # dec_units <decimal string> <decimals>: "12.5" 6 -> 12500000 (string maths, no floats; extra digits are dropped)
 dec_units() {
   local v="$1" d="$2" int frac

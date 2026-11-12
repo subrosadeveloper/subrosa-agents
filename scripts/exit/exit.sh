@@ -7,7 +7,7 @@
 #       [--execute (--self-submit --wallet ledger | --relayer URL | --direct)] [--top-up-gas]
 #
 # Per strategy account (master): find its vaults (factory logs), revoke the agent, withdraw every token to --to,
-# then with --venues: Hyperliquid withdraw3 to --to, Arcus and Lighter withdrawals (they pay only the master itself),
+# then with --venues: Hyperliquid (main and xyz dexes: a master-signed sendAsset xyz -> main, then withdraw3 to --to), Arcus and Lighter withdrawals (they pay only the master itself),
 # and finally sweep whatever the master holds to --to. Every step reads chain or venue state first and skips what
 # is already done, so it is safe to run again; a second run after a full exit prints "nothing left" (exit 0). A read
 # that fails (RPC or venue error) prints "could not check ..., run again" and exits 2; a failed step exits 1.
@@ -19,7 +19,7 @@ set -eu
 
 CHAIN=""; RPC=""; TO=""; INDEXES=""; COUNT=""; VAULTS=""; TOKENS=""; DEPLOYMENTS=""; FACTORY=""; FROM_BLOCK=""
 CHUNK=5000000; MODE=""; WALLET=""; RELAYER=""; EXECUTE=0; VENUES=0; TOPUP=0; SIGN_WITH=""; OUT="${SUBROSA_EXIT_OUT:-$HOME/subrosa-exit}"
-HL_API=""; HL_TESTNET=0; ARCUS_API=""; ARCUS_BRIDGE=""; ARCUS_CHAIN=""; ARCUS_ACCOUNTS="0 1 2 3 4 5 6 7 8 9"
+HL_API=""; HL_TESTNET=0; HL_DEXES="xyz"; ARCUS_API=""; ARCUS_BRIDGE=""; ARCUS_CHAIN=""; ARCUS_ACCOUNTS="0 1 2 3 4 5 6 7 8 9"
 LIGHTER_API=""; LIGHTER_CONTRACT=""; USDG=""; UNLISTED=0
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -135,11 +135,24 @@ PLANNED=0; DONE=0; STUCK=0; WAITING=0
 # tokens, vaults, masters and venues still run, and the script exits 1 at the end so a caller still sees the failure.
 FAILED=0
 plan() { PLANNED=$((PLANNED + 1)); if [ "$EXECUTE" = 1 ]; then note "  do:   $*"; else note "  would: $*"; fi; }
+# ER-3: signed <jq field> <request>: SV = that field of the offline signer's answer, or status 1. A signer failure in a
+# step is never "nothing to do": sign_fail counts it, the run says "could not sign ..., run again" and exits 2.
+SIGNFAIL=0; SIGNFAIL_LIST=""
+signed() {
+  local ans
+  SV=""; ans="$(signer "$2")" || return 1
+  SV="$(printf '%s' "$ans" | "$JQ" -cr "$1 // empty" 2>/dev/null)" || { SV=""; return 1; }
+  [ -n "$SV" ]
+}
+sign_fail() { note "  could not sign $1, run again"; SIGNFAIL=$((SIGNFAIL + 1)); SIGNFAIL_LIST="$SIGNFAIL_LIST
+$1"; }
 
 # ── the one signature, then the destination ──
 read_derive_sig "$SIGN_WITH"
 list=""; for i in $INDEXES; do list="$list${list:+,}$i"; done
-MASTERS="$(signer "{\"op\":\"addr\",\"indexes\":[$list]}" | "$JQ" -r '.addresses[]')"
+# ER-3: signer() runs in a subshell here, so its die stops only the subshell. Check the answer and its count: a signer
+# that failed or answered short must never read as "no masters, nothing left".
+MASTERS="$(derive_masters "$list")" || { say "could not sign, run again (the offline signer did not derive the account addresses)"; exit 2; }
 note "Exit on chain $CHAIN at $(date -u '+%Y-%m-%d %H:%M UTC'), $([ "$EXECUTE" = 1 ] && echo "EXECUTE ($MODE)" || echo "DRY RUN: nothing will be sent")"
 note "Destination (everything goes here): $TO"
 if [ "$EXECUTE" = 1 ]; then
@@ -257,7 +270,9 @@ master_tx() {
       STUCK=$((STUCK + 1)); return 1
     fi
   fi
-  raw="$(signer "{\"op\":\"tx\",\"index\":$i,\"expect\":\"$m\",\"tx\":{\"chainId\":$CHAIN,\"to\":\"$to\",\"data\":\"$data\",\"value\":\"$value\",\"nonce\":\"$nonce\",\"gas\":\"$gas\",\"gasPrice\":\"$gp\"}}" | "$JQ" -r .raw)"
+  signed .raw "{\"op\":\"tx\",\"index\":$i,\"expect\":\"$m\",\"tx\":{\"chainId\":$CHAIN,\"to\":\"$to\",\"data\":\"$data\",\"value\":\"$value\",\"nonce\":\"$nonce\",\"gas\":\"$gas\",\"gasPrice\":\"$gp\"}}" \
+    || { sign_fail "the transaction from master $m to $to"; return 1; }
+  raw="$SV"
   h=""
   if out="$("$CAST" publish "$raw" --rpc-url "$RPC" 2>/dev/null)"; then h="$(jget "$out" '.transactionHash // empty')"; fi
   [ -n "$h" ] || h="$("$CAST" keccak "$raw")"
@@ -277,10 +292,14 @@ bysig() {
   [ "$rc" = 0 ] || { unknown "the latest block time"; return 1; }
   now="$RV"; dl=$((now + 3600))
   if [ "$kind" = withdraw ]; then
-    sig="$(signer "{\"op\":\"withdraw\",\"index\":$i,\"expect\":\"$m\",\"params\":{\"factory\":\"$FACTORY\",\"chainId\":$CHAIN,\"vault\":\"$v\",\"token\":\"$t\",\"to\":\"$TO\",\"amount\":\"$MAXUINT\",\"nonce\":\"$n\",\"deadline\":\"$dl\"}}" | "$JQ" -r .signature)"
+    signed .signature "{\"op\":\"withdraw\",\"index\":$i,\"expect\":\"$m\",\"params\":{\"factory\":\"$FACTORY\",\"chainId\":$CHAIN,\"vault\":\"$v\",\"token\":\"$t\",\"to\":\"$TO\",\"amount\":\"$MAXUINT\",\"nonce\":\"$n\",\"deadline\":\"$dl\"}}" \
+      || { sign_fail "the withdraw of $t from $v"; return 1; }
+    sig="$SV"
     body="{\"kind\":\"withdraw\",\"args\":{\"vault\":\"$v\",\"token\":\"$t\",\"to\":\"$TO\",\"amount\":\"$MAXUINT\",\"deadline\":\"$dl\"},\"sig\":\"$sig\"}"
   else
-    sig="$(signer "{\"op\":\"revoke\",\"index\":$i,\"expect\":\"$m\",\"params\":{\"factory\":\"$FACTORY\",\"chainId\":$CHAIN,\"vault\":\"$v\",\"nonce\":\"$n\",\"deadline\":\"$dl\"}}" | "$JQ" -r .signature)"
+    signed .signature "{\"op\":\"revoke\",\"index\":$i,\"expect\":\"$m\",\"params\":{\"factory\":\"$FACTORY\",\"chainId\":$CHAIN,\"vault\":\"$v\",\"nonce\":\"$n\",\"deadline\":\"$dl\"}}" \
+      || { sign_fail "the agent revoke on $v"; return 1; }
+    sig="$SV"
     body="{\"kind\":\"revoke\",\"args\":{\"vault\":\"$v\",\"deadline\":\"$dl\"},\"sig\":\"$sig\"}"
   fi
   if [ "$MODE" = self ]; then
@@ -378,22 +397,58 @@ recent() { # <state file> <max age s>: a venue withdrawal we already sent and th
   [ $(( $(date +%s) - $(sed -n 1p "$1") )) -lt "$2" ]
 }
 
-hl_step() { # Hyperliquid: withdraw3 to --to, signed by the master (the only signer HL accepts for it)
-  local i="$1" m="$2" w units body res chain rc=0
-  api "$HL_API/info" -X POST -H 'content-type: application/json' -d "{\"type\":\"clearinghouseState\",\"user\":\"$m\"}" || rc=$?
-  [ "$rc" = 0 ] || { unknown "the hyperliquid account of $m (HTTP $API_CODE)"; return 0; }
-  w="$(jget "$AV" '.withdrawable // empty')"
-  [ -n "$w" ] || { unknown "the hyperliquid account of $m (no withdrawable in the answer)"; return 0; }
+# hl_read <master> <dex, "" = main>: HW = withdrawable, HAV = account value (both plain decimals) or status 1 (unknown).
+# HIP-3 dexes keep their own margin, so each dex the product uses is read on its own (ER-1).
+hl_read() {
+  local m="$1" dex="$2" q rc=0
+  q="{\"type\":\"clearinghouseState\",\"user\":\"$m\"${dex:+,\"dex\":\"$dex\"}}"
+  HW=""; HAV=""; HL_WHY=""
+  api "$HL_API/info" -X POST -H 'content-type: application/json' -d "$q" || rc=$?
+  [ "$rc" = 0 ] || { HL_WHY="HTTP $API_CODE"; return 1; }
+  HW="$(jget "$AV" '.withdrawable // empty')"; HAV="$(jget "$AV" '.marginSummary.accountValue // empty')"
+  is_dec "$HW" && is_dec "$HAV" || { HL_WHY="no withdrawable or accountValue in the answer"; return 1; }
+}
+is_dec() { case "$1" in ''|*[!0-9.]*|*.*.*|.*) return 1 ;; *) return 0 ;; esac; }
+# hl_margin_held <dex label> <withdrawable> <account value>: open positions hold margin that no withdrawal can move
+hl_margin_held() {
+  if [ "$(printf '%s > %s\n' "$3" "$2" | /usr/bin/bc)" = 1 ]; then
+    note "  STUCK: hyperliquid $1 holds $(printf '%s - %s\n' "$3" "$2" | /usr/bin/bc) USDC in open positions (account value $3, withdrawable $2). Close them on Hyperliquid (the agent is revoked), then run again"
+    STUCK=$((STUCK + 1))
+  fi
+}
+hl_post() { # <signed body>: HL_RES = the answer; status 0 when it says ok
+  HL_RES="(no answer)"
+  if HL_RES="$("$CURL" -sS --max-time 30 -X POST -H 'content-type: application/json' -d "$1" "$HL_API/exchange" 2>&1)"; then :; fi
+  [ "$(jget "$HL_RES" '.status // empty')" = ok ]
+}
+hl_step() { # Hyperliquid: every dex. xyz -> main by sendAsset (master-signed, to the master itself), then withdraw3 to --to
+  local i="$1" m="$2" w units chain dex xw moved=0 pend=0
+  chain=true; [ "$HL_TESTNET" = 0 ] || chain=false
+  for dex in $HL_DEXES; do
+    hl_read "$m" "$dex" || { unknown "the hyperliquid dex $dex of $m ($HL_WHY)"; continue; }
+    xw="$HW"; hl_margin_held "dex $dex" "$HW" "$HAV"
+    [ "$(dec_units "$xw" 6)" -gt 0 ] || { note "  ok:   hyperliquid dex $dex withdrawable $xw USDC"; continue; }
+    plan "hyperliquid sendAsset of $xw USDC from dex $dex to the main dex (signed by master $m, to itself), for the withdraw3 below"
+    if [ "$EXECUTE" = 1 ]; then
+      signed .body "{\"op\":\"hlsend\",\"index\":$i,\"expect\":\"$m\",\"params\":{\"sourceDex\":\"$dex\",\"destinationDex\":\"\",\"amount\":\"$xw\",\"time\":\"$(date +%s)000\",\"mainnet\":$chain}}" \
+        || { sign_fail "the hyperliquid move from dex $dex of $m"; continue; }
+      if hl_post "$SV"; then note "  sent: hyperliquid moved $xw USDC from dex $dex to the main dex"; DONE=$((DONE + 1)); moved=1
+      else note "  STUCK: hyperliquid refused the move from dex $dex: $HL_RES"; STUCK=$((STUCK + 1)); fi
+    else pend="$(printf '%s + %s\n' "$pend" "$xw" | /usr/bin/bc)"; fi
+  done
+  hl_read "$m" "" || { unknown "the hyperliquid account of $m ($HL_WHY)"; return 0; }
+  w="$HW"; [ "$moved" = 1 ] || hl_margin_held "main dex" "$HW" "$HAV"
+  # dry run: what the planned moves will add to the main dex
+  [ "$pend" = 0 ] || w="$(printf '%s + %s\n' "$w" "$pend" | /usr/bin/bc)"
+  case "$w" in .*) w="0$w" ;; esac
   units="$(dec_units "$w" 6)"
   if [ "$units" -le 1000000 ]; then note "  ok:   hyperliquid withdrawable $w USDC (nothing above the 1 USDC fee)"; return 0; fi
   plan "hyperliquid withdraw3 of $w USDC to $TO (arrives on Arbitrum, minus the 1 USDC fee)"
   [ "$EXECUTE" = 1 ] || return 0
-  chain=true; [ "$HL_TESTNET" = 0 ] || chain=false
-  body="$(signer "{\"op\":\"hl\",\"index\":$i,\"expect\":\"$m\",\"params\":{\"destination\":\"$TO\",\"amount\":\"$w\",\"time\":\"$(date +%s)000\",\"mainnet\":$chain}}" | "$JQ" -c .body)"
-  res="(no answer)"
-  if res="$("$CURL" -sS --max-time 30 -X POST -H 'content-type: application/json' -d "$body" "$HL_API/exchange" 2>&1)"; then :; fi
-  if [ "$(jget "$res" '.status // empty')" = ok ]; then note "  sent: hyperliquid accepted the withdrawal"; DONE=$((DONE + 1))
-  else note "  STUCK: hyperliquid answered: $res"; STUCK=$((STUCK + 1)); fi
+  signed .body "{\"op\":\"hl\",\"index\":$i,\"expect\":\"$m\",\"params\":{\"destination\":\"$TO\",\"amount\":\"$w\",\"time\":\"$(date +%s)000\",\"mainnet\":$chain}}" \
+    || { sign_fail "the hyperliquid withdraw3 of $m"; return 0; }
+  if hl_post "$SV"; then note "  sent: hyperliquid accepted the withdrawal"; DONE=$((DONE + 1))
+  else note "  STUCK: hyperliquid answered: $HL_RES"; STUCK=$((STUCK + 1)); fi
 }
 
 arcus_step() { # Arcus: wallet-signed withdraw; Arcus pays only the master's own address, the sweep then moves it
@@ -414,7 +469,9 @@ arcus_step() { # Arcus: wallet-signed withdraw; Arcus pays only the master's own
     if recent "$st" 21600; then note "  wait: arcus sub-account $a withdrawal sent $(sed -n 2p "$st"), still processing"; WAITING=$((WAITING + 1)); continue; fi
     plan "arcus withdraw $fc USDG from sub-account $a to the master $m (close open positions first to free all of it)"
     [ "$EXECUTE" = 1 ] || continue
-    body="$(signer "{\"op\":\"arcus\",\"index\":$i,\"expect\":\"$m\",\"params\":{\"chainId\":$ARCUS_CHAIN,\"bridgeVault\":\"$ARCUS_BRIDGE\",\"accountIndex\":$a,\"amount\":\"$units\",\"nonce\":\"$(date +%s)000000000\"}}" | "$JQ" -c .body)"
+    signed .body "{\"op\":\"arcus\",\"index\":$i,\"expect\":\"$m\",\"params\":{\"chainId\":$ARCUS_CHAIN,\"bridgeVault\":\"$ARCUS_BRIDGE\",\"accountIndex\":$a,\"amount\":\"$units\",\"nonce\":\"$(date +%s)000000000\"}}" \
+      || { sign_fail "the arcus withdrawal of sub-account $a"; continue; }
+    body="$SV"
     res="(no answer)"
     if res="$("$CURL" -sS --max-time 30 -X POST -H 'content-type: application/json' -d "$body" "$ARCUS_API/v1/withdraw" 2>&1)"; then :; fi
     if [ -n "$(jget "$res" '.withdrawalId // empty')" ]; then
@@ -520,8 +577,12 @@ $LOGERR log queries (vaults or tokens may be missing from this run)"; fi
 if [ "$UNKNOWN" != 0 ]; then
   printf '%s\n' "$UNKNOWN_LIST" | while IFS= read -r x; do if [ -n "$x" ]; then note "could not check $x, run again"; fi; done
 fi
-# "nothing left" only when every read was a definite answer and nothing is planned, waiting or stuck
-if [ "$PLANNED" = 0 ] && [ "$WAITING" = 0 ] && [ "$STUCK" = 0 ] && [ "$UNKNOWN" = 0 ]; then
+if [ "$SIGNFAIL" != 0 ]; then
+  printf '%s\n' "$SIGNFAIL_LIST" | while IFS= read -r x; do if [ -n "$x" ]; then note "could not sign $x, run again"; fi; done
+fi
+# "nothing left" only when every read was a definite answer, every signature was made, and nothing is planned,
+# waiting or stuck
+if [ "$PLANNED" = 0 ] && [ "$WAITING" = 0 ] && [ "$STUCK" = 0 ] && [ "$UNKNOWN" = 0 ] && [ "$SIGNFAIL" = 0 ]; then
   note "nothing left$([ "$VENUES" = 1 ] || echo " on chain $CHAIN (add --venues to check Hyperliquid, Arcus and Lighter)")"
 elif [ "$EXECUTE" = 1 ]; then
   note "done: $DONE sent, $WAITING still processing at a venue, $STUCK need you (see STUCK lines). Run again to check."
@@ -529,5 +590,5 @@ else
   note "dry run: $PLANNED to do, $WAITING processing, $STUCK need you. Add --execute and a way to send (see --help) to do it."
 fi
 note "summary saved: $SUMMARY"
-[ "$UNKNOWN" = 0 ] || exit 2
+[ "$UNKNOWN" = 0 ] && [ "$SIGNFAIL" = 0 ] || exit 2
 [ "$FAILED" = 0 ] || exit 1
