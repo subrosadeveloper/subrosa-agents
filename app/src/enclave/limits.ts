@@ -22,8 +22,8 @@ export interface ApiLimits {
   preAuthPerNet48PerMin: number; //   per IPv6 /48
   preAuthGlobalPerMin: number; //     across every client
   getsPerMasterPerMin: number; //     signed GETs of a master with a live agent, after auth
-  // Todo 25: none of the EV-1 budgets below apply to a master with a request key: its MAC is checked first, junk is
-  // refused before any recovery and a correct MAC goes straight to recovery. They remain for live masters without one.
+  // Todo 25: the pre-auth budgets above do not apply to a master with a request key: its MAC is checked first and junk
+  // is refused before any recovery. A correct MAC spends only the key holder's own failure budgets (EV-1r, below).
   // EV-1: a request naming a live master reserves one unit of every pre-auth budget above plus this per-(client,
   // master) budget before its signature is recovered; a success gives the units back, so only failures spend them.
   // Once any of them is spent the recovery waits in the slow lane: one recovery per slowLaneIntervalMs at most, at
@@ -32,6 +32,11 @@ export interface ApiLimits {
   // that source's oldest waiter, so a source's newest request always gets a place; a full lane displaces a waiter
   // only from a queue longer than the newcomer's own source's.
   recoverFailsPerIpMasterPerMin: number;
+  // EV-1r (todo 26): a master with a request key reserves one unit of recoverFailsPerIpMasterPerMin and of this
+  // per-master budget before a correct-MAC recovery; a success gives them back. Only the key holder can pass the MAC,
+  // so only the key holder spends them; once either is spent its recoveries wait in the slow lane like an unkeyed
+  // master's (never refused sooner than an unkeyed master's would be).
+  recoverFailsPerKeyedMasterPerMin: number;
   slowLaneIntervalMs: number;
   slowLaneMax: number;
   slowLanePerSource: number;
@@ -54,6 +59,7 @@ export const DEFAULT_LIMITS: ApiLimits = {
   preAuthGlobalPerMin: 6_000,
   getsPerMasterPerMin: 600,
   recoverFailsPerIpMasterPerMin: 120,
+  recoverFailsPerKeyedMasterPerMin: 240,
   slowLaneIntervalMs: 5, //  at most 200 slow recoveries a second, under 10% of one core at 0.44 ms each
   slowLaneMax: 4_096,
   slowLanePerSource: 4,

@@ -211,8 +211,9 @@ export function buildApi(d: ApiDeps): Hono {
     await next();
   });
 
-  // ---- EV-1 / R1: the slow lane, now only for a live master with no request key yet (todo 25: a master with one is
-  // decided by its MAC and never queues). Recoveries past the failure budget run one per slowLaneIntervalMs at most, so a flood
+  // ---- EV-1 / R1: the slow lane. A master with a request key reaches it only after its key holder's own correct-MAC
+  // failures spent that master's failure budgets (EV-1r, todo 26); strangers' junk is refused at the MAC. Recoveries
+  // past the failure budget run one per slowLaneIntervalMs at most, so a flood
   // of strangers' signatures costs the event loop (shared with the runner) a bounded share. Nothing about the request
   // is trusted here: the body is unsigned until recovery, so a brake waits like any other request. Each source (client,
   // master) has its own queue of at most slowLanePerSource waiters, and the sources are served in turn, so one
@@ -277,6 +278,11 @@ export function buildApi(d: ApiDeps): Hono {
     ["pa-all", lim.preAuthGlobalPerMin], [`pf|${ip}|${m}`, lim.recoverFailsPerIpMasterPerMin],
   ];
 
+  // EV-1r: separate keys from the unkeyed ones, so strangers' failures counted before the master was keyed never carry over
+  const keyedFailKeys = (ip: string, m: string): [string, number][] => [
+    [`kpf|${ip}|${m}`, lim.recoverFailsPerIpMasterPerMin], [`kf|${m}`, lim.recoverFailsPerKeyedMasterPerMin],
+  ];
+
   // ---- master auth (R9) ----
   app.use("/v1/masters/:master/*", async (c, next) => {
     const master = c.req.param("master") ?? "";
@@ -288,7 +294,8 @@ export function buildApi(d: ApiDeps): Hono {
     const path = new URL(c.req.url).pathname;
     const msg = `${c.req.method}\n${path}\n${sha256Hex(body)}\n${ts}`;
     // Todo 25: a master with a request key: a missing or wrong MAC is refused here, before any queue or recovery (it
-    // spends only the pre-auth budget, like an unknown master); a correct one skips the reservation and the slow lane.
+    // spends only the pre-auth budget, like an unknown master); a correct one reserves only the key holder's own
+    // failure budgets (EV-1r) and skips the pre-auth tiers strangers can spend.
     const reqKey = c.get("reqKey" as never) as Buffer | undefined;
     if (reqKey && !macOk(reqKey, `${msg}\n${sig}`, c.req.header("x-subrosa-mac") ?? "")) return unauthorized(c);
     // r2-enclave-01: prune at most once a second, so a flood of fresh signatures does not make every request O(seen)
@@ -308,9 +315,11 @@ export function buildApi(d: ApiDeps): Hono {
     if (post && win.full(post[0], post[1], t)) return limited(c);
     const isLive = !!c.get("liveMaster" as never);
     let reserved: [string, number][] | null = null;
-    if (isLive && !reqKey) {
-      // a live master without a request key yet (approved before todo 25): the bounded slow lane below
-      const keys = failKeys(ipOf(c), m);
+    if (isLive) {
+      // a live master without a request key yet (approved before todo 25): the pre-auth tiers and its (client, master)
+      // budget. EV-1r (todo 26): a keyed master past its MAC check reserves only budgets the key holder alone can spend
+      // (per (client, master) and per master), so strangers still cannot slow the owner; past them, the same slow lane.
+      const keys = reqKey ? keyedFailKeys(ipOf(c), m) : failKeys(ipOf(c), m);
       if (keys.every(([k, max]) => !win.full(k, max, t))) { for (const [k, max] of keys) win.take(k, max, 60_000, t); reserved = keys; }
       else {
         // R1: nothing is read from the unsigned body here; the queue is per (client block, master) and always bounded
@@ -325,7 +334,9 @@ export function buildApi(d: ApiDeps): Hono {
     let who = "";
     try { who = await recover({ message: msg, signature: sig as `0x${string}` }); } catch { who = ""; }
     if (who.toLowerCase() !== m) {
-      seen.delete(sig);
+      // EV-1r: a failure behind a correct MAC keeps its signature in `seen` (only the key holder could have sent it, so
+      // this cannot burn an owner's signature), and a repeat is refused without a recovery
+      if (!reqKey) seen.delete(sig);
       // a live master's failure spent its reserved units (401); past the budget it answers 429, like an unknown master
       if (isLive) return reserved || reqKey ? c.json({ error: "unauthorized" }, 401) : limited(c);
       return unauthorized(c);
