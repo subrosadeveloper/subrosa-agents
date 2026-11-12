@@ -1,7 +1,7 @@
 // Factory calls the web app needs: nonce reads, vault discovery, calldata for self-submit. Addresses via contracts.ts only (R8).
 import { createPublicClient, encodeFunctionData, http, parseAbi, parseAbiItem, type Address, type Hex, type PublicClient } from "viem";
 import { rpcUrl } from "./env";
-import { contractsFor } from "./contracts";
+import { contractsFor, deployBlock } from "./contracts";
 
 export const FACTORY_ABI = parseAbi([
   "function openBySig(address owner, bytes32 salt, (address agent, uint64 agentUntil, uint64 dayCapUsd6, uint64 maxTradeUsd6, uint16 maxSlippageBps) p, uint256 deadline, bytes sig) returns (address)",
@@ -13,17 +13,48 @@ const ERC20 = parseAbi(["function balanceOf(address) view returns (uint256)", "f
 
 let client: PublicClient | null = null;
 export const publicClient = (): PublicClient => (client ??= createPublicClient({ transport: http(rpcUrl()) }));
-export const _setClientForTests = (c: PublicClient | null) => { client = c; };
+export const _setClientForTests = (c: PublicClient | null) => { client = c; scanned.clear(); };
 
 export async function ownerNonce(chainId: number, owner: Address): Promise<bigint> {
   const { factory } = contractsFor(chainId);
   return (await publicClient().readContract({ address: factory, abi: FACTORY_ABI, functionName: "nonces", args: [owner] })) as bigint;
 }
 
+// Vault discovery pages eth_getLogs from the factory's deploy block (contracts.json) in bounded windows. The public
+// chain RPC refuses address-filtered ranges over 10M blocks, so one 0..latest query never works on 4663. A refused
+// range halves the window; any other error backs off and retries. Progress is kept per owner, so the 30 s refresh and
+// the exit scan only the blocks they have not seen.
+const VAULT_OPENED = parseAbiItem("event VaultOpened(address indexed vault, address indexed owner, bytes32 salt)");
+const CHUNK = 5_000_000n, MIN_CHUNK = 1_000n, TRIES = 5;
+let backoffMs = 400;
+const scanned = new Map<string, { next: bigint; vaults: Address[] }>();
+export const _resetVaultScanForTests = (delayMs = 1) => { scanned.clear(); backoffMs = delayMs; };
+const tooWide = (e: unknown) => /range|spans|too many|limit exceeded|narrow/i.test(String((e as Error)?.message ?? e));
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
 export async function vaultsOf(chainId: number, owner: Address): Promise<Address[]> {
   const { factory } = contractsFor(chainId);
-  const logs = await publicClient().getLogs({ address: factory, event: parseAbiItem("event VaultOpened(address indexed vault, address indexed owner, bytes32 salt)"), args: { owner }, fromBlock: 0n });
-  return logs.map((l) => l.args.vault as Address);
+  const key = `${chainId}:${owner.toLowerCase()}`;
+  const st = scanned.get(key) ?? { next: deployBlock(chainId, "AgentVaultFactory"), vaults: [] };
+  const latest = await publicClient().getBlockNumber();
+  let chunk = CHUNK, fails = 0;
+  while (st.next <= latest) {
+    const to = st.next + chunk - 1n < latest ? st.next + chunk - 1n : latest;
+    let logs;
+    try {
+      logs = await publicClient().getLogs({ address: factory, event: VAULT_OPENED, args: { owner }, fromBlock: st.next, toBlock: to });
+    } catch (e) {
+      if (tooWide(e) && chunk > MIN_CHUNK) { chunk /= 2n; continue; }
+      if (++fails >= TRIES) { scanned.set(key, st); throw e; }
+      await sleep(backoffMs * 2 ** (fails - 1));
+      continue;
+    }
+    fails = 0;
+    for (const l of logs) { const v = l.args.vault as Address; if (!st.vaults.some((x) => x.toLowerCase() === v.toLowerCase())) st.vaults.push(v); }
+    st.next = to + 1n;
+  }
+  scanned.set(key, st);
+  return [...st.vaults];
 }
 
 export async function tokenBalance(token: Address, vault: Address): Promise<bigint> {
