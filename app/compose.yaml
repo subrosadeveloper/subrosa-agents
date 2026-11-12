@@ -1,14 +1,14 @@
 # dstack-compatible compose app (D2: built and tested locally and on the free dstack simulator; Phala hosting is the
-# owner's spend decision). dstack measures this file (compose hash); /v1/health reports it.
+# owner's spend decision). dstack measures this file: it is embedded byte for byte in app/app-compose.json
+# (scripts/enclave/app-compose.sh), and the compose hash is the sha256 of that file; /v1/health reports it.
+# Any edit here changes the compose hash: re-run scripts/enclave/app-compose.sh and commit both files.
 name: subrosa-enclave
 services:
   enclave:
-    build:
-      context: ..
-      dockerfile: app/Dockerfile
-      args:
-        SEALER: dstack
-    image: subrosa-enclave:local
+    # FS-2: the image is named by digest, never by tag. scripts/enclave/build.sh rebuilds it from this repo (the build
+    # is reproducible), `--check` refuses a digest that differs from this line and `--pin` rewrites it. The name has no
+    # registry yet: a real host needs <registry>/subrosa-enclave@sha256:... of the linux/amd64 build (README).
+    image: subrosa-enclave@sha256:dc38351c819782074b21adbff562a07665d7e8fc5ad72d761ec77581dcfc4889
     read_only: true
     user: "1000:1000"
     cap_drop: [ALL]

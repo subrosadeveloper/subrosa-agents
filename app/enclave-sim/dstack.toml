@@ -1,0 +1,36 @@
+# Config for the dstack simulator container (from sdk/simulator/dstack.toml at the pinned commit; only paths differ).
+# compose_file is OUR app-compose.json (made by scripts/enclave/app-compose.sh from app/compose.yaml), mounted
+# read-only, so the simulator reports the compose hash of this repo's compose file.
+[default]
+workers = 8
+max_blocking = 64
+ident = "dstack Simulator"
+temp_dir = "/tmp"
+keep_alive = 10
+log_level = "debug"
+
+[default.core]
+keys_file = "/sim/appkeys.json"
+compose_file = "/sim/app/app-compose.json"
+sys_config_file = "/sim/sys-config.json"
+data_disks = ["/"]
+
+[default.core.simulator]
+attestation_file = "/sim/attestation.bin"
+patch_report_data = true
+
+[internal-v0]
+address = "unix:/run/dstack/tappd.sock"
+reuse = true
+
+[internal]
+address = "unix:/run/dstack/dstack.sock"
+reuse = true
+
+[external]
+address = "unix:/run/dstack/external.sock"
+reuse = true
+
+[guest-api]
+address = "unix:/run/dstack/guest.sock"
+reuse = true

@@ -1,0 +1,30 @@
+# dstack guest-agent simulator, built from the official source (github.com/Dstack-TEE/dstack, sdk/simulator) at one
+# pinned commit. Phala publishes no container image of the current simulator (phalanetwork/tappd-simulator is the old
+# tappd protocol, amd64 only, last pushed 2024-12), so the pin here is: source commit + base images by digest, and
+# the built image's digest in compose.sim.yaml. SIMULATOR ONLY: its quotes are fixtures, not TDX.
+FROM rust:1.92-bookworm@sha256:e90e846de4124376164ddfbaab4b0774c7bdeef5e738866295e5a90a34a307a2 AS build
+# v0.6.4
+ARG DSTACK_COMMIT=bb800914f9578ce772917909d2218ff5ae39d1f3
+ENV CARGO_BUILD_JOBS=2 CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_INCREMENTAL=0
+RUN git init -q /src && cd /src && git remote add origin https://github.com/Dstack-TEE/dstack.git \
+ && git fetch -q --depth 1 origin "$DSTACK_COMMIT" && git checkout -q FETCH_HEAD \
+ && [ "$(git rev-parse HEAD)" = "$DSTACK_COMMIT" ]
+RUN cd /src && rm -f rust-toolchain.toml \
+ && cargo build --locked --manifest-path dstack/Cargo.toml --release -p dstack-guest-agent-simulator \
+ && mkdir -p /out/sim && cp dstack/target/release/dstack-simulator /out/sim/ \
+ && cp sdk/simulator/appkeys.json sdk/simulator/attestation.bin sdk/simulator/sys-config.json /out/sim/ \
+ && cp sdk/simulator/app-compose.json /out/sim/app-compose.upstream.json \
+ && (ldd /out/sim/dstack-simulator || true) && rm -rf dstack/target
+
+FROM debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc
+COPY --from=build --chown=0:0 /out/sim /sim
+# the guest agent builds an HTTP client at start and refuses to run with no CA store; taken from the pinned build
+# image (no unpinned apt-get in this stage). The simulator runs with no network, so nothing is ever fetched.
+COPY --from=build --chown=0:0 /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY --chown=0:0 app/enclave-sim/dstack.toml /sim/dstack.toml
+# sockets live in a volume shared with the enclave container; both run as uid 1000
+RUN mkdir -p /run/dstack && chown 1000:1000 /run/dstack && chmod 700 /run/dstack
+USER 1000:1000
+WORKDIR /sim
+VOLUME ["/run/dstack"]
+ENTRYPOINT ["/sim/dstack-simulator", "-c", "/sim/dstack.toml"]

@@ -6,6 +6,10 @@ Format: a section per milestone, newest first.
 ## Unreleased
 
 ### Added
+- Enclave on the dstack simulator: reproducible image build (`scripts/enclave/build.sh`), `app/app-compose.json` (the
+  file dstack measures), the simulator built from the dstack source at a pinned commit, `scripts/enclave/attest-check.sh`
+  (recomputes the expected measurement and compares it with a quote) and `scripts/enclave/smoke.sh`. README section
+  "Run the enclave on the simulator".
 - Public CI workflow (`.github/workflows/ci.yml`): Foundry tests, SDK, app and web suites, slither, semgrep and gitleaks
   over the full history. Actions are pinned by full commit SHA and the token has read-only contents permission.
   `scripts/ci-local.sh` runs the same steps on a developer machine.
@@ -14,6 +18,8 @@ Format: a section per milestone, newest first.
 - `.gitleaks.toml`: exact-value allowlist for public token addresses in listings and recorded quote fixtures.
 
 ### Changed
+- `app/compose.yaml` names the enclave image by digest and no longer builds it; `app/Dockerfile` pins its base image
+  by digest and installs with `--ignore-scripts`.
 - Exact version pins for `viem`, `hono`, `zod` and `postgres`; lockfiles regenerated.
 - Bun is pinned to 1.4.4 through `packageManager` and `engines` in each package manifest.
 - Every `bunfig.toml` sets `minimumReleaseAge` to 7 days.

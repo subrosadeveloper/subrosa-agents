@@ -30,3 +30,8 @@ sets `minimumReleaseAge` to 7 days. There are no git submodules and no vendored 
 ## Toolchain
 
 Foundry (solc 0.8.28, evm_version cancun), Bun 1.4.4 (`packageManager` and `engines`), Node for the SDK compile step.
+
+The enclave image is built on `oven/bun:1.4.4-alpine`, pinned by digest in `app/Dockerfile`. The dstack simulator used
+for local runs is built from the dstack source (github.com/Dstack-TEE/dstack, Apache-2.0) at the commit pinned in
+`app/enclave-sim/Dockerfile.simulator`, on `rust:1.92-bookworm` and `debian:bookworm-slim`, both pinned by digest. None
+of that source is copied into this repository, and the simulator image is never deployed.

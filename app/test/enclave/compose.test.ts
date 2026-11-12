@@ -2,7 +2,10 @@
 // only writable volume is the sealed data dir; a DevSealer in the image is impossible (build arg + deletion).
 // Docker parts run when Docker is installed; the image checks run when `subrosa-enclave-lane:test` has been built
 // (docker build -f app/Dockerfile -t subrosa-enclave-lane:test .), else they say so and skip.
+// FS-2: every image is named by digest (base images, the enclave image, the simulator), the install runs no package
+// scripts, and app-compose.json (what dstack measures) embeds compose.yaml byte for byte.
 import { describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -31,12 +34,49 @@ describe("R13 compose and image", () => {
     expect(svc.read_only).toBe(true);
     expect(svc.user).toBe("1000:1000");
     expect(svc.cap_drop).toEqual(["ALL"]);
-    expect(svc.build.args.SEALER).toBe("dstack");
+    expect(svc.build).toBeUndefined(); // the measured compose never builds: it names one image by digest
+    expect(svc.image).toMatch(/^subrosa-enclave@sha256:[0-9a-f]{64}$/);
     const vols = svc.volumes as { type: string; target: string; source: string }[];
     const storage = vols.filter((v) => !v.target.endsWith(".sock"));
     expect(storage).toEqual([expect.objectContaining({ type: "volume", target: "/data" })]);
     for (const v of vols.filter((x) => x.target.endsWith(".sock"))) expect(v.target).toBe("/var/run/dstack.sock");
     expect(svc.tmpfs ?? []).toEqual([]);
+  });
+
+  test("FS-2: base images, the enclave image and the simulator are pinned by digest; no install scripts", () => {
+    const pinned = /^[a-z0-9./_-]+(:[A-Za-z0-9._-]+)?@sha256:[0-9a-f]{64}$/;
+    const froms = (text: string) => [...text.matchAll(/^FROM (\S+)/gm)].map((m) => m[1]);
+    const images = (text: string) => [...text.matchAll(/^\s*image:\s*(\S+)\s*$/gm)].map((m) => m[1]);
+    const sim = readFileSync(join(APP, "enclave-sim/Dockerfile.simulator"), "utf8");
+    expect(froms(df).length).toBe(2);
+    expect(froms(sim).length).toBe(2);
+    for (const f of [...froms(df), ...froms(sim)]) expect(f).toMatch(pinned);
+    expect(df).not.toMatch(/^ARG .*IMAGE/m); // the base cannot be swapped by a build arg
+    expect(sim).toMatch(/ARG DSTACK_COMMIT=[0-9a-f]{40}\n/);
+    const installs = [...df.matchAll(/bun install[^&\n]*/g)].map((m) => m[0]);
+    expect(installs.length).toBe(1);
+    expect(installs[0]).toContain("--frozen-lockfile");
+    expect(installs[0]).toContain("--ignore-scripts");
+    const main = images(readFileSync(join(APP, "compose.yaml"), "utf8"));
+    const overlay = images(readFileSync(join(APP, "compose.sim.yaml"), "utf8"));
+    expect(main.length).toBe(1);
+    expect(overlay.length).toBe(1);
+    for (const i of [...main, ...overlay]) { expect(i).toMatch(pinned); expect(i).not.toMatch(/@sha256:0{64}$/); }
+  });
+
+  test("FS-2: app-compose.json embeds compose.yaml byte for byte (the compose hash is its sha256)", () => {
+    const raw = readFileSync(join(APP, "app-compose.json"));
+    const m = JSON.parse(raw.toString("utf8"));
+    expect(m.docker_compose_file).toBe(readFileSync(join(APP, "compose.yaml"), "utf8"));
+    expect(m.runner).toBe("docker-compose");
+    expect(m.kms_enabled).toBe(true);
+    expect(m.public_logs).toBe(false);
+    expect(m.pre_launch_script).toBeUndefined();
+    // the host may set only the keys the compose file forwards
+    const forwarded = [...new Set([...m.docker_compose_file.matchAll(/\$\{([A-Z0-9_]+)(?::-[^}]*)?\}/g)].map((x: RegExpMatchArray) => x[1]))].sort();
+    expect(m.allowed_envs).toEqual(forwarded);
+    expect(raw.toString("utf8")).toBe(JSON.stringify(m)); // canonical bytes: no whitespace, no trailing newline
+    expect(createHash("sha256").update(raw).digest("hex")).toMatch(/^[0-9a-f]{64}$/);
   });
 
   test.skipIf(!hasDocker)("a non-dstack SEALER build arg is refused", () => {

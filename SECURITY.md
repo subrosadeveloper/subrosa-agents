@@ -63,6 +63,10 @@ contract, the steps to reproduce and the impact. We will acknowledge the report 
    monotonic counter yet). This can replay an older agent state, link record or request-key index (an older key works
    again); it cannot move funds (agent keys cannot withdraw, and the vault and venue limits still apply). Planned fix:
    a monotonic counter in the dstack key service.
-10. Enclave image digests. The compose file names image tags, not digests, until the first image is built. Digests are
-   pinned in the compose file at the first build, before any attestation is published; an unpinned build is never
-   given keys.
+10. Enclave image digests. Closed as far as the simulator goes: the enclave image is built reproducibly (base image by
+   digest, frozen lockfile, no package scripts, fixed timestamps) and `app/compose.yaml` names it by digest, so the
+   compose hash that dstack measures fixes the exact image; `scripts/enclave/attest-check.sh` recomputes both and
+   compares them with a quote. Still open until a real TDX host exists: the pinned digest is the `linux/arm64` build
+   under a local name, with no registry; the `linux/amd64` image must be built, pushed and re-pinned (which changes the
+   compose hash), and a real quote's signature, collateral and OS measurements must be verified. A simulator quote
+   proves none of that and is never published as an attestation. An unpinned build is never given keys.

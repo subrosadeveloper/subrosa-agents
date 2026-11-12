@@ -1,0 +1,55 @@
+# SIMULATOR ONLY (D2). Overlay on compose.yaml that runs the enclave next to the dstack guest-agent simulator:
+#   scripts/enclave/sim-up.sh   (docker compose -p subrosa-enclave-sim -f compose.yaml -f compose.sim.yaml up)
+# This file is NOT measured and is never deployed. It only (1) adds the simulator, (2) points the enclave at the
+# simulator's socket instead of the CVM's /var/run/dstack.sock, (3) publishes the API on one loopback port.
+# The simulator is built from the official dstack source at a pinned commit (enclave-sim/Dockerfile.simulator) and
+# is named by digest here; scripts/enclave/sim-build.sh --pin rewrites the line after a rebuild.
+services:
+  dstack-sim:
+    image: subrosa-dstack-sim@sha256:1201b8382a74befb11d73e0aad0c78c9a937091fa039de9db5c48b583830df68
+    container_name: subrosa-dstack-sim
+    read_only: true
+    user: "1000:1000"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    network_mode: none
+    tmpfs: ["/tmp"]
+    volumes:
+      - type: volume
+        source: dstack-sock
+        target: /run/dstack
+      - type: bind
+        source: ./app-compose.json
+        target: /sim/app/app-compose.json
+        read_only: true
+      # The simulator replays a recorded attestation. sim-up.sh derives this one from the upstream fixture so that it
+      # measures OUR app (MRCONFIGID, the app-id and compose-hash events, RTMR3); the stock fixture names another app.
+      - type: bind
+        source: ${SUBROSA_SIM_ATTESTATION:?start the simulator with scripts/enclave/sim-up.sh}
+        target: /sim/attestation.bin
+        read_only: true
+    restart: "no"
+  enclave:
+    container_name: subrosa-enclave-sim
+    depends_on: [dstack-sim]
+    environment:
+      DSTACK_SIMULATOR_ENDPOINT: /run/dstack/dstack.sock
+    ports: !override
+      - "127.0.0.1:${SUBROSA_SIM_PORT:-48787}:8787"
+    volumes: !override
+      - type: volume
+        source: sealed-data
+        target: /data
+      - type: volume
+        source: dstack-sock
+        target: /run/dstack
+    restart: "no"
+networks:
+  default:
+    ipam:
+      config:
+        # fixed so REGION_TRUSTED_PROXIES can name the gateway the published port arrives from (sim-up.sh)
+        - subnet: 10.87.46.0/24
+          gateway: 10.87.46.1
+volumes:
+  dstack-sock: {}
