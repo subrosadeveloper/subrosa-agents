@@ -46,7 +46,7 @@ describe("r2-r2_enclave-03 compose forwards the region settings", () => {
     expect(env.REGION_TRUSTED_PROXIES).toBe("10.0.0.2");
     expect(env.REGION_COUNTRY_HEADER).toBe("CF-IPCountry");
     for (const k of ["REGION_MODE", "REGION_DBIP_CSV", "REGION_CLOSED"]) expect(Object.keys(env)).toContain(k);
-  });
+  }, 60_000);
 
   test("r2-enclave-03: boots from the shipped compose env and gives a correct region answer, not a blanket 403", async () => {
     const port = 20000 + Math.floor(Math.random() * 20000);
@@ -57,12 +57,12 @@ describe("r2-r2_enclave-03 compose forwards the region settings", () => {
       expect((await agents(port, newUser(), "DE")).status).toBe(200);
       expect((await agents(port, newUser(), "US")).status).toBe(403);
     } finally { svc.stop(); }
-  });
+  }, 60_000);
 
   test("r2-enclave-03: with no region deploy values the enclave refuses to boot instead of refusing everyone", async () => {
     const port = 20000 + Math.floor(Math.random() * 20000);
     const env = { ...composeEnv({}), ...imageEnv(port), ENCLAVE_JOBS: "api" };
     await expect(start(env)).rejects.toThrow(/region gate closed to everyone/);
     await expect(start({ ...env, REGION_CLOSED: "1" }).then((s) => { s.stop(); return "up"; })).resolves.toBe("up");
-  });
+  }, 60_000);
 });

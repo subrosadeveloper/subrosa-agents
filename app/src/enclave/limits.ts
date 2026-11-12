@@ -5,7 +5,8 @@ import { inRange } from "../region";
 
 export interface ApiLimits {
   bodyMaxBytes: number; //            any /v1/masters body, checked before it is read
-  perIpPerMin: number; //             every signed route except reduce-only
+  perIpPerMin: number; //             signed routes except reduce-only, for a master with no active agent (after auth)
+  perMasterPerMin: number; //         signed writes except reduce-only, for a master with an active agent
   agentsPerMasterPerHour: number; //  POST /agents and /agents/active, per master
   agentsPerIpPerHour: number; //      the same routes, per client IP
   newMastersPerIpPerDay: number; //   first /agents for a master the vault has never seen
@@ -19,6 +20,7 @@ export interface ApiLimits {
 export const DEFAULT_LIMITS: ApiLimits = {
   bodyMaxBytes: 8 * 1024,
   perIpPerMin: 120,
+  perMasterPerMin: 60,
   agentsPerMasterPerHour: 12,
   agentsPerIpPerHour: 60,
   newMastersPerIpPerDay: 10,
@@ -68,7 +70,8 @@ export function ipBucket(ip: string): string {
   return `${full.slice(0, 4).map((x) => x.replace(/^0+(?=.)/, "")).join(":")}::/64`;
 }
 
-/** The transport peer, or behind a trusted proxy the right-most X-Forwarded-For hop it did not vouch for. */
+/** The transport peer, or, only when the peer itself is a trusted proxy (the gateway's own address), the right-most
+ *  X-Forwarded-For hop it did not vouch for. Left-most hops are whatever the client sent and are never read. */
 export function clientIp(req: Request, peer: string | undefined, trustedProxies: string[]): string {
   if (!peer) return "unknown";
   if (!inRange(peer, trustedProxies)) return ipBucket(peer);

@@ -88,8 +88,7 @@ export function buildApi(d: ApiDeps): Hono {
 
   app.get("/v1/health", async (c) => c.json({ ok: true, version: d.version, composeHash: await d.composeHash().catch(() => "") }));
 
-  // ---- RC3: size and per-IP bounds, before the signature is even recovered. The user's own brake (reduce-only, part
-  // of every exit) is never rate limited. ----
+  // ---- RC3: size bound, before the signature is even recovered. ----
   app.use("/v1/masters/:master/*", async (c, next) => {
     const len = Number(c.req.header("content-length") ?? "0");
     if (!Number.isFinite(len) || len > lim.bodyMaxBytes) return c.json({ error: "body_too_large" }, 413);
@@ -97,8 +96,6 @@ export function buildApi(d: ApiDeps): Hono {
       const raw = await c.req.text();
       if (Buffer.byteLength(raw) > lim.bodyMaxBytes) return c.json({ error: "body_too_large" }, 413);
     }
-    const exempt = new URL(c.req.url).pathname.endsWith("/reduce-only");
-    if (!exempt && !win.take(`ip|${ipOf(c)}`, lim.perIpPerMin, 60_000, now())) return limited(c);
     await next();
   });
 
@@ -120,8 +117,18 @@ export function buildApi(d: ApiDeps): Hono {
     if (who.toLowerCase() !== master.toLowerCase()) return c.json({ error: "unauthorized" }, 401);
     seen.set(sig.toLowerCase(), ts + 2 * AUTH_WINDOW_MS);
     c.set("body" as never, body as never);
+    // r2-enclave-04: bounds count signed requests only, so unsigned junk cannot fill them. Behind the dstack gateway
+    // every client may share one address, so a master with an active agent is bounded per master (writes only) and
+    // never by an IP bucket it shares with strangers. The brake (reduce-only, part of every exit) is never limited here.
+    const path = new URL(c.req.url).pathname;
+    if (!path.endsWith("/reduce-only")) {
+      const m = master.toLowerCase();
+      if (isKnown(m)) { if (c.req.method !== "GET" && !win.take(`m|${m}`, lim.perMasterPerMin, 60_000, t)) return limited(c); }
+      else if (!win.take(`ip|${ipOf(c)}`, lim.perIpPerMin, 60_000, t)) return limited(c);
+    }
     await next();
   });
+  function isKnown(master: string): boolean { return d.vault.records(master).some((r) => r.active); }
   const bodyOf = (c: Context): any => { try { return JSON.parse((c.get("body" as never) as string) || "{}"); } catch { return null; } };
   const venueOf = (v: unknown): AgentVenue | null =>
     typeof v === "string" && (AGENT_VENUES as readonly string[]).includes(v) && (!d.allowedVenues || d.allowedVenues.includes(v as AgentVenue)) ? (v as AgentVenue) : null;
@@ -134,12 +141,13 @@ export function buildApi(d: ApiDeps): Hono {
     const t = now(), ip = ipOf(c);
     for (const [k, v] of pending) if (t - v.atMs > lim.pendingTtlMs) pending.delete(k);
     // RC3: a few agent requests per master and per IP, and a bounded number of brand-new masters per IP and overall
-    if (win.full(`agents-m|${master}`, lim.agentsPerMasterPerHour, t) || win.full(`agents-ip|${ip}`, lim.agentsPerIpPerHour, t)) return limited(c);
+    const known = isKnown(master); // r2-enclave-04: never behind a bucket shared with strangers
+    if (win.full(`agents-m|${master}`, lim.agentsPerMasterPerHour, t) || (!known && win.full(`agents-ip|${ip}`, lim.agentsPerIpPerHour, t))) return limited(c);
     if (d.vault.records(master).length === 0) {
       if (win.full(`new-ip|${ip}`, lim.newMastersPerIpPerDay, t) || win.full("new-all", lim.newMastersPerHour, t)) return limited(c);
       win.take(`new-ip|${ip}`, lim.newMastersPerIpPerDay, 86_400_000, t); win.take("new-all", lim.newMastersPerHour, HOUR, t);
     }
-    win.take(`agents-m|${master}`, lim.agentsPerMasterPerHour, HOUR, t); win.take(`agents-ip|${ip}`, lim.agentsPerIpPerHour, HOUR, t);
+    win.take(`agents-m|${master}`, lim.agentsPerMasterPerHour, HOUR, t); if (!known) win.take(`agents-ip|${ip}`, lim.agentsPerIpPerHour, HOUR, t);
     if (venue === "arcus") {
       const accountIndex = b.accountIndex === undefined ? 1 : b.accountIndex;
       const { publicKeyHex } = await d.vault.newEd25519Agent(master, "arcus", t, accountIndex);
@@ -170,7 +178,8 @@ export function buildApi(d: ApiDeps): Hono {
     const p = venue ? pending.get(key) : undefined;
     if (p && t - p.atMs > lim.pendingTtlMs) pending.delete(key);
     if (!venue || !p || t - p.atMs > lim.pendingTtlMs) return c.json({ error: "no_pending_agent" }, 400);
-    if (win.full(`agents-m|${master}`, lim.agentsPerMasterPerHour, t) || win.full(`agents-ip|${ip}`, lim.agentsPerIpPerHour, t)) return limited(c);
+    const known = isKnown(master);
+    if (win.full(`agents-m|${master}`, lim.agentsPerMasterPerHour, t) || (!known && win.full(`agents-ip|${ip}`, lim.agentsPerIpPerHour, t))) return limited(c);
     if (typeof b.signature !== "string" || !/^0x[0-9a-fA-F]{130}$/.test(b.signature)) return c.json({ error: "bad_signature" }, 400);
     // RC3: a signature that does not recover to this master over the pending typed data never reaches a venue
     if (p.typedData) {
@@ -180,9 +189,8 @@ export function buildApi(d: ApiDeps): Hono {
     // r2-enclave-02: the global relay bucket is for masters with no approved agent yet; a master renewing an active key
     // is bounded by its own bucket only, so strangers filling the global one cannot stop a renewal. A 429 here costs the
     // master nothing: its own tokens are taken only once the relay is admitted.
-    const known = d.vault.records(master).some((r) => r.active);
     if (venue !== "rhc-spot" && !known && !win.take("relay", lim.relaysPerMin, 60_000, t)) return limited(c);
-    win.take(`agents-m|${master}`, lim.agentsPerMasterPerHour, HOUR, t); win.take(`agents-ip|${ip}`, lim.agentsPerIpPerHour, HOUR, t);
+    win.take(`agents-m|${master}`, lim.agentsPerMasterPerHour, HOUR, t); if (!known) win.take(`agents-ip|${ip}`, lim.agentsPerIpPerHour, HOUR, t);
     const r = await d.poster.post(venue, master, p.body, b.signature);
     if (!r.ok) { pending.delete(key); return c.json({ error: "venue_rejected", code: r.code ?? "venue_error" }, 502); }
     await d.vault.activate(master, venue, p.validUntilMs);
