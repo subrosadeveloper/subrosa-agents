@@ -8,6 +8,7 @@
 // with no fetch, so a replay needs no live call. No wall clock: every time is the injected `nowMs`.
 // Fail closed: a high, holding or multiplier that is missing or too old is left out of the view; the view is marked
 // `strict`, and the rules then propose nothing new for that stock (closes are never held back).
+import { decodeFunctionResult, encodeFunctionData } from "viem";
 import { keccakUtf8 } from "../../../sdk/src/hash";
 import type { ReplayEntry, ReplayLog } from "../enclave/replay";
 import { VENUE_MARKETS, type Network } from "../mandate/markets";
@@ -25,6 +26,12 @@ export const STOCK_TOKENS_MAINNET: Record<string, `0x${string}`> = {
   MSFT: "0xe93237C50D904957Cf27E7B1133b510C669c2e74", GOOGL: "0x2e0847E8910a9732eB3fb1bb4b70a580ADAD4FE3",
   META: "0xc0D6457C16Cc70d6790Dd43521C899C87ce02f35", MSTR: "0xec262a75e413fAfD0dF80480274532C79D42da09",
 };
+
+/** Multicall3 (code present on 4663, `cast codesize` 3808 on 2026-11-12; same address on every chain). */
+export const MULTICALL3 = "0xcA11bde05977b3631167028862bE2a173976CA11" as const;
+export const MC_ABI = [{ type: "function", name: "aggregate3", stateMutability: "payable",
+  inputs: [{ name: "calls", type: "tuple[]", components: [{ name: "target", type: "address" }, { name: "allowFailure", type: "bool" }, { name: "callData", type: "bytes" }] }],
+  outputs: [{ name: "returnData", type: "tuple[]", components: [{ name: "success", type: "bool" }, { name: "returnData", type: "bytes" }] }] }] as const;
 
 const sel = (sig: string) => keccakUtf8(sig).slice(0, 10);
 export const SEL = {
@@ -226,6 +233,16 @@ export interface MarketConfig {
   vaultsOf?: (master: string) => string[];
   limits?: Partial<MarketLimits>;
   sink?: (obs: MarketObs[], nowMs: number) => Promise<void> | void;
+  /** Whether a master's mandate uses holdings (protect, weekend hedge). Masters for which it is false are not read
+   *  and are dropped from the watch set. Unset: every watched master is read. */
+  needsHoldings?: (master: string) => boolean;
+  /** A master not watched (no snapshot) for this long is dropped from the watch set. Default holdingsMaxAgeMs. */
+  watchTtlMs?: number;
+  /** balanceOf calls per Multicall3 eth_call (one master's calls are never split across two). Default 300. */
+  callsPerBatch?: number;
+  multicall?: string;
+  /** Called when one holdings round takes longer than half of holdingsMaxAgeMs. */
+  onSlowRound?: (ms: number, masters: number) => void;
 }
 
 const ethCall = async (p: Pacer, rpc: string, to: string, data: string): Promise<string | undefined> => {
@@ -237,19 +254,36 @@ const addrArg = (a: string) => a.toLowerCase().replace(/^0x/, "").padStart(64, "
 
 export class MarketData {
   readonly state: MarketState;
-  private masters = new Set<string>();
+  /** master -> when it was last watched (0 = before the first round). */
+  private masters = new Map<string, number>();
   private decimals = new Map<string, number>();
+  private clock: (() => number) | null = null;
+  private lastMs = 0;
   constructor(readonly cfg: MarketConfig, private pacer: Pacer) {
     this.state = new MarketState({ ...DEFAULT_MARKET_LIMITS, ...cfg.limits });
   }
   private get tokens(): Record<string, `0x${string}`> { return this.cfg.tokens ?? (this.cfg.network === "mainnet" ? STOCK_TOKENS_MAINNET : {}); }
-  /** Masters to read holdings for (the snapshot registers each master it serves). */
-  watch(master: string): void { this.masters.add(master.toLowerCase()); }
+  /** The time source startMarketData runs on: each holdings batch is stamped with the time of its own read. */
+  useClock(clock: () => number): void { this.clock = clock; }
+  /** Masters to read holdings for (the snapshot registers each master it serves, every tick). */
+  watch(master: string, nowMs?: number): void { this.masters.set(master.toLowerCase(), nowMs ?? this.clock?.() ?? this.lastMs); }
+  unwatch(master: string): void { this.masters.delete(master.toLowerCase()); }
+  watched(): string[] { return [...this.masters.keys()]; }
 
   private async take(obs: MarketObs[], nowMs: number) {
     if (!obs.length) return;
     for (const o of obs) this.state.apply(o, nowMs);
     if (this.cfg.sink) await this.cfg.sink(obs, nowMs);
+  }
+
+  private async multicall(calls: { target: string; callData: string }[]): Promise<(string | null)[] | null> {
+    const data = encodeFunctionData({ abi: MC_ABI, functionName: "aggregate3",
+      args: [calls.map((c) => ({ target: c.target as `0x${string}`, allowFailure: true, callData: c.callData as `0x${string}` }))] });
+    const hex = await ethCall(this.pacer, this.cfg.rpc, this.cfg.multicall ?? MULTICALL3, data);
+    if (typeof hex !== "string" || hex === "0x") return null;
+    const res = decodeFunctionResult({ abi: MC_ABI, functionName: "aggregate3", data: hex as `0x${string}` }) as readonly { success: boolean; returnData: string }[];
+    if (res.length !== calls.length) return null;
+    return res.map((r) => (r.success ? r.returnData : null));
   }
 
   async refreshHighs(nowMs: number): Promise<MarketObs[]> {
@@ -286,31 +320,61 @@ export class MarketData {
     return out;
   }
 
+  /** Holdings of the watched masters that need them (r3-r3_prices_feeds-03): idle or holdings-free masters are pruned,
+   *  every balanceOf goes through Multicall3 (a few hundred per eth_call), and each batch is stamped with the time of
+   *  its own read, never the round start. A failed batch or holder read leaves those holdings missing (fail closed). */
   async refreshHoldings(nowMs: number): Promise<MarketObs[]> {
-    const out: MarketObs[] = [];
-    for (const master of this.masters) {
-      const holders = [master, ...(this.cfg.vaultsOf?.(master) ?? [])];
-      for (const [symbol, t] of Object.entries(this.tokens)) {
-        if (!this.cfg.symbols.includes(symbol)) continue;
-        try {
-          let dec = this.decimals.get(symbol);
-          if (dec === undefined) {
-            const d = parseUint(await ethCall(this.pacer, this.cfg.rpc, t, SEL.decimals));
-            if (d === null || d > 36n) continue;
-            dec = Number(d); this.decimals.set(symbol, dec);
-          }
-          let raw = 0n, ok = true;
-          for (const h of holders) {
-            const b = parseUint(await ethCall(this.pacer, this.cfg.rpc, t, SEL.balanceOf + addrArg(h)));
-            if (b === null) { ok = false; break; }
-            raw += b;
-          }
-          if (ok) out.push({ k: "holding", master, symbol, raw: raw.toString(), decimals: dec });
-        } catch { /* missing holding: protect opens nothing for this stock */ }
-      }
+    this.lastMs = nowMs;
+    const ttl = this.cfg.watchTtlMs ?? this.state.limits.holdingsMaxAgeMs;
+    for (const [m, t] of [...this.masters]) {
+      if (t === 0) this.masters.set(m, nowMs);
+      else if (t < nowMs - ttl) { this.masters.delete(m); continue; }
+      if (this.cfg.needsHoldings && !this.cfg.needsHoldings(m)) this.masters.delete(m);
     }
-    await this.take(out, nowMs);
-    return out;
+    const toks = Object.entries(this.tokens).filter(([s]) => this.cfg.symbols.includes(s));
+    const all: MarketObs[] = [];
+    if (!this.masters.size || !toks.length) return all;
+    const missing = toks.filter(([s]) => !this.decimals.has(s));
+    if (missing.length) {
+      try {
+        const r = await this.multicall(missing.map(([, t]) => ({ target: t, callData: SEL.decimals })));
+        missing.forEach(([s], i) => { const d = parseUint(r?.[i] ?? undefined); if (d !== null && d <= 36n) this.decimals.set(s, Number(d)); });
+      } catch { /* decimals unknown: no holding for that stock this round */ }
+    }
+    const withDec = toks.filter(([s]) => this.decimals.has(s));
+    if (!withDec.length) return all;
+    type Job = { master: string; holders: string[] };
+    const per = Math.max(1, this.cfg.callsPerBatch ?? 300);
+    const batches: Job[][] = [];
+    let cur: Job[] = [], n = 0;
+    for (const master of this.masters.keys()) {
+      const holders = [master, ...(this.cfg.vaultsOf?.(master) ?? [])];
+      const k = holders.length * withDec.length;
+      if (cur.length && n + k > per) { batches.push(cur); cur = []; n = 0; }
+      cur.push({ master, holders }); n += k;
+    }
+    if (cur.length) batches.push(cur);
+    const t0 = this.clock?.() ?? nowMs;
+    for (const b of batches) {
+      const readAt = this.clock?.() ?? nowMs; // the time this batch's read starts: never older than its data
+      const calls: { target: string; callData: string }[] = [];
+      for (const j of b) for (const [, t] of withDec) for (const h of j.holders) calls.push({ target: t, callData: SEL.balanceOf + addrArg(h) });
+      let res: (string | null)[] | null = null;
+      try { res = await this.multicall(calls); } catch { res = null; }
+      if (!res) continue; // this batch's holdings stay missing (fail closed)
+      const out: MarketObs[] = [];
+      let i = 0;
+      for (const j of b) for (const [symbol] of withDec) {
+        let raw = 0n, ok = true;
+        for (const _h of j.holders) { const v = parseUint(res[i++] ?? undefined); if (v === null) ok = false; else raw += v; }
+        if (ok) out.push({ k: "holding", master: j.master, symbol, raw: raw.toString(), decimals: this.decimals.get(symbol)! });
+      }
+      await this.take(out, readAt);
+      all.push(...out);
+    }
+    const took = (this.clock?.() ?? nowMs) - t0;
+    if (took > this.state.limits.holdingsMaxAgeMs / 2) this.cfg.onSlowRound?.(took, this.masters.size);
+    return all;
   }
 }
 
@@ -322,6 +386,7 @@ export function marketSink(log: Pick<ReplayLog, "append">): (obs: MarketObs[], n
 /** Polls highs (15 min), multipliers (10 min) and holdings (1 min) on their own timers; time from the clock only. */
 export function startMarketData(md: MarketData, clock: () => number, every = { highsMs: 15 * 60_000, multMs: 10 * 60_000, holdingsMs: 60_000 }): { stop(): void } {
   let stopped = false;
+  md.useClock(clock);
   const timers = new Set<ReturnType<typeof setTimeout>>();
   const loop = (ms: number, f: (now: number) => Promise<unknown>) => {
     const tick = async () => {
