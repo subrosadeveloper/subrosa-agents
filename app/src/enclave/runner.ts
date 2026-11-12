@@ -224,8 +224,32 @@ export class Runner {
     return res;
   }
 
+  /** Reads still running after their timeout, by master|venue: a new read for the same pair waits for that one to
+   *  settle (the venue counts as unread meanwhile), so abandoned reads can never pile up. */
+  private inflight = new Set<string>();
+
+  /** One bounded read of a venue's positions and equity. On timeout the read's signal is aborted (adapters that accept
+   *  a signal stop the request) and the pair stays busy until the abandoned promise settles. */
+  private async readVenue(m: MasterState, v: AgentVenue, nowMs: number, io: number): Promise<[{ market: string; sizeUsd: number }[], number]> {
+    const k = `${m.masterId}|${v}`;
+    if (this.inflight.has(k)) throw new Error("previous read still running");
+    const a = await this.adapter(m, v, nowMs) as VenueAdapter & { positions(signal?: AbortSignal): Promise<{ market: string; sizeUsd: number }[]>; equityUsd(signal?: AbortSignal): Promise<number> };
+    const ctrl = new AbortController();
+    const p = Promise.all([a.positions(ctrl.signal), a.equityUsd(ctrl.signal)]);
+    this.inflight.add(k);
+    void p.then(() => this.inflight.delete(k), () => this.inflight.delete(k));
+    try { return await withTimeout(p, io); } catch (e) { ctrl.abort(); throw e; }
+  }
+
+  /** Nothing to do for this master without venue reads: no mandate, nothing owed, queued or resting. */
+  private idle(m: MasterState): boolean {
+    return !m.mandate && !(m.mustClose?.length) && m.pending.length === 0 && m.resting.length === 0;
+  }
+
   private async tickMaster(m: MasterState, nowMs: number, cfgHash: `0x${string}`, res: TickResult): Promise<void> {
     const io = this.o.ioTimeoutMs ?? 10_000;
+    // saves the shared venue request budget: a master with no mandate and nothing in flight is not read at all
+    if (this.idle(m)) return;
     const recs = this.o.vault.records(m.masterId).filter((r) => r.active);
     const venues = recs.map((r) => r.venue);
     const readFailed: Partial<Record<AgentVenue, boolean>> = {};
@@ -234,8 +258,7 @@ export class Runner {
     for (const v of venues) {
       if (this.keyState(m, v, nowMs) === "expired") { expired[v] = true; continue; }
       try {
-        const a = await this.adapter(m, v, nowMs);
-        const [pos, eq] = await withTimeout(Promise.all([a.positions(), a.equityUsd()]), io);
+        const [pos, eq] = await this.readVenue(m, v, nowMs, io);
         const byVenue: Record<string, number> = {};
         for (const p of pos) { const s = this.symbolOf(m.network, v, p.market); byVenue[s] = (byVenue[s] ?? 0) + p.sizeUsd; }
         m.posByVenue[v] = byVenue;

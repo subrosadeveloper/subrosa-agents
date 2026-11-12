@@ -21,7 +21,6 @@ describe("day cap across UTC midnight", () => {
   test("(c) 23:58 parents with children after midnight + a full-cap new day: sent per UTC day <= cap", async () => {
     const env = await makeEnv({ equity: 60_000, sealer: new MemorySealer(new Uint8Array(32).fill(3)) });
     const m = await addMaster(env, D0 - 1000, "quiet-dip", { watchlist: ["NVDA"], dipPct: 5, weeklyLimitUsd: 50_000, venue: "hl-tradexyz" }, "hl-tradexyz", "0x00000000000000000000000000000000000c0ffe");
-    env.runner.master(m)!.mandate = null; // only the intents below are decided
     // private hooks: drive decideOne directly so the test controls each intent and its decision time
     const r = env.runner as unknown as { decideOne: (...a: unknown[]) => Promise<void>; configHashP: Promise<`0x${string}`> };
     const res: TickResult = { nowMs: 0, masters: 0, intents: 0, allow: 0, clip: 0, reject: 0, sent: 0, failed: 0, cancelled: 0 };
@@ -43,6 +42,8 @@ describe("day cap across UTC midnight", () => {
     };
 
     await tick(D0); //                                     reads the venue (equity) and opens the config hash
+    env.runner.master(m)!.mandate = null; // only the intents below are decided (after the first read: a master with
+    //                                       no mandate and nothing queued is not read at all)
     await decideMany(D0, 4, P.maxOrderUsd); //             half the cap decided at 23:58
     await tick(D0 + MIN);
     await decideMany(D0 + MIN, 12, P.maxOrderUsd); //      the rest (and more) at 23:59: children spill past midnight
