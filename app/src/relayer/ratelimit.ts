@@ -19,6 +19,8 @@ export interface Limits {
   bodyMaxBytes: number;
   gasPerHour: number; gasPerDay: number; // shared relayed-gas pool (gas units): exits past a vault's allowance, and opens (half)
   allowanceGasPerDay: number; // ER-2: global ceiling per UTC day on gas paid from per-vault exit allowances (gas units)
+  allowanceMinPermille: number; // R2: an allowance-paid withdraw moves at least this many thousandths of a whole token
+  allowanceFreshPct: number; // R2: share (%) of the ceiling that vaults holding no value before today may use together
 }
 
 export const DEFAULT_LIMITS: Limits = {
@@ -33,6 +35,8 @@ export const DEFAULT_LIMITS: Limits = {
   bodyMaxBytes: 8192,
   gasPerHour: 60_000_000, gasPerDay: 600_000_000,
   allowanceGasPerDay: 300_000_000,
+  allowanceMinPermille: 100,
+  allowanceFreshPct: 50,
 };
 
 /** Token buckets keyed by an opaque string. Bounded: idle (full) buckets are dropped first when the map is full. */

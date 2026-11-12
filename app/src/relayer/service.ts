@@ -42,6 +42,8 @@ export interface Check {
   vault?: Address; slot?: string; // the vault and its daily allowance slot this exit uses
   ownOnly?: boolean; // dust or vault-to-vault: never paid by the relayer (allowance or pool); the owner self-submits
   liveAgent?: boolean; // a revoke that stops a live agent
+  belowMin?: boolean; // R2: a withdraw under the allowance minimum; only the pool may pay for it
+  established?: boolean; // R2: the vault held at least the minimum of this token before today (00:00 UTC)
 }
 
 export interface RelayerConfig {
@@ -57,6 +59,7 @@ export interface RelayerConfig {
   gasCaps?: Partial<Record<Kind, bigint>>; // most gas the relayer pays per kind (r1-relayer-02)
   limits?: Partial<Limits>; // request budgets (r1-relayer-01/03); exits get their own, larger ones
   log?: Logger;
+  valueTokens?: Address[]; // R2: an open is relayed only if the new vault's address already holds one of these (listed)
   now?: () => number; // ms clock, injectable for tests
   pollMs?: number;
   autoStart?: boolean;
@@ -77,6 +80,9 @@ const ERC20_ABI = [
   { type: "function", name: "balanceOf", stateMutability: "view", inputs: [{ type: "address" }], outputs: [{ type: "uint256" }] },
 ] as const;
 const MAX_UINT = 2n ** 256n - 1n;
+const VAULT_OF_ABI = [
+  { type: "function", name: "vaultOf", stateMutability: "view", inputs: [{ type: "address" }, { type: "bytes32" }], outputs: [{ type: "address" }] },
+] as const;
 const HOUR_MS = 3_600_000, DAY_MS = 86_400_000;
 const VAULT_ABI = [
   { type: "function", name: "policy", stateMutability: "view", inputs: [], outputs: [
@@ -140,13 +146,52 @@ export function createRelayer(cfg: RelayerConfig) {
   // the allowances). Past it an exit falls to the shared pool, else gets the self-submit hint; ops get one alert a day.
   let allowDay = -1;
   const used = new Map<string, Set<string>>();
-  let allowLog: { gas: number }[] = [];
+  let allowLog: { gas: number; fresh: boolean }[] = [];
   let ceilingAlerted = false;
   function rollDay() {
     const d = Math.floor(now() / DAY_MS);
-    if (d !== allowDay) { allowDay = d; used.clear(); allowLog = []; ceilingAlerted = false; }
+    if (d !== allowDay) { allowDay = d; used.clear(); allowLog = []; ceilingAlerted = false; held.clear(); }
   }
-  function allowSpent(): number { rollDay(); let g = 0; for (const e of allowLog) g += e.gas; return g; }
+  function allowSpent(fresh = false): number { rollDay(); let g = 0; for (const e of allowLog) if (!fresh || e.fresh) g += e.gas; return g; }
+  /** R2: the least a withdraw (or an open's deposit) must move to count as value: allowanceMinPermille / 1000 of one
+   *  whole token, decimals from the registry. Under it the allowance does not pay (the pool still may). */
+  const minValue = (decimals: number) => (BigInt(lim.allowanceMinPermille) * 10n ** BigInt(decimals) + 999n) / 1000n;
+  // R2: fair share of the ceiling. A vault that held value before today (balance at the last block before 00:00 UTC)
+  // may use all of it; vaults that did not (created or funded today) share only allowanceFreshPct of it, so a crowd of
+  // fresh vaults recycling to themselves cannot crowd out long-funded ones. Cached per UTC day; an RPC that cannot
+  // read past state makes every vault count as fresh (the pool and the self-submit hint still apply).
+  const held = new Map<string, boolean>();
+  let dayBlock: { day: number; n?: bigint } | undefined;
+  async function dayStartBlock(): Promise<bigint | undefined> {
+    rollDay();
+    const day = allowDay;
+    if (dayBlock?.day === day) return dayBlock.n;
+    const start = BigInt(day) * 86_400n;
+    const ts = async (n: bigint) => (await pub.getBlock({ blockNumber: n })).timestamp;
+    let n: bigint | undefined;
+    if ((await ts(0n)) < start) {
+      let lo = 0n, hi = await pub.getBlockNumber();
+      if ((await ts(hi)) < start) lo = hi;
+      else while (hi - lo > 1n) { const m = (lo + hi) / 2n; if ((await ts(m)) < start) lo = m; else hi = m; }
+      n = lo;
+    }
+    dayBlock = { day, n };
+    return n;
+  }
+  async function heldBeforeToday(vault: Address, token: Address, min: bigint): Promise<boolean> {
+    rollDay();
+    const k = `${vault}:${token}`.toLowerCase();
+    const hit = held.get(k);
+    if (hit !== undefined) return hit;
+    let v = false;
+    try {
+      const n = await dayStartBlock();
+      if (n !== undefined) v = ((await pub.readContract({ address: token, abi: ERC20_ABI, functionName: "balanceOf", args: [vault], blockNumber: n })) as bigint) >= min;
+    } catch { v = false; }
+    if (held.size >= 100_000) held.clear();
+    held.set(k, v);
+    return v;
+  }
   function slotFree(vault: Address, slot: string): boolean {
     rollDay();
     return !used.get(vault.toLowerCase())?.has(slot);
@@ -160,9 +205,10 @@ export function createRelayer(cfg: RelayerConfig) {
     if (c.ownOnly) { noPay = "ownOnly"; return undefined; }
     const vault = c.moves?.vault ?? c.vault;
     let ceiling = false;
-    if (c.slot && vault && slotFree(vault, c.slot)) {
-      const entry = { gas: Number(c.gas) };
-      if (allowSpent() + entry.gas <= lim.allowanceGasPerDay) {
+    if (c.slot && vault && !c.belowMin && slotFree(vault, c.slot)) {
+      const entry = { gas: Number(c.gas), fresh: !c.established };
+      const freshCap = (lim.allowanceGasPerDay * lim.allowanceFreshPct) / 100;
+      if (allowSpent() + entry.gas <= lim.allowanceGasPerDay && (c.established || allowSpent(true) + entry.gas <= freshCap)) {
         if (take) { const k = vault.toLowerCase(); used.set(k, (used.get(k) ?? new Set()).add(c.slot)); allowLog.push(entry); }
         return { by: "allowance", entry };
       }
@@ -177,7 +223,7 @@ export function createRelayer(cfg: RelayerConfig) {
   async function alertNoPay() {
     if (noPay === "ceiling" && !ceilingAlerted) {
       ceilingAlerted = true;
-      try { await cfg.alert?.(`relayer allowance ceiling reached on chain ${cfg.chainId}: ${allowSpent()} of ${lim.allowanceGasPerDay} gas today; exits past it use the shared pool, then answer self-submit, until 00:00 UTC (runbook relayer.md)`); } catch {}
+      try { await cfg.alert?.(`relayer allowance ceiling reached on chain ${cfg.chainId}: ${allowSpent()} of ${lim.allowanceGasPerDay} gas today (vaults new today may use ${lim.allowanceFreshPct}% of it); exits past it use the shared pool, then answer self-submit, until 00:00 UTC (runbook relayer.md)`); } catch {}
     } else if (noPay === "pool" && !overAlerted) {
       overAlerted = true;
       try { await cfg.alert?.(`relayer gas pool used up on chain ${cfg.chainId}: exits past a vault's daily allowance answer self-submit until it refills (runbook relayer.md)`); } catch {}
@@ -330,6 +376,23 @@ export function createRelayer(cfg: RelayerConfig) {
       // the allowance or the pool, so recycling a few wei between vaults costs the relayer nothing.
       const moved = a.amount === MAX_UINT ? avail : a.amount;
       c.ownOnly = moved * 100n < 10n ** BigInt(asset.decimals) || !/^0x0{40}$/i.test(await ownerOfVault(to));
+      // R2: the allowance pays only for a withdraw of real value, and serves long-funded vaults first (see pay).
+      const min = minValue(asset.decimals);
+      c.belowMin = moved < min;
+      if (!c.ownOnly && !c.belowMin && slotFree(vault, c.slot)) c.established = await heldBeforeToday(vault, token, min);
+    }
+    if (kind === "open") {
+      // R2: opens are relayed only for a vault address that already holds value (at least the allowance minimum of a
+      // listed value token), so fresh vaults for recycling cost their maker a deposit and their own gas first.
+      const vault = (await pub.readContract({ address: cfg.factory, abi: VAULT_OF_ABI, functionName: "vaultOf", args: [getAddress(a.owner), a.salt] })) as Address;
+      let funded = false;
+      for (const tk of cfg.valueTokens ?? []) {
+        const asset = await listed(tk);
+        if (!asset.listed) continue;
+        const bal = (await pub.readContract({ address: tk, abi: ERC20_ABI, functionName: "balanceOf", args: [vault] })) as bigint;
+        if (bal >= minValue(asset.decimals)) { funded = true; break; }
+      }
+      if (!funded) return { code: "not_relayed", detail: `the relayer opens only vaults that already hold value: deposit to ${vault} first (the address is fixed by owner and salt), or send this signature yourself` };
     }
     if (kind === "revoke") {
       c.vault = getAddress(a.vault); c.slot = "revoke";

@@ -6,7 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-import { getAddress, type Address, type Hex } from "viem";
+import { createWalletClient, getAddress, http, type Address, type Hex } from "viem";
 import { factoryFor } from "../../src/relayer/env";
 import { art, listToken, CONTRACTS, fund, newHotWallet, newOwner, policy, post, relayer, salt, settle, signOpen, signRevoke, signVenue, signWithdraw, startAnvil, type Chain, type HotWallet, type Stack } from "./helpers";
 
@@ -28,14 +28,18 @@ beforeAll(async () => {
   const out = JSON.parse(fs.readFileSync(path.join(tmp, "out.json"), "utf8"));
   const addrs = out.addresses ?? out;
   expect(getAddress(addrs.AgentVaultFactory)).toBe(getAddress(generated.AgentVaultFactory));
-  s = { factory: factoryFor(31337), registry: getAddress(generated.AgentRegistry), token: getAddress(generated.MockUSDG), vaultAbi: art("AgentVault").abi, tokenAbi: art("MockUSDG").abi };
+  s = { factory: factoryFor(31337), registry: getAddress(generated.AgentRegistry), token: getAddress(generated.MockUSDG), value: getAddress(generated.MockUSDG), vaultAbi: art("AgentVault").abi, tokenAbi: art("MockUSDG").abi };
   usdg = s.token;
   // The deploy lists no asset; the owner Safe lists USDG through the timelock. The relayer pays only for withdrawals
   // of listed tokens (r1-relayer-02), so list it here the same way (queue, wait out the delay, apply).
   if (!((await ch.pub.readContract({ address: s.registry, abi: art("AgentRegistry").abi, functionName: "asset", args: [usdg] })) as any).listed) {
     const owner = (await ch.pub.readContract({ address: s.registry, abi: art("AgentRegistry").abi, functionName: "owner" })) as Address;
     await ch.rpcReq("anvil_impersonateAccount", [owner]); await fund(ch, owner);
-    await listToken({ ...ch, deployer: owner }, s, usdg, 6);
+    // R2: plus a token to deposit at a vault's address before a relayed open (opens need a vault that holds value)
+    const w = createWalletClient({ transport: http(ch.rpc), account: ch.deployer, chain: null as any });
+    const hash = await w.deployContract({ abi: art("MockERC20").abi, bytecode: art("MockERC20").bytecode, args: ["Open Deposit", "ODEP", 6], gas: 8_000_000n, account: ch.deployer, chain: null } as any);
+    s.value = (await ch.pub.waitForTransactionReceipt({ hash })).contractAddress!;
+    await listToken({ ...ch, deployer: owner }, s, [usdg, s.value], 6);
     await ch.rpcReq("anvil_stopImpersonatingAccount", [owner]);
   }
   hw = newHotWallet(); await fund(ch, hw.account.address);

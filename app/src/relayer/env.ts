@@ -12,7 +12,7 @@ export const KEYS = [
   "RELAYER_EXIT_PER_IP_MIN", "RELAYER_EXIT_PER_VAULT_MIN", "RELAYER_OPEN_PER_IP_MIN", "RELAYER_OPEN_PER_OWNER_MIN",
   "RELAYER_EXIT_PENDING_MAX", "RELAYER_OPEN_PENDING_MAX", "RELAYER_BODY_MAX_BYTES",
   "RELAYER_GAS_PER_HOUR_M", "RELAYER_GAS_PER_DAY_M", "RELAYER_EXIT_PER_48_MIN", "RELAYER_EXIT_UNKNOWN_MIN",
-  "RELAYER_ALLOWANCE_GAS_PER_DAY_M",
+  "RELAYER_ALLOWANCE_GAS_PER_DAY_M", "RELAYER_ALLOWANCE_MIN_PERMILLE", "RELAYER_ALLOWANCE_FRESH_PCT", "RELAYER_VALUE_TOKENS",
 ] as const;
 const NAMESPACE = /^(RELAYER_|REGION_|OPS_|CHAIN_ID$|MAX_FEE_GWEI$)/;
 
@@ -46,6 +46,19 @@ export const EnvSchema = z.strictObject({
   RELAYER_GAS_PER_DAY_M: pos("600"),
   // ER-2: global ceiling, in millions of gas per UTC day, on what per-vault exit allowances pay, all vaults together.
   RELAYER_ALLOWANCE_GAS_PER_DAY_M: pos("300"),
+  // R2: least value of an allowance-paid withdraw, in thousandths of a whole token (100 = 0.1), and the share (%) of
+  // the ceiling that vaults holding no value before today may use together. Opens are relayed only for a vault
+  // address already holding at least that minimum of one RELAYER_VALUE_TOKENS token (comma list; empty = no opens).
+  RELAYER_ALLOWANCE_MIN_PERMILLE: pos("100"),
+  RELAYER_ALLOWANCE_FRESH_PCT: z.string().regex(/^([1-9]\d?|100)$/, "a whole percent from 1 to 100").default("50").transform(Number),
+  RELAYER_VALUE_TOKENS: z.string().default("").transform((s, ctx) => {
+    const out: Address[] = [];
+    for (const t of s.split(",").map((x) => x.trim()).filter(Boolean)) {
+      if (!/^0x[0-9a-fA-F]{40}$/.test(t)) { ctx.addIssue({ code: "custom", message: `not an address: ${t}` }); return z.NEVER; }
+      out.push(getAddress(t));
+    }
+    return out;
+  }),
   // r2-relayer-03: exits per IPv6 /48 (all its /64s together) and the shared bucket for clients with no known address.
   RELAYER_EXIT_PER_48_MIN: pos("240"),
   RELAYER_EXIT_UNKNOWN_MIN: pos("60"),
@@ -78,6 +91,7 @@ export function limitsFrom(e: Env): Limits {
     bodyMaxBytes: e.RELAYER_BODY_MAX_BYTES,
     gasPerHour: e.RELAYER_GAS_PER_HOUR_M * 1_000_000, gasPerDay: e.RELAYER_GAS_PER_DAY_M * 1_000_000,
     allowanceGasPerDay: e.RELAYER_ALLOWANCE_GAS_PER_DAY_M * 1_000_000,
+    allowanceMinPermille: e.RELAYER_ALLOWANCE_MIN_PERMILLE, allowanceFreshPct: e.RELAYER_ALLOWANCE_FRESH_PCT,
   };
 }
 

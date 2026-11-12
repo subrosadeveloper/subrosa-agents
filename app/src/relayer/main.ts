@@ -43,10 +43,12 @@ if (env.RELAYER_KEYSTORE && env.RELAYER_PASSWORD_FILE) {
   console.error("relayer: no keystore mounted; requests are checked and queued, nothing is sent (exits answer hint self-submit)");
 }
 
+if (!env.RELAYER_VALUE_TOKENS.length) console.error("relayer: RELAYER_VALUE_TOKENS is empty; opens are not relayed (owners open their vaults themselves)");
 const alertUrl = env.OPS_ALERT_URL;
 const r = createRelayer({
   rpcUrl: env.RELAYER_RPC_URL, chainId: env.CHAIN_ID, factory, account,
   maxFeeWei: env.MAX_FEE_GWEI, limits: limitsFrom(env), openQueueMax: env.RELAYER_OPEN_QUEUE_MAX, guideUrl: env.RELAYER_GUIDE_URL,
+  valueTokens: env.RELAYER_VALUE_TOKENS,
   region: {
     mode: env.REGION_MODE,
     trustedProxies: env.REGION_TRUSTED_PROXIES.split(",").map((s) => s.trim()).filter(Boolean),

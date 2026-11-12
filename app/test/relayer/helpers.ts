@@ -6,7 +6,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { spawnAnvil, type AnvilProc } from "../../../test-support/spawn-anvil";
-import { createPublicClient, createWalletClient, http, keccak256, toHex, type Address, type Hex, type LocalAccount } from "viem";
+import { createPublicClient, createWalletClient, encodeAbiParameters, http, keccak256, toHex, type Address, type Hex, type LocalAccount } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { openTypedData, revokeTypedData, venueAccountTypedData, withdrawTypedData, type Policy } from "../../../sdk/src/vault";
 import { encryptKeystore } from "../../src/relayer/keystore";
@@ -38,7 +38,7 @@ export async function startAnvil(chainId = 31337, extra: string[] = []): Promise
   return { rpc, port, proc, pub, rpcReq, deployer, kill: () => { proc.kill(); } };
 }
 
-export interface Stack { factory: Address; registry: Address; token: Address; vaultAbi: any; tokenAbi: any }
+export interface Stack { factory: Address; registry: Address; token: Address; value: Address; vaultAbi: any; tokenAbi: any }
 
 export async function deployStack(ch: Chain): Promise<Stack> {
   const w = createWalletClient({ transport: http(ch.rpc), account: ch.deployer, chain: null as any });
@@ -50,13 +50,17 @@ export async function deployStack(ch: Chain): Promise<Stack> {
   const registry = await dep("AgentRegistry", [ch.deployer, 86400n]);
   const factory = await dep("AgentVaultFactory", [registry]);
   const token = await dep("MockERC20", ["Test USD", "TUSD", 6]);
-  const st = { factory, registry, token, vaultAbi: art("AgentVault").abi, tokenAbi: art("MockERC20").abi };
-  await listToken(ch, st, token); // the relayer pays only for withdrawals of listed tokens (r1-relayer-02)
+  // R2: a second listed token that `post` deposits into a vault's address before a relayed open (opens are relayed
+  // only for vaults that already hold value); kept apart from `token` so no test's balances change.
+  const value = await dep("MockERC20", ["Open Deposit", "ODEP", 6]);
+  const st = { factory, registry, token, value, vaultAbi: art("AgentVault").abi, tokenAbi: art("MockERC20").abi };
+  await listToken(ch, st, [token, value]); // the relayer pays only for withdrawals of listed tokens (r1-relayer-02)
   return st;
 }
 
 /** Lists `token` in the registry as a fixed-USD asset: queue, wait out the delay on anvil, apply. */
-export async function listToken(ch: Chain, s: { registry: Address }, token: Address, decimals = 6) {
+export async function listToken(ch: Chain, s: { registry: Address }, token: Address | Address[], decimals = 6) {
+  const list = Array.isArray(token) ? token : [token];
   const w = createWalletClient({ transport: http(ch.rpc), account: ch.deployer, chain: null as any });
   const abi = art("AgentRegistry").abi;
   const cfg = { listed: true, fixedUsd: true, isStock: false, multiplierEmbedded: false, decimals, maxStale: 0, actionGuard: 0, feed: "0x0000000000000000000000000000000000000000" };
@@ -65,10 +69,10 @@ export async function listToken(ch: Chain, s: { registry: Address }, token: Addr
     const r = await ch.pub.waitForTransactionReceipt({ hash });
     if (r.status !== "success") throw new Error(`${functionName} reverted`);
   };
-  await tx("queueAsset", [token, cfg]);
+  for (const t of list) await tx("queueAsset", [t, cfg]);
   const delay = Number(await ch.pub.readContract({ address: s.registry, abi, functionName: "delay" }));
   await ch.rpcReq("evm_increaseTime", [delay + 1]); await ch.rpcReq("evm_mine");
-  await tx("applyAsset", [token]);
+  for (const t of list) await tx("applyAsset", [t]);
 }
 
 /** Deploys raw creation bytecode from the deployer; returns the contract address. */
@@ -140,11 +144,29 @@ export function rpcProxy(target: string) {
   return { url: `http://127.0.0.1:${server.port}`, calls, setHook: (h?: Hook) => { hook = h; }, stop: () => server.stop(true) };
 }
 
+const stackOf = new WeakMap<object, { ch: Chain; s: Stack }>();
 export function relayer(ch: Chain, s: Stack, over: Partial<RelayerConfig> = {}) {
-  return createRelayer({ rpcUrl: ch.rpc, chainId: 31337, factory: s.factory, maxFeeWei: 10n ** 12n, region: REGION, autoStart: false, log: () => {}, limits: LOOSE, ...over } as RelayerConfig);
+  const r = createRelayer({ rpcUrl: ch.rpc, chainId: 31337, factory: s.factory, maxFeeWei: 10n ** 12n, region: REGION, autoStart: false, log: () => {}, limits: LOOSE, valueTokens: [s.value], ...over } as RelayerConfig);
+  stackOf.set(r, { ch, s });
+  return r;
 }
 
-export async function post(r: { app: any }, body: unknown, headers: Record<string, string> = { "CF-IPCountry": "DE" }, env: any = PEER) {
+/** R2: before a relayed open, deposit one whole `value` token at the vault's address (once), so tests of other rules
+ *  meet the open precondition. `postBare` skips it. */
+export async function post(r: { app: any }, body: any, headers: Record<string, string> = { "CF-IPCountry": "DE" }, env: any = PEER) {
+  const st = stackOf.get(r);
+  if (st && body?.kind === "open") {
+    try {
+      const v = await vaultOf(st.ch, st.s, body.args.owner, body.args.salt);
+      // Written straight into MockERC20's balanceOf slot (mapping at slot 3): no transaction, so tests that turn
+      // automine off or race two posts see no extra tx and no deployer nonce clash.
+      const key = keccak256(encodeAbiParameters([{ type: "address" }, { type: "uint256" }], [v, 3n]));
+      await st.ch.rpcReq("anvil_setStorageAt", [st.s.value, key, toHex(1_000_000n, { size: 32 })]);
+    } catch {} // malformed args: the relayer answers them itself
+  }
+  return postBare(r, body, headers, env);
+}
+export async function postBare(r: { app: any }, body: unknown, headers: Record<string, string> = { "CF-IPCountry": "DE" }, env: any = PEER) {
   const res = await r.app.fetch(new Request("http://x/v1/relay", { method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify(body, (_k, v) => (typeof v === "bigint" ? v.toString() : v)) }), env);
   return { status: res.status as number, json: (await res.json()) as any };
 }
