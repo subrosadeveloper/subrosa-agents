@@ -2,12 +2,14 @@
 // for exactly the held size (fixture: xyz:TSLA szi -1.417, positionValue 540.35878).
 import { describe, expect, test } from "bun:test";
 import { HyperliquidAdapter } from "../../../src/venues/hyperliquid";
-import { freshSigner, mockVenue, MASTER, CLOID } from "./helpers";
+import { freshSigner, mockVenue, MASTER } from "./helpers";
 
 const HELD = 1.417;
 const MID = 540.35878 / HELD; // the venue's own mark for the held short
 const LOT = 0.001; // xyz:TSLA szDecimals 3
-const o = (x: object = {}) => ({ market: "TSLA", side: "sell" as const, usd: 1000, leverage: 2, reduceOnly: false, tif: "Ioc" as const, clientId: CLOID, ...x });
+let n = 0; // one cloid per child: a reused cloid is the same child (RC9)
+const cloid = () => `0x${(++n).toString(16).padStart(32, "0")}` as `0x${string}`;
+const o = (x: object = {}) => ({ market: "TSLA", side: "sell" as const, usd: 1000, leverage: 2, reduceOnly: false, tif: "Ioc" as const, clientId: cloid(), ...x });
 
 async function setup(over: { ch?: () => unknown } = {}) {
   const v = await mockVenue({

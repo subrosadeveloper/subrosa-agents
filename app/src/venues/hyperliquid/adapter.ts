@@ -4,7 +4,7 @@
 // Reduce-only orders are never blocked here: the gate hook, read failures and the $10 minimum do not apply to them.
 import type { PlaceResult, Signer, VenueAdapter, VenueFill, VenueOrder, VenuePosition } from "../types";
 import { hlAssetId, hlConfig, type HlNet } from "./config";
-import { postJson } from "./http";
+import { BACKOFF_MAX_WAIT_MS, postJson } from "./http";
 import { NonceSource } from "./nonce";
 import { floatToWire, roundPx, usdToSize } from "./sizing";
 import { signL1Action } from "./signing";
@@ -13,6 +13,11 @@ export const MARKET_SLIPPAGE = 0.05; // IOC orders without limitPx cross the mid
 export const MIN_OPEN_NOTIONAL_USD = 10;
 /** A reduce-only order within this fraction of the held size closes the whole position (exactly |szi|). */
 export const FULL_CLOSE_TOLERANCE = 0.02;
+/** Children whose signed bytes / outcome are remembered for dedupe (the runner retries within a minute). */
+export const MAX_TRACKED_CHILDREN = 4096;
+
+/** One child order's signed bytes, kept so a retry rebroadcasts them (same nonce: the venue executes them once). */
+interface Attempt { body: { action: Record<string, unknown>; nonce: number; signature: unknown; vaultAddress: null } | null; ctrl: AbortController; result?: PlaceResult }
 
 interface MarketInfo { name: string; asset: number; szDecimals: number; maxLeverage: number }
 
@@ -34,6 +39,7 @@ export class HyperliquidAdapter implements VenueAdapter {
   private markets: Map<string, MarketInfo> | null = null;
   private lastMid = new Map<string, number>();
   private leverageSet = new Map<string, number>();
+  private attempts = new Map<string, Attempt>();
   /** Every action body this adapter posted (for the no-builder / agent-actions scans). */
   readonly posted: unknown[] = [];
 
@@ -44,15 +50,23 @@ export class HyperliquidAdapter implements VenueAdapter {
     this.nextNonce = opts.nonce ?? new NonceSource().next;
   }
 
-  info(body: Record<string, unknown>): Promise<any> {
-    return postJson(`${this.api}/info`, body, { fetch: this.opts.fetch, sleep: this.opts.sleep });
+  info(body: Record<string, unknown>, signal?: AbortSignal): Promise<any> {
+    return postJson(`${this.api}/info`, body, { fetch: this.opts.fetch, sleep: this.opts.sleep, maxWaitMs: BACKOFF_MAX_WAIT_MS, signal });
   }
 
-  private async exchange(action: Record<string, unknown>): Promise<any> {
+  private async sign(action: Record<string, unknown>) {
     const nonce = this.nextNonce();
     const signature = await signL1Action(this.agent, action, nonce, this.net); // throws for non-agent types
-    this.posted.push(action);
-    return postJson(`${this.api}/exchange`, { action, nonce, signature, vaultAddress: null }, { fetch: this.opts.fetch, sleep: this.opts.sleep });
+    return { action, nonce, signature, vaultAddress: null };
+  }
+
+  private post(body: { action: Record<string, unknown> }, signal?: AbortSignal): Promise<any> {
+    this.posted.push(body.action);
+    return postJson(`${this.api}/exchange`, body, { fetch: this.opts.fetch, sleep: this.opts.sleep, maxWaitMs: BACKOFF_MAX_WAIT_MS, signal });
+  }
+
+  private async exchange(action: Record<string, unknown>, signal?: AbortSignal): Promise<any> {
+    return this.post(await this.sign(action), signal);
   }
 
   marketName(market: string): string {
@@ -84,9 +98,9 @@ export class HyperliquidAdapter implements VenueAdapter {
     return info;
   }
 
-  private async mid(name: string): Promise<number> {
+  private async mid(name: string, signal?: AbortSignal): Promise<number> {
     try {
-      const mids = (await this.info(this.dex === "" ? { type: "allMids" } : { type: "allMids", dex: this.dex })) as Record<string, string>;
+      const mids = (await this.info(this.dex === "" ? { type: "allMids" } : { type: "allMids", dex: this.dex }, signal)) as Record<string, string>;
       const px = Number(mids[name]);
       if (px > 0) { this.lastMid.set(name, px); return px; }
     } catch { /* fall through to cache */ }
@@ -96,7 +110,7 @@ export class HyperliquidAdapter implements VenueAdapter {
   }
 
   /** Builds the wire order. Exposed for the sizing tests. */
-  async buildOrder(o: VenueOrder): Promise<{ ok: true; action: Record<string, unknown>; info: MarketInfo } | { ok: false; code: string; raw: unknown }> {
+  async buildOrder(o: VenueOrder, signal?: AbortSignal): Promise<{ ok: true; action: Record<string, unknown>; info: MarketInfo } | { ok: false; code: string; raw: unknown }> {
     if (!/^0x[0-9a-fA-F]{32}$/.test(o.clientId)) return { ok: false, code: "bad_client_id", raw: o.clientId };
     const info = await this.market(o.market);
     const isBuy = o.side === "buy";
@@ -104,14 +118,14 @@ export class HyperliquidAdapter implements VenueAdapter {
     let ref: number, px: number;
     if (o.limitPx !== undefined) { ref = o.limitPx; px = o.limitPx; }
     else {
-      try { ref = await this.mid(info.name); px = isBuy ? ref * (1 + MARKET_SLIPPAGE) : ref * (1 - MARKET_SLIPPAGE); }
+      try { ref = await this.mid(info.name, signal); px = isBuy ? ref * (1 + MARKET_SLIPPAGE) : ref * (1 - MARKET_SLIPPAGE); }
       catch (e) { return { ok: false, code: "no_price", raw: String(e) }; }
     }
     px = roundPx(px, info.szDecimals);
     let sz = usdToSize(o.usd, ref, info.szDecimals);
     if (o.reduceOnly) {
       // a full close asks for exactly the held size; never more than held. A failed read never blocks the close.
-      const held = await this.heldSzi(info.name).catch(() => null);
+      const held = await this.heldSzi(info.name, signal).catch(() => null);
       if (held !== null && held !== 0 && (held < 0) === isBuy) {
         const abs = Number(Math.abs(held).toFixed(info.szDecimals));
         if (sz >= abs * (1 - FULL_CLOSE_TOLERANCE)) sz = abs;
@@ -126,26 +140,83 @@ export class HyperliquidAdapter implements VenueAdapter {
     return { ok: true, action: { type: "order", orders: [wire], grouping: "na" }, info };
   }
 
+  /** RC9: one child (cloid) executes at most once. A new place() for a cloid aborts the previous attempt (it never
+   *  posts again); after an ambiguous attempt (timeout, http error) the venue is asked about the cloid, a known order
+   *  counts as sent, an unknown one is cancelled by cloid and the SAME signed bytes are rebroadcast (same nonce, so
+   *  Hyperliquid executes them once). Only a definite venue refusal frees the cloid for a freshly signed retry. */
   async place(o: VenueOrder): Promise<PlaceResult> {
     if (!o.reduceOnly && this.opts.gate) {
       let open = false;
       try { open = await this.opts.gate(); } catch { open = false; }
       if (!open) return { ok: false, code: "gated", raw: null };
     }
-    let built;
-    try { built = await this.buildOrder(o); } catch (e) { return { ok: false, code: "build_failed", raw: String(e) }; }
-    if (!built.ok) return built;
-    if (!o.reduceOnly) {
-      const lev = Math.max(1, Math.min(Math.floor(o.leverage), built.info.maxLeverage));
-      if (this.leverageSet.get(built.info.name) !== lev) {
-        const r = await this.exchange({ type: "updateLeverage", asset: built.info.asset, isCross: false, leverage: lev }).catch((e) => ({ status: "err", response: String(e) }));
-        if (r?.status !== "ok") return { ok: false, code: "leverage", raw: r };
-        this.leverageSet.set(built.info.name, lev);
+    const key = o.clientId.toLowerCase();
+    const prior = this.attempts.get(key);
+    prior?.ctrl.abort();
+    if (prior?.result) return prior.result;
+    const at: Attempt = { body: prior?.body ?? null, ctrl: new AbortController() };
+    this.attempts.delete(key);
+    this.attempts.set(key, at);
+    while (this.attempts.size > MAX_TRACKED_CHILDREN) this.attempts.delete(this.attempts.keys().next().value!); // oldest first
+    const signal = at.ctrl.signal;
+    if (at.body) {
+      const known = await this.knownOrder(key, signal);
+      if (known) return this.settle(key, at, known);
+      if (signal.aborted) return { ok: false, code: "aborted", raw: null };
+      await this.cancelByCloid(at.body.action, key, signal).catch(() => undefined);
+    } else {
+      let built;
+      try { built = await this.buildOrder(o, signal); } catch (e) { return this.forget(key, at, { ok: false, code: "build_failed", raw: String(e) }); }
+      if (!built.ok) return this.forget(key, at, built);
+      if (!o.reduceOnly) {
+        const lev = Math.max(1, Math.min(Math.floor(o.leverage), built.info.maxLeverage));
+        if (this.leverageSet.get(built.info.name) !== lev) {
+          const r = await this.exchange({ type: "updateLeverage", asset: built.info.asset, isCross: false, leverage: lev }, signal).catch((e) => ({ status: "err", response: String(e) }));
+          if (r?.status !== "ok") return this.forget(key, at, { ok: false, code: "leverage", raw: r });
+          this.leverageSet.set(built.info.name, lev);
+        }
       }
+      if (signal.aborted) return this.forget(key, at, { ok: false, code: "aborted", raw: null });
+      try { at.body = await this.sign(built.action); } catch (e) { return this.forget(key, at, { ok: false, code: "sign_failed", raw: String(e) }); }
     }
+    if (signal.aborted) return { ok: false, code: "aborted", raw: null };
     let res: any;
-    try { res = await this.exchange(built.action); } catch (e) { return { ok: false, code: "http", raw: String(e) }; }
-    return parseOrderResponse(res);
+    try { res = await this.post(at.body, signal); } catch (e) { return { ok: false, code: "http", raw: String(e) }; } // ambiguous: keep the bytes
+    const out = parseOrderResponse(res);
+    if (out.ok) return this.settle(key, at, out);
+    if (/nonce/i.test(String(res?.response ?? ""))) {
+      // our own earlier copy already used this nonce: whatever it did is the outcome
+      const known = await this.knownOrder(key, signal);
+      if (known) return this.settle(key, at, known);
+      return { ok: false, code: "duplicate_nonce", raw: res };
+    }
+    return this.forget(key, at, out); // a definite refusal: nothing executed, a fresh retry is safe
+  }
+
+  private settle(key: string, at: Attempt, r: PlaceResult): PlaceResult {
+    if (this.attempts.get(key) === at) at.result = r;
+    return r;
+  }
+
+  private forget(key: string, at: Attempt, r: PlaceResult): PlaceResult {
+    if (this.attempts.get(key) === at) this.attempts.delete(key);
+    return r;
+  }
+
+  /** orderStatus by cloid; null when the venue does not know it (or cannot say). */
+  private async knownOrder(cloid: string, signal?: AbortSignal): Promise<PlaceResult | null> {
+    const st = await this.info({ type: "orderStatus", user: this.master, oid: cloid }, signal).catch(() => null);
+    if (st?.status !== "order") return null;
+    const oid = st?.order?.order?.oid;
+    const s = String(st?.order?.status ?? "");
+    if (/rejected|canceled/i.test(s) && !/filled/i.test(s)) return { ok: false, code: `venue_${s}`, raw: st };
+    return oid === undefined ? null : { ok: true, orderId: String(oid) };
+  }
+
+  private async cancelByCloid(orderAction: Record<string, unknown>, cloid: string, signal?: AbortSignal) {
+    const asset = (orderAction.orders as Array<{ a: number }> | undefined)?.[0]?.a;
+    if (asset === undefined) return;
+    await this.exchange({ type: "cancelByCloid", cancels: [{ asset, cloid }] }, signal);
   }
 
   async cancel(market: string, clientId: string): Promise<{ ok: boolean; code?: string }> {
@@ -167,8 +238,8 @@ export class HyperliquidAdapter implements VenueAdapter {
   }
 
   /** Signed position size (szi) of one market, 0 when flat. */
-  private async heldSzi(name: string): Promise<number> {
-    const st = await this.info({ type: "clearinghouseState", user: this.master, dex: this.dex });
+  private async heldSzi(name: string, signal?: AbortSignal): Promise<number> {
+    const st = await this.info({ type: "clearinghouseState", user: this.master, dex: this.dex }, signal);
     const p = (st?.assetPositions ?? []).map((x: any) => x?.position).find((x: any) => x?.coin === name);
     const szi = Number(p?.szi ?? 0);
     return Number.isFinite(szi) ? szi : 0;

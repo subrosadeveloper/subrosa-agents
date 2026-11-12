@@ -2,6 +2,8 @@
 export const BACKOFF_START_MS = 250;
 export const BACKOFF_MAX_MS = 8000;
 export const BACKOFF_MAX_TRIES = 10;
+/** Total backoff one request may spend: below the runner's 10 s io timeout, so an attempt ends before it is abandoned. */
+export const BACKOFF_MAX_WAIT_MS = 8000;
 
 export class HlHttpError extends Error {
   constructor(public status: number, public body: string) { super(`hyperliquid http ${status}: ${body.slice(0, 200)}`); }
@@ -9,17 +11,21 @@ export class HlHttpError extends Error {
 
 export async function postJson(
   url: string, body: unknown,
-  opts: { fetch?: typeof fetch; sleep?: (ms: number) => Promise<void>; maxTries?: number } = {},
+  opts: { fetch?: typeof fetch; sleep?: (ms: number) => Promise<void>; maxTries?: number; maxWaitMs?: number; signal?: AbortSignal } = {},
 ): Promise<unknown> {
   const f = opts.fetch ?? fetch;
   const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const tries = opts.maxTries ?? BACKOFF_MAX_TRIES;
-  let wait = BACKOFF_START_MS;
+  const maxWait = opts.maxWaitMs ?? Infinity;
+  let wait = BACKOFF_START_MS, waited = 0;
   for (let i = 1; ; i++) {
-    const res = await f(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    // an abandoned attempt (the caller timed out and moved on) never posts again
+    if (opts.signal?.aborted) throw new HlHttpError(0, "aborted");
+    const res = await f(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), signal: opts.signal });
     if (res.status === 429) {
-      if (i >= tries) throw new HlHttpError(429, "rate limited after backoff");
+      if (i >= tries || waited + wait > maxWait) throw new HlHttpError(429, "rate limited after backoff");
       await sleep(wait);
+      waited += wait;
       wait = Math.min(wait * 2, BACKOFF_MAX_MS);
       continue;
     }

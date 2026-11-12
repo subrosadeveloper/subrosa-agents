@@ -1,9 +1,10 @@
 // R7: reduce-only orders set r:true and are never blocked by the adapter (gate/kill switch, read errors, tiny size).
 import { describe, expect, test } from "bun:test";
 import { HyperliquidAdapter } from "../../../src/venues/hyperliquid";
-import { freshSigner, mockVenue, MASTER, CLOID } from "./helpers";
+import { freshSigner, mockVenue, MASTER } from "./helpers";
 
-const ro = (o: object = {}) => ({ market: "TSLA", side: "sell" as const, usd: 50, leverage: 3, reduceOnly: true, tif: "Ioc" as const, clientId: CLOID, ...o });
+let n = 0; // a fresh cloid per child: a reused cloid is the same child and is never re-sent (RC9)
+const ro = (o: object = {}) => ({ market: "TSLA", side: "sell" as const, usd: 50, leverage: 3, reduceOnly: true, tif: "Ioc" as const, clientId: `0x${(++n).toString(16).padStart(32, "0")}` as `0x${string}`, ...o });
 
 describe("R7 reduce-only", () => {
   test("sets r:true and skips updateLeverage", async () => {

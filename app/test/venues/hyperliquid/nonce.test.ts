@@ -30,7 +30,7 @@ describe("R8 nonces", () => {
   test("the adapter posts strictly increasing nonces", async () => {
     const v = await mockVenue();
     const ad = new HyperliquidAdapter({ net: "testnet", dex: "xyz", master: MASTER, agent: freshSigner(), fetch: v.fetch, nonce: new NonceSource({ now: () => 77 }).next });
-    for (let i = 0; i < 5; i++) await ad.place({ market: "TSLA", side: "buy", usd: 50, leverage: 2, reduceOnly: false, tif: "Ioc", clientId: CLOID });
+    for (let i = 0; i < 5; i++) await ad.place({ market: "TSLA", side: "buy", usd: 50, leverage: 2, reduceOnly: false, tif: "Ioc", clientId: `0x${String(i).padStart(32, "0")}` });
     const ns = v.calls.filter((c) => c.url.endsWith("/exchange")).map((c) => c.body.nonce);
     expect(ns.length).toBe(6);
     for (let i = 1; i < ns.length; i++) expect(ns[i]).toBe(ns[i - 1] + 1);
