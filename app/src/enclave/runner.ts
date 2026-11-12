@@ -79,7 +79,9 @@ export interface FeedSnapshot {
   strict?: boolean;
   /** Price feed (todo 19): a reason when `symbol` has no fresh, venue-matched quote for new risk; null to allow.
    *  Never consulted for reduce-only intents, so a stale price never holds back a close. */
-  refuseNewRisk?: (venue: AgentVenue, symbol: string) => string | null;
+  refuseNewRisk?: (venue: AgentVenue, symbol: string, usedPx?: number) => string | null;
+  /** FS-1: reduce prices from each order venue's own quote; a mandate bound to a venue is priced from its entry. */
+  pricesByVenue?: Partial<Record<AgentVenue, Record<string, number>>>;
 }
 export interface Feeds { snapshot(masterId: string, nowMs: number): Promise<FeedSnapshot> }
 /** Production default until the price feed lands: no data, so rules open nothing (closes still run on positions). */
@@ -430,7 +432,10 @@ export class Runner {
     if (m.mustClose) m.mustClose = m.mustClose.filter((o) => owed.has(posKey(o.venue, o.market)));
 
     if (m.mandate && feed) {
-      const view = { nowMs, prices: feed.prices, highs20d: feed.highs20d, stockExposureUsd: feed.stockExposureUsd, positions: this.bookPositions(m), weekSpentUsd: m.weekSpentUsd,
+      // FS-1: a mandate bound to one venue (quiet dip, weekend hedge) decides on that venue's own prices
+      const bound = (m.mandate.params as { venue?: AgentVenue } | null)?.venue;
+      const prices = (bound !== undefined ? feed.pricesByVenue?.[bound] : undefined) ?? feed.prices;
+      const view = { nowMs, prices, highs20d: feed.highs20d, stockExposureUsd: feed.stockExposureUsd, positions: this.bookPositions(m), weekSpentUsd: m.weekSpentUsd,
         ...(feed.multipliers ? { multipliers: feed.multipliers } : {}), ...(feed.strict ? { strict: true } : {}),
         own: this.ownView(m),
         // r3-r3_runner_policy-02: venues not read this tick; a hedge rule makes no decision from their stale book
@@ -443,7 +448,7 @@ export class Runner {
           if (intent.reduceOnly) { accepted.push(true); await this.closeOnce(m, intent, nowMs, cfgHash, seed, g, res, r.id); continue; }
           // RC5 (r1-prices-03): the price gate and the decision run before the rule's state is committed
           const refused = owed.has(posKey(intent.venue, intent.market)) ? "closing a replaced mandate's position"
-            : (feed.refuseNewRisk?.(intent.venue as AgentVenue, intent.market) ?? null);
+            : (feed.refuseNewRisk?.(intent.venue as AgentVenue, intent.market, prices[intent.market]) ?? null);
           if (refused) {
             res.intents++; res.reject++; accepted.push(false);
             await this.o.log.append({ nowMs, masterId: m.masterId, kind: "event", inputs: null, decision: null, children: [],

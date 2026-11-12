@@ -10,6 +10,8 @@ import { ARCUS_URL, CHAINLINK_MAINNET, HL_URL, RHC_RPC, readArcus, readChainlink
 import type { OrderVenue, PriceBook, PriceConfig, Quote } from "./types";
 import type { MarketState } from "./market";
 
+const ORDER_VENUES: readonly OrderVenue[] = ["hl-tradexyz", "arcus"];
+
 export const FEED_LOG_ID = "price-feed";
 
 export interface PriceFeed {
@@ -139,19 +141,28 @@ export function priceFeeds(book: PriceBook & { check?: QuoteBook["check"] }, net
   return {
     async snapshot(masterId, nowMs): Promise<FeedSnapshot> {
       const b = base ? await base.snapshot(masterId, nowMs) : { prices: {}, highs20d: {}, stockExposureUsd: {} };
+      const px = (s: string, q: { px: number; tsMs: number }) => market ? market.state.rebasePx(s, q.px, q.tsMs, nowMs) : q.px;
       const prices: Record<string, number> = {};
+      // FS-1: each order venue also gets its own reduce prices, so a rule bound to a venue decides on that venue's quote
+      const pricesByVenue: Record<OrderVenue, Record<string, number>> = { "hl-tradexyz": {}, arcus: {} };
       for (const s of symbols) {
         const q = book.forReduce(s, nowMs, firstVenueListing(network, s) as OrderVenue | undefined);
-        if (q) prices[s] = market ? market.state.rebasePx(s, q.px, q.tsMs, nowMs) : q.px;
+        if (q) prices[s] = px(s, q);
+        for (const v of ORDER_VENUES) { const qv = book.forReduce(s, nowMs, v); if (qv) pricesByVenue[v][s] = px(s, qv); }
       }
       market?.watch?.(masterId);
       const md = market ? market.state.view(masterId, symbols, nowMs, prices) : {};
       return {
-        ...b, ...md, prices,
-        refuseNewRisk: (venue: AgentVenue, symbol: string) => {
+        ...b, ...md, prices, pricesByVenue,
+        refuseNewRisk: (venue: AgentVenue, symbol: string, usedPx?: number) => {
           if (venue !== "hl-tradexyz" && venue !== "arcus") return `no_price_source ${symbol} ${venue}`;
-          if (book.check) { const v = book.check(symbol, nowMs, venue); return v.ok ? null : v.reason; }
-          return book.forNewRisk(symbol, nowMs, venue) ? null : `no_fresh_quote ${symbol}`;
+          let q: Quote | null;
+          if (book.check) { const v = book.check(symbol, nowMs, venue); if (!v.ok) return v.reason; q = v.quote; }
+          else { q = book.forNewRisk(symbol, nowMs, venue); if (!q) return `no_fresh_quote ${symbol}`; }
+          // FS-1: the price the rule decided on must be this gate's fresh quote for this venue, never another venue's
+          // or an older one (R1). A rule that priced nothing for this market is judged on the gate alone.
+          if (usedPx !== undefined && px(symbol, q) !== usedPx) return `price_not_venue_quote ${symbol} ${venue}`;
+          return null;
         },
       };
     },

@@ -267,14 +267,14 @@ export class HyperliquidAdapter implements VenueAdapter {
 
   /** Signed position size (szi) of one market, 0 when flat. */
   private async heldSzi(name: string, signal?: AbortSignal): Promise<number> {
-    const st = await this.info({ type: "clearinghouseState", user: this.master, dex: this.dex }, signal, PRIO_CLOSE); // fresh, at close priority
-    const p = (st?.assetPositions ?? []).map((x: any) => x?.position).find((x: any) => x?.coin === name);
+    const st = readableBook(await this.info({ type: "clearinghouseState", user: this.master, dex: this.dex }, signal, PRIO_CLOSE)); // fresh, at close priority
+    const p = st.assetPositions.map((x: any) => x?.position).find((x: any) => x?.coin === name);
     const szi = Number(p?.szi ?? 0);
     return Number.isFinite(szi) ? szi : 0;
   }
 
   async positions(): Promise<VenuePosition[]> {
-    const st = await this.clearinghouse();
+    const st = readableBook(await this.clearinghouse());
     return mapPositions(st, this.dex);
   }
 
@@ -285,9 +285,19 @@ export class HyperliquidAdapter implements VenueAdapter {
   }
 
   async equityUsd(): Promise<number> {
-    const st = await this.clearinghouse();
-    return Number(st?.marginSummary?.accountValue ?? 0);
+    return Number(readableBook(await this.clearinghouse()).marginSummary.accountValue);
   }
+}
+
+/**
+ * EV-2: a 200 clearinghouseState without an `assetPositions` array or a finite `marginSummary.accountValue` is an
+ * unknown book, never a flat one. Throwing makes the caller treat it like any failed read (closes keep running).
+ */
+export function readableBook(st: any): { assetPositions: any[]; marginSummary: { accountValue: unknown } } {
+  const av = st?.marginSummary?.accountValue;
+  if (!st || typeof st !== "object" || !Array.isArray(st.assetPositions) || av === undefined || av === null || av === ""
+    || !Number.isFinite(Number(av))) throw new Error("hl clearinghouseState unreadable");
+  return st;
 }
 
 export function parseOrderResponse(res: any): PlaceResult {

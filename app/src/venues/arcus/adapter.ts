@@ -135,7 +135,7 @@ export class ArcusAdapter implements VenueAdapter {
     const r = await this.get("/v1/positions");
     if (r.status === 404) return 0n;
     if (r.status !== 200) throw new Error(`arcus positions ${mapArcusError(r)}`);
-    const p = listOf(r.json?.positions).find((x) => String(x?.marketDisplayName).toUpperCase() === m.marketDisplayName.toUpperCase());
+    const p = listOf(readablePositions(r.json)).find((x) => String(x?.marketDisplayName).toUpperCase() === m.marketDisplayName.toUpperCase());
     if (!p || (p.side === "SHORT" ? "SHORT" : "LONG") !== side) return 0n;
     const size = parseDec(String(p.size).replace(/^-/, "")), step = parseDec(m.stepSize);
     const scale = Math.max(size.s, step.s);
@@ -162,6 +162,7 @@ export class ArcusAdapter implements VenueAdapter {
     const r = await this.get("/v1/positions");
     if (r.status === 404) return [];
     if (r.status !== 200) throw new Error(`arcus positions ${mapArcusError(r)}`);
+    readablePositions(r.json);
     return mapPositions(r.json);
   }
 
@@ -176,8 +177,17 @@ export class ArcusAdapter implements VenueAdapter {
     const r = await this.get("/v1/account");
     if (r.status === 404) return 0; // "this account has no activity yet"
     if (r.status !== 200) throw new Error(`arcus account ${mapArcusError(r)}`);
-    return Number(r.json?.equity ?? 0);
+    const eq = r.json?.equity;
+    if (eq === undefined || eq === null || eq === "" || !Number.isFinite(Number(eq))) throw new Error("arcus account unreadable"); // EV-2
+    return Number(eq);
   }
+}
+
+/** EV-2: a 200 /v1/positions body without a `positions` array or object (required by the API) is unknown, not flat. */
+export function readablePositions(j: any): unknown {
+  const p = j?.positions;
+  if (p === null || typeof p !== "object") throw new Error("arcus positions unreadable");
+  return p;
 }
 
 /** Arcus returns some collections as arrays and some as objects keyed by market (positions: {} when empty). */
