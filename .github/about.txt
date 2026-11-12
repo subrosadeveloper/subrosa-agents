@@ -1,0 +1,5 @@
+About:
+Private AI agents for tokenized stocks and RWA perps on Robinhood Chain and Hyperliquid.
+
+Topics:
+robinhood-chain hyperliquid tokenized-stocks rwa perpetuals ai-agents non-custodial foundry solidity typescript

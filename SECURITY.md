@@ -1,0 +1,54 @@
+# Security
+
+Subrosa is pre-launch and unaudited. Nothing is deployed to Robinhood Chain mainnet (4663) yet.
+
+## Report a vulnerability
+
+Report privately. Use GitHub's "Report a vulnerability" button on the Security tab of this repository (private
+vulnerability reporting). Do not open a public issue or pull request for a security bug. Include the affected file or
+contract, the steps to reproduce and the impact. We will acknowledge the report and agree a disclosure date with you.
+
+## Trust assumptions
+
+- The owner's wallet is the root of trust. It derives the accounts and can approve, revoke and withdraw.
+- Agent keys are trade-only on every venue. Any change that could gate or delay the owner's exit is treated as a bug.
+- Contracts are not upgradeable. Registry additions (assets, adapters, venues) wait out a timelock; removals are instant.
+- Price checks use on-chain oracle feeds. Stale or missing prices stop new risk; they never stop an exit.
+- The enclave protects the strategy and keys from a remote or dishonest operator. It does not protect against someone
+  with physical access to the server (published attacks on trusted execution hardware exist). Safety therefore rests on
+  the vault and venue rules, and enclave guarantees come second.
+
+## What each key can and cannot do
+
+| Key | Can | Cannot |
+|---|---|---|
+| Owner wallet | Derive accounts, set the policy, revoke the agent, withdraw any token to any address, at any time | Nothing is gated on another party |
+| Agent key on the vault | Swap listed assets through listed adapters within per-trade and per-day caps and the oracle slippage bound; fund the owner's own venue account | Withdraw, choose a destination, raise its own limits, add assets or adapters |
+| Agent key on Hyperliquid | Place, cancel and modify orders; set leverage; expires | Withdraw. Sending to a foreign address is not yet proven refused by the venue (see below) |
+| Agent key on Arcus | Trade one sub-account | Touch another sub-account |
+| Registry admin (a Safe) | Queue additions (public delay); remove assets, adapters and venues instantly | Add anything without the delay; touch vault funds or the exit |
+| Relayer | Submit owner-signed calls and pay gas | Change a signed call (any change fails the signature check); gate an exit |
+| Reporter key (enclave) | Post one commitment per epoch to the receipt board | Move funds; read other holders' statements |
+
+## Accepted risks
+
+1. Arcus gateway is unlisted. `ArcusGateway` calls an Arcus entry point that is not in Arcus's public documentation,
+   because the documented deposit only accepts the owner. Refunds provably go only to the owner, but crediting is not
+   proven. Reason: it stays out of the registry until one small owner deposit through it is seen credited. First-wave
+   Arcus margin goes direct from the owner's account instead.
+2. Hyperliquid `agentSendAsset` is unproven at the venue. Venue documentation suggests an agent key may be allowed to
+   send an asset to a named destination. Our signer refuses it by allow-list. If the venue accepts it from an agent key,
+   a leaked agent key could move Hyperliquid balances to another address. Reason: this is open until a testnet proof
+   shows the venue rejects it. Until then, do not rely on "agent keys cannot send" on Hyperliquid, and keep Hyperliquid
+   margin small.
+3. Arcus API exit rules. Arcus's API is allow-listed and may refuse some countries, so a user who moves could be unable
+   to withdraw from Arcus through its API. Arcus has an on-chain emergency settlement, but only after its inbox has been
+   stale for 14 days (admin-changeable). It freezes all of Arcus, takes a haircut on margin and is blocked while
+   withdrawals are paused. It does not help a user the API refuses while Arcus is running. Mitigations: a per-user cap on
+   Arcus margin and idle margin swept back to the owner's account. Exits from the vault and Hyperliquid do not depend on
+   Arcus.
+4. Lighter withdrawals. The payout and amount unit of Lighter's withdrawal are not yet proven with a real account.
+5. Enclave physical access. Someone with physical access to the enclave host can defeat the hardware guarantees. This is
+   why the vault and venue rules, not the enclave, carry the safety claim.
+6. Weekend prices. The 24/5 equity feeds go stale at weekends. Spot swaps stop; exits are unaffected.
+7. No external audit yet.
