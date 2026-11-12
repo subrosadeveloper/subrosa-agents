@@ -1,0 +1,37 @@
+# Changelog
+
+All notable changes. No release has been tagged and nothing is deployed to Robinhood Chain mainnet. Dates are commit dates.
+Format: a section per milestone, newest first.
+
+## Unreleased
+
+### Added
+- Public CI workflow (`.github/workflows/ci.yml`): Foundry tests, SDK, app and web suites, slither, semgrep and gitleaks
+  over the full history. Actions are pinned by full commit SHA and the token has read-only contents permission.
+  `scripts/ci-local.sh` runs the same steps on a developer machine.
+- `README.md` section "Deploy from a fresh clone", `INVARIANTS.md` (each invariant linked to its test),
+  `AUDIT-SCOPE.md` (file list for a reviewer), `THIRD_PARTY.md` (provenance of the helper code), this changelog.
+- `.gitleaks.toml`: exact-value allowlist for public token addresses in listings and recorded quote fixtures.
+
+### Changed
+- Exact version pins for `viem`, `hono`, `zod` and `postgres`; lockfiles regenerated.
+- Bun is pinned to 1.4.4 through `packageManager` and `engines` in each package manifest.
+- Every `bunfig.toml` sets `minimumReleaseAge` to 7 days.
+- Provenance header comments on the in-house ECDSA, SafeTransferLib, EIP712, Owned2Step and TestBase files (comments only).
+
+### Fixed (hardening rounds before this file existed)
+- Many fixes to the enclave runner and mandate policy, relayer, exit tools, region check, prices and venue reads, each
+  with a regression test. See `git log` for the individual commits.
+
+## Initial build (2026-11-11 and 2026-11-12)
+
+- Contracts: AgentVault, AgentVaultFactory, AgentRegistry (timelocked additions, instant removals), SubscriptionRouter
+  (flat USDG plans, 80/10/5/5 split), ReceiptBoard, Uniswap v3 and v4, 0x and LI.FI adapters, Arcus and Lighter
+  gateways; unit, fuzz, invariant and fork suites.
+- Owner scripts: deploy, queue-listings and apply-listings (dry run unless armed), and exit tools that withdraw with no
+  website, relayer or enclave running.
+- SDK: derivation, policy, hashing, receipts, geofence, Hyperliquid and Arcus helpers.
+- Services: enclave runner, relayer with an exit-first lane, statements, Telegram bot (read-only status), region check,
+  keyless price feed that fails closed for new risk.
+- Web: mandate setup, status, statements, always-visible exit; phone-size Playwright tests.
+- README, SECURITY.md, MIT licence and the pre-commit privacy guard.
