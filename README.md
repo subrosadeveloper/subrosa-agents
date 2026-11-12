@@ -91,9 +91,10 @@ Nothing is deployed to mainnet. These steps are what the owner scripts do; run t
    prompt. A mismatched value stops with nothing sent. The signer is the Foundry keystore account `subrosa-deployer`;
    forge asks for its password at a hidden prompt.
 4. Deploy. With the arm set, the same command deploys every contract that is not already live and writes
-   `contracts/deployments/<chainId>.json`. Re-running skips a stage whose recorded address still holds the recorded code. It then
+   `contracts/deployments/<chainId>.json`. Re-running skips a stage only when its recorded address still holds code and its recorded init-code digest equals this build's creation code plus constructor arguments, so a code or config change deploys that stage again. It then
    checks that the registry and router are owned by the Safe, with no pending owner, and that the delay matches the config.
-   The deployer key never owns a contract.
+   The deployer key never owns a contract. Afterwards, `bash scripts/deploy/check-deploy.sh` reads the chain (no
+   transaction) and fails on any mismatch in bytecode hashes, owners, delays, links or immutables.
 5. Queue listings. `/bin/bash scripts/deploy/queue-listings.sh <chainId> <rpcUrl>` reads the chain, leaves out what is
    already listed or pending, and writes a Safe Transaction Builder batch to
    `scripts/deploy/out/<chainId>/queue-batch.json` (also `queue-calls.txt`, one call per line). It sends nothing; the

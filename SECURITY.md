@@ -29,6 +29,8 @@ contract, the steps to reproduce and the impact. We will acknowledge the report 
 | Registry admin (a Safe) | Queue additions (public delay); remove assets, adapters and venues instantly | Add anything without the delay; touch vault funds or the exit |
 | Relayer | Submit owner-signed calls and pay gas | Change a signed call (any change fails the signature check); gate an exit |
 | Reporter key (enclave) | Post one commitment per epoch to the receipt board | Move funds; read other holders' statements |
+| Subscription router owner (the Safe, set in the constructor) | Queue a new or changed plan and new payees (each applies only after the 2-day `DELAY`, by anyone); cancel a queued change; deactivate a plan at once; hand ownership to a new owner in two steps | Move a payer's funds; change a past payment or time already paid for; skip the 2-day delay; touch any vault, agent or venue |
+| Receipt board book admin (the Safe opens the book) | Queue a new reporter key and attestation for its own book, which takes effect only after the book's public `rotationDelay` | Post or rewrite a statement root (only the reporter posts, epochs are strictly sequential with no rewrites); open or change another book; move funds |
 
 ## Accepted risks
 
