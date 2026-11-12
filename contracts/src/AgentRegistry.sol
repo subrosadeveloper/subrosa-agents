@@ -61,6 +61,7 @@ contract AgentRegistry is Owned2Step {
     function queueAsset(address token, Asset calldata cfg) external onlyOwner {
         if (token == address(0) || !cfg.listed || cfg.decimals > 36) revert BadAsset();
         if (!cfg.fixedUsd && (cfg.feed == address(0) || cfg.maxStale == 0)) revert BadAsset();
+        if (cfg.isStock && cfg.actionGuard == 0) revert BadAsset(); // a split must never price straight through
         uint64 eta = uint64(block.timestamp) + delay;
         pendingAsset[token] = PendingAsset(cfg, eta);
         emit AssetQueued(token, eta);
@@ -169,10 +170,14 @@ contract AgentRegistry is Owned2Step {
         if (a.isStock) {
             IERC8056 st = IERC8056(token);
             uint256 at = st.effectiveAt();
-            if (at != 0 && st.newUIMultiplier() != st.uiMultiplier()) {
+            if (at != 0) {
+                // On the timestamp window alone: the real token reports uiMultiplier == newUIMultiplier once `at`
+                // has passed, so comparing the two would skip the whole post-change half of the window.
                 if (block.timestamp + a.actionGuard >= at && block.timestamp <= at + a.actionGuard) {
                     revert CorporateAction();
                 }
+                // After the change, a round published before it still carries the old multiplier.
+                if (block.timestamp >= at && updatedAt < at) revert CorporateAction();
             }
             if (!a.multiplierEmbedded) px = (px * st.uiMultiplier()) / 1e18;
         }

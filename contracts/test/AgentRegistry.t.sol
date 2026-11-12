@@ -97,6 +97,48 @@ contract AgentRegistryTest is AgentFixture {
         registry.priceUsd18(address(nvda)); // past the window
     }
 
+    /// RC2 (r1-registry-01): the real token reports uiMultiplier == newUIMultiplier once effectiveAt has passed;
+    /// the guard must still hold for the whole [at, at + actionGuard] half of the window.
+    function test_corporate_action_guard_holds_after_effective_time() public {
+        uint256 at = block.timestamp + 3 days;
+        nvda.schedule(2e18, at);
+        vm.warp(at + 1 hours);
+        nvdaFeed.pushNow(200e8); // a round published after the change, so only the window can refuse
+        assertEq(nvda.uiMultiplier(), nvda.newUIMultiplier(), "double is not time-aware");
+        vm.expectRevert(AgentRegistry.CorporateAction.selector);
+        registry.priceUsd18(address(nvda));
+        vm.warp(at + 1 days);
+        nvdaFeed.pushNow(200e8);
+        vm.expectRevert(AgentRegistry.CorporateAction.selector);
+        registry.priceUsd18(address(nvda)); // the last second of the window
+        vm.warp(at + 1 days + 1);
+        nvdaFeed.pushNow(200e8);
+        assertEq(registry.priceUsd18(address(nvda)), 200e18, "past the window");
+    }
+
+    /// RC2: after the change, a feed round published before it still carries the old multiplier. Refuse it.
+    function test_corporate_action_refuses_feed_round_from_before_the_change() public {
+        uint256 at = block.timestamp + 3 days;
+        nvda.schedule(2e18, at);
+        vm.warp(at + 1 days + 10);
+        nvdaFeed.push(200e8, at - 1); // last round predates the change (inside maxStale of 26 h)
+        vm.expectRevert(AgentRegistry.CorporateAction.selector);
+        registry.priceUsd18(address(nvda));
+        nvdaFeed.pushNow(400e8); // first round after the change: priced again
+        assertEq(registry.priceUsd18(address(nvda)), 400e18, "fresh post-change round");
+    }
+
+    /// RC2: a stock listing without a guard window would price straight through a split.
+    function test_stock_listing_requires_action_guard() public {
+        MockStock s = new MockStock("X");
+        MockAggregator f = new MockAggregator("X / USD");
+        vm.prank(safe);
+        vm.expectRevert(AgentRegistry.BadAsset.selector);
+        registry.queueAsset(address(s), Asset(true, false, true, true, 18, 26 hours, 0, address(f)));
+        vm.prank(safe);
+        registry.queueAsset(address(s), Asset(true, false, true, true, 18, 26 hours, 1 hours, address(f)));
+    }
+
     function test_delist_is_instant() public {
         vm.prank(safe);
         registry.delistAsset(address(nvda));
