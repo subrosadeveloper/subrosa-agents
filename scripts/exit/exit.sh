@@ -111,6 +111,7 @@ if [ "$ARCUS_CHAIN" = 46630 ]; then : "${ARCUS_API:=https://api.testnet.arcus.xy
 
 mkdir -p "$OUT/$CHAIN/state"
 RUN_TS="$(date -u +%Y%m%dT%H%M%SZ)"
+RPC_ERR_FILE="$OUT/$CHAIN/state/rpc-errors-$RUN_TS.txt"; : > "$RPC_ERR_FILE"; R3_TMP="$OUT/$CHAIN/state/read-err-$RUN_TS.txt"
 SUMMARY="$OUT/$CHAIN/summary-$RUN_TS.txt"
 : > "$SUMMARY"
 note() { say "$*"; printf '%s\n' "$*" >> "$SUMMARY"; }
@@ -164,15 +165,38 @@ received_tokens() {
   fi
 }
 
-# held <token> <holder>: sets HELD to the holder's balance, but only for a token it can prove: contract code exists,
-# decimals() answers and balanceOf answers a number. Anything else is skipped with a warning (HELD=0), never fatal.
+# held <token> <holder> [unlisted]: sets HELD to the holder's balance. r2-r2_web_exit-01: "cannot read" is never
+# "not a token". Each read is tried 3 times. Only a definite answer (no code, decimals() reverts) skips a token; an RPC
+# error leaves HELD=0 and HELD_ERR=1, counts as STUCK and FAILED, and the run ends with "could not check ..., run
+# again" and exit 1. A Transfer-log-only candidate ([unlisted]) that cannot be read is listed but not counted, since
+# it is never withdrawn by default and anyone can create one.
+UNREAD=0; UNREAD_LIST=""
+read3() { # <cmd...>: runs it up to 3 times; stdout of the first success; R3_ERR holds the last error text
+  local n=0 o
+  while [ $n -lt 3 ]; do
+    if o="$("$@" 2>"$R3_TMP")"; then printf '%s' "$o"; return 0; fi
+    n=$((n + 1)); [ $n -ge 3 ] || sleep "$n"
+  done
+  return 1
+}
+unread() { # <token> <holder> <what> [unlisted]
+  HELD=0; HELD_ERR=1
+  if [ "${4:-}" = unlisted ]; then note "  unlisted: could not read $3 of $1 for $2 (RPC error); it is not withdrawn by default"; return 0; fi
+  note "  STUCK: could not check token $1 in $2 ($3 failed at the RPC: $(tr '\n' ' ' < "$R3_TMP" | cut -c1-120)); run again"
+  UNREAD=$((UNREAD + 1)); UNREAD_LIST="$UNREAD_LIST $1"; STUCK=$((STUCK + 1)); FAILED=$((FAILED + 1))
+}
 held() {
-  local t="$1" h="$2" b
-  HELD=0
-  if [ "$("$CAST" codesize "$t" --rpc-url "$RPC" 2>/dev/null || echo 0)" = 0 ]; then note "  skip: $t has no contract code, so it is not a token"; return 0; fi
-  if ! "$CAST" call "$t" 'decimals()(uint8)' --rpc-url "$RPC" >/dev/null 2>&1; then note "  skip: $t does not answer decimals(), so it is not a token"; return 0; fi
-  b="$(cnum "$t" 'balanceOf(address)(uint256)' "$h" --rpc-url "$RPC" 2>/dev/null || true)"
-  if ! is_uint "$b"; then note "  skip: $t does not answer balanceOf, so it is not a token"; return 0; fi
+  local t="$1" h="$2" kind="${3:-}" b cs
+  HELD=0; HELD_ERR=0
+  cs="$(read3 "$CAST" codesize "$t" --rpc-url "$RPC")" || { unread "$t" "$h" "codesize" "$kind"; return 0; }
+  if [ "$cs" = 0 ]; then note "  skip: $t has no contract code, so it is not a token"; return 0; fi
+  if ! read3 "$CAST" call "$t" 'decimals()(uint8)' --rpc-url "$RPC" >/dev/null; then
+    if grep -qi "revert" "$R3_TMP"; then note "  skip: $t reverts on decimals(), so it is not a token"; return 0; fi
+    unread "$t" "$h" "decimals()" "$kind"; return 0
+  fi
+  b="$(read3 "$CAST" call "$t" 'balanceOf(address)(uint256)' "$h" --rpc-url "$RPC")" || { unread "$t" "$h" "balanceOf" "$kind"; return 0; }
+  b="$(printf '%s' "$b" | awk '{print $1}')"
+  if ! is_uint "$b"; then note "  skip: $t does not answer balanceOf with a number, so it is not a token"; return 0; fi
   HELD="$b"
 }
 
@@ -260,7 +284,7 @@ vault_step() { # <index> <master> <vault> [since block]
     else bysig "$i" "$m" withdraw "$v" "$t" || continue; fi
     # one token that will not empty (a junk contract, a fee-on-transfer token) is reported, and the exit goes on
     held "$t" "$v"
-    [ "$HELD" = 0 ] || { note "  STUCK: vault $v still holds $HELD of $t after the withdrawal; it may not be a real token. The other tokens are not held up"; STUCK=$((STUCK + 1)); FAILED=$((FAILED + 1)); }
+    [ "$HELD_ERR" = 1 ] || [ "$HELD" = 0 ] || { note "  STUCK: vault $v still holds $HELD of $t after the withdrawal; it may not be a real token. The other tokens are not held up"; STUCK=$((STUCK + 1)); FAILED=$((FAILED + 1)); }
   done
 }
 
@@ -372,6 +396,11 @@ EOF
 done
 
 note ""
+# r2-r2_web_exit-01: a read that failed anywhere in the run (a token, or a log query in a subshell) means this run
+# cannot know it is complete: say what could not be checked, never "nothing left", and exit non-zero.
+LOGERR=0; [ ! -s "$RPC_ERR_FILE" ] || LOGERR="$(wc -l < "$RPC_ERR_FILE" | tr -d ' ')"
+if [ "$LOGERR" != 0 ]; then note "could not check: $LOGERR log queries failed at the RPC (vaults or tokens may be missing from this run); run again"; STUCK=$((STUCK + 1)); FAILED=$((FAILED + 1)); fi
+for t in $UNREAD_LIST; do note "could not check $t, run again"; done
 if [ "$PLANNED" = 0 ] && [ "$WAITING" = 0 ] && [ "$STUCK" = 0 ]; then
   note "nothing left$([ "$VENUES" = 1 ] || echo " on chain $CHAIN (add --venues to check Hyperliquid, Arcus and Lighter)")"
 elif [ "$EXECUTE" = 1 ]; then

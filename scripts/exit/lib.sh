@@ -103,7 +103,7 @@ dec_units() {
 # rpc_logs <from> <to> <json topics> [address]: eth_getLogs in chunks, one JSON log per line. The public Robinhood
 # Chain RPC allows 10,000,000 blocks per query with an address filter and 30,000 without (checked 2026-11-12).
 rpc_logs() {
-  local from="$1" to="$2" topics="$3" addr="${4:-}" a b filter
+  local from="$1" to="$2" topics="$3" addr="${4:-}" a b filter out
   a="$from"
   while [ "$a" -le "$to" ]; do
     if [ -n "$addr" ]; then b=$((a + CHUNK - 1)); else b=$((a + 29999)); fi; [ "$b" -le "$to" ] || b="$to"
@@ -112,7 +112,11 @@ rpc_logs() {
     else
       filter="{\"fromBlock\":\"$("$CAST" to-hex "$a")\",\"toBlock\":\"$("$CAST" to-hex "$b")\",\"topics\":$topics}"
     fi
-    "$CAST" rpc eth_getLogs "$filter" --rpc-url "$RPC" | "$JQ" -c '.[]' || die "the RPC refused a log query (try --chunk 1000000)"
+    # r2-r2_web_exit-01: a failed query must never read as "no logs". rpc_logs runs in a $(...) subshell, so the
+    # failure is also written to RPC_ERR_FILE, which the caller reads at the end of the run.
+    out="$("$CAST" rpc eth_getLogs "$filter" --rpc-url "$RPC" 2>/dev/null)" && printf '%s\n' "$out" | "$JQ" -c '.[]' 2>/dev/null || {
+      [ -z "${RPC_ERR_FILE:-}" ] || printf 'log query %s..%s %s %s\n' "$a" "$b" "$addr" "$topics" >> "$RPC_ERR_FILE"
+      die "the RPC refused a log query (try --chunk 1000000)"; }
     a=$((b + 1))
   done
 }
