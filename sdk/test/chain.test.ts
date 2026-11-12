@@ -24,7 +24,7 @@ const freePort = () => new Promise<number>((res, rej) => { const s = net.createS
 let anvil: ChildProcess | undefined;
 const port = await freePort();
 const rpc = `http://127.0.0.1:${port}`;
-anvil = spawn(process.env.ANVIL_BIN || `${process.env.HOME}/.foundry/bin/anvil`, ["--chain-id", "4663", "--port", String(port), "--host", "127.0.0.1", "--hardfork", "shanghai", "--silent"], { stdio: "ignore" });
+anvil = spawn(process.env.ANVIL_BIN || `${process.env.HOME}/.foundry/bin/anvil`, ["--chain-id", "4663", "--port", String(port), "--host", "127.0.0.1", "--hardfork", "cancun", "--silent"], { stdio: "ignore" });
 afterAll(() => { anvil?.kill("SIGTERM"); }); // only the PID we started
 const transport = http(rpc);
 const chain = { id: 4663, name: "rhc-local", nativeCurrency: { name: "ETH", symbol: "ETH", decimals: 18 }, rpcUrls: { default: { http: [rpc] } } } as const;
