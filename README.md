@@ -279,6 +279,18 @@ tests only.
 - Arcus margin and Lighter withdrawals follow those venues' own rules.
 - Not audited. An external audit of the vault and registry has not been done.
 
+## Demo videos
+
+`/bin/bash scripts/videos/record.sh` records the main flows of the real web app (production build) against a local fork
+of Robinhood Chain: connect and sign, open a vault and deposit, approve an agent key and pick a mandate, read a
+statement, brake and exit. Desktop (1920x1080) and phone (390 CSS px at 3x, touch) clips with captions and a stand-in
+wallet confirm sheet. It copies mainnet with `scripts/fork/run.sh` (chain id 31337, every contract deployed), runs the real
+relayer, region service and enclave API (behind a network fence: no venue receives an approval), then Playwright
+(`web/videos/`). Test keys are made in memory for the run; no real funds; nothing is sent to a real network. Clips and a
+clip list go to `docs/videos/` beside this repo (not committed). `--only REGEX` re-records some clips. The fork run's
+deployment is saved once and loaded onto a fresh fork of the latest block for every recording; `--fresh-fork` redoes
+the fork run first.
+
 ## More documents
 
 `SECURITY.md` (keys, accepted risks), `INVARIANTS.md` (each invariant and its test), `AUDIT-SCOPE.md` (files for a reviewer),

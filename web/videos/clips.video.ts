@@ -1,0 +1,155 @@
+// The demo clips, in order, for one pass (desktop or phone; scripts/videos/record.sh runs one pass per project on a
+// freshly reverted fork). One test wallet per pass; later clips reach their starting state off camera.
+import { expect, test, type Page } from "@playwright/test";
+import { Clip, sleep, type Kind } from "./director";
+import { depositData, ensureVault, fundUser, newUser, openVaultViaRelayer, predictedVault, publishStatement, USDG } from "./chain";
+
+test.describe.configure({ mode: "serial" });
+
+const user = newUser();
+const DEPOSIT = 1_000_000_000n; // 1,000 USDG (6 decimals)
+let vault = "";
+const kind = (): Kind => (test.info().project.name === "phone" ? "phone" : "desktop");
+const nav = (c: Clip, name: string) => c.page.getByRole("navigation", { name: "Main" }).getByRole("link", { name, exact: true });
+const short = (a: string) => `${a.slice(0, 6)}…${a.slice(-4)}`;
+
+/** Connect and sign, off camera (the session lives in page memory, so each clip signs again). */
+async function quickConnect(c: Clip) {
+  await c.offCamera(async () => {
+    await c.goto("/connect");
+    await c.page.getByRole("button", { name: "Use browser wallet" }).click();
+    await c.page.locator("#vw-sheet:not(.vw-out) .vw-ok").click();
+    await c.page.getByRole("button", { name: "Sign the message" }).click();
+    await c.page.locator("#vw-sheet:not(.vw-out) .vw-ok").click();
+    await c.page.getByRole("button", { name: "Lock" }).waitFor();
+    await sleep(300);
+  });
+}
+/** The page refreshes from the chain and services every 30 s; wait for it off camera. */
+async function waitFor(c: Clip, f: (p: Page) => Promise<boolean>, what: string) {
+  await c.offCamera(async () => { await expect.poll(() => f(c.page), { timeout: 45_000, intervals: [500], message: what }).toBe(true); });
+}
+
+test.beforeAll(async () => { await fundUser(user.address, 5_000_000_000n); });
+
+test("01-connect", async ({ browser }) => {
+  const c = new Clip("01-connect", kind(), user, "Connect a wallet and sign once", "The test wallet connects, the exact sign-in text is shown, one free signature derives the private accounts.");
+  await c.open(browser);
+  await c.begin("/");
+  await c.caption("Subrosa Agents: a private agent for tokenized stocks and RWA perps", 2600);
+  await c.click(nav(c, "Connect"));
+  await c.caption("Connect a wallet. Nothing is sent and nothing costs gas.", 1800);
+  await c.click(c.page.getByRole("button", { name: "Use browser wallet" }), 300);
+  await c.confirmWallet();
+  await c.caption("Sign one message. The page shows the exact text first.", 600);
+  await c.scrollTo(c.page.getByLabel("Message to sign"));
+  await sleep(1800);
+  await c.click(c.page.getByRole("button", { name: "Sign the message" }), 300);
+  await c.confirmWallet(2400);
+  await c.caption("Your private strategy accounts are derived in this browser.", 1200);
+  await c.click(nav(c, "Accounts"));
+  await sleep(1800);
+  await c.caption(null);
+  await c.done();
+});
+
+test("02-open-and-deposit", async ({ browser }) => {
+  const c = new Clip("02-open-and-deposit", kind(), user, "Open a vault and deposit", "The wallet sends 1,000 test USDG to account 1's vault address, then account 1 signs to open the vault (the relayer pays gas).");
+  await c.open(browser);
+  await quickConnect(c);
+  await c.click(nav(c, "Accounts"), 200);
+  vault = await predictedVault(user);
+  await c.begin();
+  await c.caption("A new account starts with no vault.", 2000);
+  await c.click(nav(c, "Funding"));
+  await c.caption("The funding guide suggests a private route. Here: the direct deposit.", 1800);
+  await c.click(c.page.getByLabel("Show me the less private direct deposit"), 1200);
+  await c.caption("Deposit first: the wallet sends 1,000 USDG to account 1's vault address.", 600);
+  await c.txLabel(`Send 1,000 USDG to ${short(vault)}`);
+  const sent = c.page.evaluate(([to, data]) => (window as unknown as { ethereum: { request: (a: unknown) => Promise<string> } }).ethereum.request({ method: "eth_sendTransaction", params: [{ to, data }] }), [USDG, depositData(vault as `0x${string}`, DEPOSIT)]);
+  await c.confirmWallet(2000);
+  await sent;
+  await c.caption("Then account 1 signs to open its vault. The relayer pays the gas.", 2200);
+  await c.offCamera(() => openVaultViaRelayer(user));
+  await c.click(nav(c, "Accounts"), 200);
+  await waitFor(c, async (p) => (await p.getByText(/1000 USDG/).count()) > 0, "deposit on the Accounts page");
+  await c.scrollTo(c.page.getByText(/1000 USDG/));
+  await c.caption("The vault is open and holds 1,000 USDG, read from the chain.", 2800);
+  await c.caption(null);
+  await c.done();
+});
+
+test("03-approve-agent", async ({ browser }) => {
+  const c = new Clip("03-approve-agent", kind(), user, "Approve a trade-only agent key and pick a mandate", "Account 1 approves a 30-day Hyperliquid agent key (the venue call is kept local by the demo), then saves the Weekend hedge mandate.");
+  await c.open(browser);
+  await quickConnect(c);
+  await c.click(nav(c, "Agent keys"), 200);
+  await c.begin();
+  await c.caption("Agent keys are for trading, and each one expires.", 2400);
+  const hl = c.page.getByRole("article").filter({ has: c.page.getByRole("heading", { name: "Hyperliquid (trade.xyz)" }) });
+  await c.scrollTo(hl);
+  await sleep(1600);
+  await c.caption("Approve a key. It expires after 30 days.", 600);
+  await c.click(hl.getByRole("button", { name: "Approve key" }), 400);
+  // The enclave lists only keys close to expiry (app/src/enclave/api.ts status), so the page shows no expiry for a new
+  // key; success is the absence of an error once the approval call returns.
+  await sleep(2500);
+  await expect(c.page.getByRole("alert")).toHaveCount(0);
+  await c.caption("Approved. The key lasts 30 days; revoke it any time from Exit.", 2600);
+  await c.click(nav(c, "Mandate"));
+  await c.caption("Pick a mandate: what the agent may do, within limits.", 2000);
+  await c.moveTo(c.page.getByLabel("Index to hedge with"));
+  await c.page.getByLabel("Index to hedge with").selectOption("NDX");
+  await sleep(900);
+  const save = c.page.getByRole("button", { name: /Save Weekend hedge/ });
+  await c.click(save, 400);
+  await expect(c.page.getByRole("status").filter({ hasText: "Saved." })).toBeVisible();
+  await c.caption("Saved.", 2000);
+  await c.caption(null);
+  await c.done();
+});
+
+test("04-statement", async ({ browser }) => {
+  const c = new Clip("04-statement", kind(), user, "Read a daily statement", "The day's statement is decrypted in the browser and its proof is checked against the root posted on chain.");
+  await c.open(browser);
+  const epoch = await c.offCamera(() => publishStatement(user, 1000));
+  const decrypt = c.page.getByRole("button", { name: `Decrypt in browser epoch ${epoch}`, exact: true });
+  await quickConnect(c);
+  await c.click(nav(c, "Statements"), 200);
+  await waitFor(c, async () => (await decrypt.count()) > 0, "statement listed");
+  await c.begin();
+  await c.caption("One statement per day, encrypted to you.", 2400);
+  await c.click(decrypt, 400);
+  await expect(c.page.getByText("Proof checked against the root on chain.")).toBeVisible({ timeout: 20_000 });
+  await c.scrollTo(c.page.locator("pre.msg").first());
+  await c.caption("Decrypted in this browser. The proof is checked against the root on chain.", 3600);
+  await c.caption(null);
+  await c.done();
+});
+
+test("05-brake-and-exit", async ({ browser }) => {
+  const c = new Clip("05-brake-and-exit", kind(), user, "Brake and exit", "One button: the vault pays everything back to the wallet, the agent is told to close positions only, venues are checked.");
+  await c.open(browser);
+  await c.offCamera(() => ensureVault(user, DEPOSIT));
+  await quickConnect(c);
+  await c.click(nav(c, "Accounts"), 200);
+  await waitFor(c, async (p) => (await p.getByText(/1000 USDG/).count()) > 0, "balance before exit");
+  await c.begin();
+  await c.caption("1,000 USDG in the vault. Time to leave.", 2000);
+  await c.click(c.page.getByRole("link", { name: "Exit and revoke" }).first());
+  await c.caption("Exit works in every region and every state.", 1800);
+  await c.type(c.page.getByLabel("Send everything to this address"), user.address);
+  await c.caption("Check every character of the address.", 1400);
+  await c.click(c.page.getByLabel("This is my address, and I checked it."), 600);
+  await c.caption("Withdraw everything. The agent is braked to close positions only.", 600);
+  await c.click(c.page.getByRole("button", { name: "Withdraw everything and revoke" }), 400);
+  const prog = c.page.getByRole("region", { name: "Progress" }).or(c.page.locator("section[aria-labelledby=prog]"));
+  await expect(prog.getByText(/Ask the agent to close positions only \(account 1\): done/)).toBeVisible({ timeout: 60_000 });
+  await c.scrollTo(prog);
+  await c.caption("Vault withdrawn, brake on, nothing left on the venue.", 3200);
+  await c.click(nav(c, "Accounts"), 200);
+  await waitFor(c, async (p) => (await p.getByText(/1000 USDG/).count()) === 0, "vault empty");
+  await c.caption("The vault is empty. The funds are back in the wallet.", 2600);
+  await c.caption(null);
+  await c.done();
+});
