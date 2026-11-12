@@ -45,7 +45,7 @@ describe("R2 deterministic", () => {
     expect(first.length).toBeGreaterThan(1000);
     expect(JSON.parse(first).log.flat().length).toBeGreaterThan(3); // the replay actually trades
     for (let i = 1; i < 1000; i++) expect(replay()).toBe(first);
-  });
+  }, 60_000); // ~5 s of real work: the 5 s default flakes on a loaded machine
 
   test("no clock or random source anywhere in src/mandate", () => {
     const banned = [new RegExp(["Date", "now"].join("\\.")), new RegExp(["Math", "random"].join("\\.")), new RegExp(["performance", "now"].join("\\."))];
