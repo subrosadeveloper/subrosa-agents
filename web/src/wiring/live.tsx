@@ -14,6 +14,7 @@ import { vaultBalances, vaultsOf } from "./factory";
 import { clear, currentMasters, derive, sessionVersion, subscribeSession } from "./session";
 import { keysFromStatus, statementRows, type CheckedStatement, type StatusKey } from "./live-map";
 import { loadStatements } from "./statements";
+import { ACCOUNT_SALT, openPolicy, openVault, predictedVault } from "./vault";
 import { getWallet, injectedWallet, setWallet, subscribeWallet } from "./wallet";
 import { useSyncExternalStore } from "react";
 
@@ -33,6 +34,7 @@ export function LiveProvider({ children, render }: { children?: ReactNode; rende
   const chainRef = useRef<number | null>(null);
   const bundles = useRef(new Map<number, true>());
   const checked = useRef<Record<number, CheckedStatement>>({});
+  const limits = useRef({ perOrderUsd: 500, grossUsd: 5000 });
 
   const refresh = useCallback(async () => {
     const wallet = getWallet(), masters = currentMasters();
@@ -60,9 +62,11 @@ export function LiveProvider({ children, render }: { children?: ReactNode; rende
         const accounts: Account[] = [];
         for (const m of masters) {
           const vs = await vaultsOf(chainId, m.address);
-          if (!vs.length) continue;
-          const balances = await vaultBalances(vs[0], toks);
-          accounts.push({ index: m.index, label: `Account ${m.index + 1}`, master: m.address, vault: vs[0], balances: balances.filter((b) => b.amount !== "0") });
+          // todo 29 gap 2: account 1 with no vault yet shows the address to fund (fixed before the vault exists)
+          if (!vs.length && (m.index !== 0 || accounts.length)) continue;
+          const vault = vs[0] ?? predictedVault(chainId, m.address);
+          const balances = await vaultBalances(vault, toks);
+          accounts.push({ index: m.index, label: `Account ${m.index + 1}`, master: m.address, vault, opened: vs.length > 0, balances: balances.filter((b) => b.amount !== "0" && b.amount !== "0.0") });
         }
         next.accounts = accounts;
         void c;
@@ -74,13 +78,13 @@ export function LiveProvider({ children, render }: { children?: ReactNode; rende
           const m = masters[a.index];
           const s = await enclaveCall<{ killed: boolean; mandateHash: string | null; nextRunAt: number | null; keys?: StatusKey[] }>(m, "GET", `/v1/masters/${m.address.toLowerCase()}/status`);
           next.killSwitch ||= s.killed;
-          if (s.mandateHash) next.mandate = { template: "Saved", summary: "A mandate is set.", perOrderUsd: 0, grossUsd: 0 };
+          if (s.mandateHash) next.mandate = { template: "Saved", summary: "A mandate is set.", perOrderUsd: limits.current.perOrderUsd, grossUsd: limits.current.grossUsd };
           keys.push(...keysFromStatus(a.index, s.keys));
         } catch { /* enclave down */ }
       }
       next.keys = keys;
       next.exitSteps = [
-        ...next.accounts.map((a) => ({ id: `v${a.index}`, group: "vault" as const, label: `Withdraw from the vault on ${a.label}` })),
+        ...next.accounts.filter((a) => a.opened !== false).map((a) => ({ id: `v${a.index}`, group: "vault" as const, label: `Withdraw from the vault on ${a.label}` })),
         ...keys.filter((k) => k.status !== "pending").map((k) => ({ id: `k${k.id}`, group: "revoke" as const, label: `Revoke the ${k.venue} agent key` })),
       ];
     }
@@ -99,6 +103,18 @@ export function LiveProvider({ children, render }: { children?: ReactNode; rende
       const m = currentMasters()[i];
       if (!m) throw new Error("Sign the message on the Connect page before this.");
       if (venue === "hl") await approveHl(m); else await approveArcus(m, i);
+      setTick((n) => n + 1);
+    },
+    async saveLimits(perOrderUsd, grossUsd) {
+      limits.current = { perOrderUsd, grossUsd };
+      setState((s) => (s.mandate ? { ...s, mandate: { ...s.mandate, perOrderUsd, grossUsd } } : s));
+    },
+    async openVault(i, selfSubmit) {
+      const m = currentMasters()[i];
+      if (!m) throw new Error("Sign the message on the Connect page before this.");
+      const chainId = chainRef.current ?? (await getWallet()?.chainId());
+      if (chainId === undefined) throw new Error("Connect a wallet before this.");
+      await openVault(m, ACCOUNT_SALT, openPolicy(limits.current), { chainId, selfSubmit });
       setTick((n) => n + 1);
     },
     async saveMandate(template, params) {

@@ -8,10 +8,14 @@ export interface Actions {
   derive(): Promise<void>;
   lock(): void;
   approve(venue: "hl" | "arcus", accountIndex: number): Promise<void>;
+  /** Per-order and gross limits (USDG); they go into the vault policy when the vault opens. */
+  saveLimits(perOrderUsd: number, grossUsd: number): Promise<void>;
+  /** Open account i's vault: by the relayer (selfSubmit false, the vault must hold funds) or from the wallet. */
+  openVault(accountIndex: number, selfSubmit: boolean): Promise<void>;
   saveMandate(template: "weekend-hedge" | "protect" | "quiet-dip", params: unknown): Promise<void>;
   runExit(o: { destination: string; confirmed: string; selfSubmit: boolean; signal?: AbortSignal }, onStep: (s: ExitStep) => void): Promise<void>;
   telegramCode(accountIndex: number): Promise<string>;
-  decrypt(epoch: number): Promise<{ statement: unknown; proofOk: boolean }>;
+  decrypt(epoch: number): Promise<{ statement: unknown; proofOk: boolean; day?: string }>;
 }
 
 export const ActionsContext = createContext<Actions | null>(null);

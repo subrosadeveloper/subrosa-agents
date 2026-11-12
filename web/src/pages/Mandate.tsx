@@ -88,7 +88,7 @@ export function Mandate({ state }: { state: AppState }) {
         <h2 id="lim">Limits</h2>
         <Field id="order" label="Per order (USDG)" value={order} set={setOrder} hint={`From ${MIN_ORDER_USD} to ${MAX_ORDER_USD.toLocaleString("en-US")}`} error={e.order} />
         <Field id="gross" label="Gross exposure (USDG)" value={gross} set={setGross} hint={`From ${MIN_ORDER_USD} to ${MAX_GROSS_USD.toLocaleString("en-US")}`} error={e.gross} />
-        <button className="btn" disabled={closed || Object.values(e).some(Boolean)}>Save mandate</button>
+        <button className="btn" disabled={closed || Object.values(e).some(Boolean)} onClick={() => { setMsg(null); act?.saveLimits(Number(order), Number(gross)).then(() => setMsg(state.accounts.some((a) => a.opened !== false) ? "Saved. A vault that is already open keeps the limits it opened with." : "Saved. These limits go into your vault when it opens.")).catch((x) => setMsg(errorText(x))); }}>Save mandate</button>
       </section>
     </>
   );

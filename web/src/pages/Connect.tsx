@@ -17,7 +17,7 @@ export function Connect({ state }: { state: AppState }) {
       {closedForNew && <RegionClosed />}
       <p>Connect a wallet, then sign one message. The wallet is only used to sign; nothing is sent and nothing costs gas.</p>
       <p className="row">
-        <button className="btn">Connect with WalletConnect</button>
+        <button className="btn" onClick={() => setMsg("WalletConnect is not set up in this build yet. Use a browser wallet.")}>Connect with WalletConnect</button>
         <button className="btn secondary" onClick={act ? run(() => act.connect()) : undefined}>Use browser wallet</button>
       </p>
       {act && state.wallet.connected && <p className="row"><button className="btn" onClick={run(() => act.derive())}>Sign the message</button><button className="btn secondary" onClick={() => act.lock()}>Lock</button></p>}
