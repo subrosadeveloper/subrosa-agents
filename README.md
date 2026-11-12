@@ -164,7 +164,7 @@ Nothing is deployed to mainnet. These steps are what the owner scripts do; run t
    prompt. A mismatched value stops with nothing sent. The signer is the Foundry keystore account `subrosa-deployer`;
    forge asks for its password at a hidden prompt.
    On testnet 46630 use `SUBROSA_ACCOUNT=subrosa-testnet-deployer` (keystore linked into `~/.foundry/keystores`).
-   Before arming, `/bin/bash scripts/deploy/doctor.sh` checks the testnet wallets read-only: each keystore and its
+   Before arming, `/bin/bash scripts/deploy/doctor.sh` (or `doctor.sh mainnet`, see "Mainnet wallet pack") checks the testnet wallets read-only: each keystore and its
    password file exist with mode 600, each opens to the address in the private wallet runbook (or `SUBROSA_WALLETS_ENV`,
    lines `<role>=0x<address>`), and each balance on 46630. It never signs or sends.
 4. Deploy. With the arm set, the same command deploys every contract that is not already live and writes
@@ -184,6 +184,32 @@ Nothing is deployed to mainnet. These steps are what the owner scripts do; run t
 
 Checks that run in the test suite: `scripts/deploy/test/` (owners are the Safe, unarmed is a dry run, a re-run skips,
 the batch holds only queue calls, apply waits for the eta, the wallet doctor). Local public CI steps: `bash scripts/ci-local.sh`.
+
+## Mainnet wallet pack
+
+The owner makes the mainnet wallets once, on his own machine. Nothing here signs, sends or reads a chain.
+
+```bash
+~/.foundry/bin/cast gas-price --rpc-url https://rpc.mainnet.chain.robinhood.com   # wei; divide by 1e9 for gwei
+/bin/bash scripts/wallets/make-pack.sh --gas-gwei 0.02 --save-password relayer
+```
+
+- One encrypted Foundry keystore per role in `~/.subrosa/mainnet-keystores/` (dir 700, files 600): deployer,
+  safe-signer-1/2/3, relayer, ops, treasury, perks. Each password is typed twice at a hidden prompt and reaches `cast`
+  only through `CAST_PASSWORD` for that call. It is written to disk only for the roles named in `--save-password`
+  (`subrosa-mainnet-<role>.password`, mode 600; the relayer service reads it as `RELAYER_PASSWORD_FILE`). Safe signers
+  cannot be saved that way. An existing keystore is never touched; a re-run makes only the missing ones.
+- The screen shows role and address only. `~/Subrosa-Wallet-Pack-<date>/` gets `wallets.md` (role, address, what it pays
+  for, ETH to fund), `wallets.pdf` when Chrome or `cupsfilter` is present, `safe-owners.txt` (the three signers of the
+  2-of-3 Safe) and `addresses.env`. None of them holds a key or password.
+- Funding: `scripts/wallets/gas-plan.txt` lists each cost as a count times a step's gas in the fork run report. ETH is
+  gas x `--gas-gwei` x `--margin` (default 3, for the L1 data fee a fork does not charge), rounded up, at least `--floor`
+  (default 0.002) for any wallet that sends.
+- The statement reporter key is made inside the enclave (`reporter/v1`); the pack lists its funding line only.
+- Check it: `/bin/bash scripts/deploy/doctor.sh mainnet` (modes, the saved-password roles open to their address,
+  balances on 4663; a missing safe-signer-2/3 keystore is a warning once it has moved to its holder).
+- Test: `/bin/bash scripts/wallets/test/test_make_pack.sh` runs it in a throwaway HOME with piped test passwords and
+  checks that no password or 32-byte hex value reaches stdout, stderr, the pack files or the PDF text.
 
 ## Publishing the public copy
 
