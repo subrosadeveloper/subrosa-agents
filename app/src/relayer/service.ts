@@ -5,7 +5,7 @@
 // from any address (docs/EXIT.md); nothing here can stop that.
 import { Hono } from "hono";
 import {
-  createPublicClient, createWalletClient, decodeErrorResult, defineChain, getAddress, http,
+  createPublicClient, createWalletClient, decodeErrorResult, defineChain, getAddress, http, keccak256,
   type Address, type Hex, type LocalAccount, type PublicClient,
 } from "viem";
 import { regionMiddleware, type RegionConfig } from "../region/index";
@@ -24,6 +24,7 @@ export interface Item {
   owner: Address; ownerNonce: bigint; deferred: boolean;
   state: State; nonce?: number; hashes: Hex[]; txHash?: Hex; block?: bigint; code?: string;
   fees?: { maxFeePerGas: bigint; maxPriorityFeePerGas: bigint }; sentAt?: number;
+  raw?: Hex; ambiguous?: boolean; attempts?: number; // r1-relayer-04: the signed bytes, kept for rebroadcast
 }
 
 export interface RelayerConfig {
@@ -171,6 +172,7 @@ export function createRelayer(cfg: RelayerConfig) {
         await pub.call({ account: from, to: cfg.factory, data });
         gas = ((await pub.estimateGas({ account: from, to: cfg.factory, data })) * 12n) / 10n;
       } catch (e) {
+        if (!isRevert(e)) throw e; // RPC trouble, not a verdict: the handler answers rpc_down (retry or self-submit)
         return { code: "sim_revert", detail: revertName(e) };
       }
       if (gas > caps[kind]) return { code: "too_costly", detail: "this action needs more gas than the relayer pays; send this signature yourself" };
@@ -195,8 +197,50 @@ export function createRelayer(cfg: RelayerConfig) {
     return "ok";
   }
 
+  // r1-relayer-04: an RPC or transport error is never a verdict on the action. The item goes back to the head of its
+  // lane and the pump backs off; only a decoded on-chain revert fails it. A broadcast is signed locally first, so its
+  // hash is known before it leaves: whatever the node answers, an ambiguous send is tracked by that hash and its nonce
+  // is never handed out again. A nonce-class answer re-reads the nonce from the chain.
+  let backoffUntil = 0, rpcFails = 0;
+  const MAX_ATTEMPTS = 40; // about 5 minutes of backoff; after that the item is failed "rpc_error" and a resubmit re-queues it
+
+  function errText(e: any): string {
+    const out: string[] = [];
+    for (let x = e, d = 0; x && d < 8; d++, x = x.cause) out.push(String(x.details ?? ""), String(x.shortMessage ?? x.message ?? ""));
+    return out.join(" | ");
+  }
+  function isTransport(e: any): boolean {
+    for (let x = e, d = 0; x && d < 8; d++, x = x.cause) {
+      if (["HttpRequestError", "TimeoutError", "SocketClosedError", "WebSocketRequestError", "UrlRequiredError"].includes(x.name)) return true;
+    }
+    return /fetch failed|ECONNREFUSED|ECONNRESET|socket|timed? ?out|network/i.test(errText(e));
+  }
+  function isRevert(e: any): boolean {
+    if (isTransport(e)) return false;
+    for (let x = e, d = 0; x && d < 8; d++, x = x.cause) {
+      const data = x.data?.data ?? x.data;
+      if (typeof data === "string" && data.startsWith("0x") && data.length >= 10) return true;
+    }
+    return /revert/i.test(errText(e));
+  }
+
+  function retryLater(it: Item, why: string): "ok" | "stop" {
+    it.attempts = (it.attempts ?? 0) + 1;
+    rpcFails++;
+    backoffUntil = now() + Math.min(10_000, 100 * 2 ** Math.min(rpcFails - 1, 7));
+    if (it.attempts >= MAX_ATTEMPTS) {
+      it.state = "failed"; it.code = "rpc_error";
+      log({ event: "failed", kind: it.kind, id: it.id, code: "rpc_error" });
+      return "ok";
+    }
+    lanes[it.lane].unshift(it);
+    log({ event: "retry", kind: it.kind, id: it.id, code: why });
+    return "stop";
+  }
+
   async function send(it: Item): Promise<"ok" | "stop"> {
     if (!wallet || !cfg.account) { lanes[it.lane].unshift(it); return "stop"; }
+    const acct = cfg.account;
     if (it.deferred) {
       // Sent unsimulated only while an earlier same-owner action is still on its way. If that action failed, or is
       // gone and the chain nonce is not ours, this signature can never land: do not burn gas on it; ask to re-sign.
@@ -204,31 +248,59 @@ export function createRelayer(cfg: RelayerConfig) {
       if (preds.some((p) => p.state === "failed")) return resign(it);
       if (!preds.some((p) => p.state === "queued" || p.state === "sent")) {
         let n: bigint;
-        try { n = await read("nonces", it.owner); } catch { lanes[it.lane].unshift(it); return "stop"; }
+        try { n = await read("nonces", it.owner); } catch { return retryLater(it, "rpc"); }
         if (n !== it.ownerNonce) return resign(it);
         it.deferred = false; // now first in line on chain: simulate like any other
       }
     }
     if (!it.deferred) {
-      try { await pub.call({ account: cfg.account.address, to: cfg.factory, data: it.data }); }
-      catch (e) { it.state = "failed"; it.code = "sim_revert"; log({ event: "failed", kind: it.kind, id: it.id, code: "sim_revert" }); return "ok"; }
+      try { await pub.call({ account: acct.address, to: cfg.factory, data: it.data }); }
+      catch (e) {
+        if (!isRevert(e)) return retryLater(it, "rpc");
+        it.state = "failed"; it.code = "sim_revert"; log({ event: "failed", kind: it.kind, id: it.id, code: "sim_revert" }); return "ok";
+      }
     }
-    const fees = await pub.estimateFeesPerGas();
-    const nonce = await nm.take(it.id);
+    let fees: { maxFeePerGas: bigint; maxPriorityFeePerGas: bigint }, nonce: number, raw: Hex;
     try {
-      const hash = await wallet.sendTransaction({ account: cfg.account, chain, to: cfg.factory, data: it.data, gas: it.gas, nonce, maxFeePerGas: fees.maxFeePerGas!, maxPriorityFeePerGas: fees.maxPriorityFeePerGas! });
-      Object.assign(it, { state: "sent", nonce, fees: { maxFeePerGas: fees.maxFeePerGas!, maxPriorityFeePerGas: fees.maxPriorityFeePerGas! }, sentAt: now(), txHash: hash });
-      it.hashes.push(hash);
+      const f = await pub.estimateFeesPerGas();
+      fees = { maxFeePerGas: f.maxFeePerGas!, maxPriorityFeePerGas: f.maxPriorityFeePerGas! };
+      nonce = await nm.take(it.id);
+    } catch { return retryLater(it, "rpc"); }
+    try {
+      raw = await acct.signTransaction!({ chainId: cfg.chainId, type: "eip1559", to: cfg.factory, data: it.data, gas: it.gas, nonce, ...fees });
+    } catch { nm.release(nonce, it.id); return retryLater(it, "sign"); }
+    const hash = keccak256(raw);
+    const markSent = (ambiguous: boolean) => {
+      Object.assign(it, { state: "sent", nonce, fees, sentAt: now(), txHash: hash, raw, ambiguous });
+      if (!it.hashes.includes(hash)) it.hashes.push(hash);
+      rpcFails = 0;
       log({ event: "sent", kind: it.kind, id: it.id, txHash: hash });
-      return "ok";
+      return "ok" as const;
+    };
+    try {
+      await pub.sendRawTransaction({ serializedTransaction: raw });
+      return markSent(false);
     } catch (e: any) {
-      nm.release(nonce, it.id);
-      if (/insufficient funds|exceeds balance|funds/i.test(String(e?.message ?? e))) {
+      const msg = errText(e);
+      const known = await pub.getTransaction({ hash }).then(() => true, () => false);
+      if (known || /already known|known transaction|already imported/i.test(msg)) return markSent(false);
+      if (/insufficient funds|exceeds balance/i.test(msg)) {
+        nm.release(nonce, it.id); nm.invalidate();
         lanes[it.lane].unshift(it);
         log({ event: "no_funds", kind: it.kind, id: it.id, code: "no_funds" });
         return "stop";
       }
-      it.state = "failed"; it.code = "send_error";
+      if (/nonce too low|nonce.*(already|used)|replacement.*underpriced|already.*nonce/i.test(msg)) {
+        // our counter is behind the chain (another sender, or an earlier send landed): re-read it, send again
+        nm.invalidate();
+        return retryLater(it, "nonce");
+      }
+      // A transport failure may have reached the node: keep the nonce, track the hash, rebroadcast the same bytes.
+      if (isTransport(e)) return markSent(true);
+      // The node answered with an error and does not know the hash: these bytes were not taken. Re-read the nonce.
+      nm.release(nonce, it.id); nm.invalidate();
+      if (/limit|rate|busy|try again|temporar|unavailable|internal|timeout|overload/i.test(msg)) return retryLater(it, "rpc");
+      it.state = "failed"; it.code = "send_error"; // refused for good (e.g. intrinsic gas): never retried blindly
       log({ event: "failed", kind: it.kind, id: it.id, code: "send_error" });
       return "ok";
     }
@@ -240,6 +312,7 @@ export function createRelayer(cfg: RelayerConfig) {
 
   async function pumpOnce(): Promise<void> {
     for (;;) {
+      if (now() < backoffUntil) return;
       const it = pick(lanes.exit.length ? true : await feeOk());
       if (!it) return;
       if ((await send(it)) === "stop") return;
@@ -251,6 +324,15 @@ export function createRelayer(cfg: RelayerConfig) {
     const p = (pumping ?? Promise.resolve()).then(pumpOnce, pumpOnce);
     pumping = p.catch(() => {});
     return p;
+  }
+
+  /** True only when the node positively answers "no receipt" for every hash of the item (an RPC error is not a no). */
+  async function nothingMined(it: Item): Promise<boolean> {
+    for (const h of it.hashes) {
+      const r = await pub.getTransactionReceipt({ hash: h }).then(() => "mined", (e: any) => (e?.name === "TransactionReceiptNotFoundError" ? "none" : "unknown"));
+      if (r !== "none") return false;
+    }
+    return true;
   }
 
   async function track(): Promise<void> {
@@ -271,13 +353,31 @@ export function createRelayer(cfg: RelayerConfig) {
         break;
       }
       if (done || !wallet || !cfg.account || it.sentAt === undefined) continue;
+      if (it.ambiguous && it.raw) {
+        // The first broadcast may not have reached the node: send the same bytes again until the node knows them.
+        if (await pub.getTransaction({ hash: it.txHash! }).then(() => true, () => false)) { it.ambiguous = false; continue; }
+        try { await pub.sendRawTransaction({ serializedTransaction: it.raw }); it.ambiguous = false; }
+        catch (e) {
+          if (/already known|known transaction|already imported/i.test(errText(e))) it.ambiguous = false;
+          else if (/nonce too low|nonce.*(already|used)/i.test(errText(e)) && (await nothingMined(it))) {
+            // Its nonce went to another of our txs and none of its own hashes mined: it never landed. Send it again.
+            Object.assign(it, { state: "queued", ambiguous: false, raw: undefined, nonce: undefined, sentAt: undefined });
+            nm.invalidate();
+            lanes[it.lane].unshift(it);
+            log({ event: "retry", kind: it.kind, id: it.id, code: "nonce" });
+          }
+        }
+        continue;
+      }
       if (now() - it.sentAt >= REPLACE_AFTER_MS) {
         const f = { maxFeePerGas: bumpFee(it.fees!.maxFeePerGas), maxPriorityFeePerGas: bumpFee(it.fees!.maxPriorityFeePerGas) };
-        nm.bind(it.nonce!, it.id); // same call only
         try {
-          const h = await wallet.sendTransaction({ account: cfg.account, chain, to: cfg.factory, data: it.data, gas: it.gas, nonce: it.nonce!, ...f });
-          it.hashes.push(h); it.fees = f; it.sentAt = now(); it.txHash = h;
+          nm.bind(it.nonce!, it.id); // same call only
+          const raw = await cfg.account.signTransaction!({ chainId: cfg.chainId, type: "eip1559", to: cfg.factory, data: it.data, gas: it.gas, nonce: it.nonce!, ...f });
+          const h = keccak256(raw);
+          it.hashes.push(h); it.fees = f; it.sentAt = now(); it.txHash = h; it.raw = raw; // tracked before it leaves
           log({ event: "replaced", kind: it.kind, id: it.id, txHash: h });
+          await pub.sendRawTransaction({ serializedTransaction: raw });
         } catch {
           it.sentAt = now(); // node refused (mined meanwhile, or underpriced); look again next round
         }
@@ -324,7 +424,16 @@ export function createRelayer(cfg: RelayerConfig) {
     const data = encodeCall(kind, args, sig);
     const id = requestId(cfg.chainId, cfg.factory, data);
     const seen = items.get(id);
-    if (seen) return c.json({ id, state: seen.state, ...(seen.txHash ? { txHash: seen.txHash } : {}) }, 202);
+    if (seen) {
+      // r1-relayer-04: an item failed only by RPC trouble, or queued but in no lane, is put back in line.
+      const lost = seen.state === "queued" && !lanes[seen.lane].includes(seen);
+      if (lost || (seen.state === "failed" && seen.code === "rpc_error")) {
+        Object.assign(seen, { state: "queued", code: undefined, attempts: 0 });
+        lanes[seen.lane].push(seen);
+        if (cfg.autoStart !== false) void pump().catch(() => {});
+      }
+      return c.json({ id, state: seen.state, ...(seen.txHash ? { txHash: seen.txHash } : {}) }, 202);
+    }
 
     // Request budgets, before any RPC read or signature recovery (r1-relayer-01/03). Exits and opens draw from
     // separate buckets; an exit that is over budget gets the self-submit hint, since the same signature works on chain.

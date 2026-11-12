@@ -10,8 +10,13 @@ export class NonceManager {
   private bound = new Map<number, string>();
   constructor(private readPending: () => Promise<number>) {}
 
+  private stale = false;
+
   async init(): Promise<void> {
-    this.next = await this.readPending();
+    const n = await this.readPending();
+    if (this.stale) for (const k of [...this.bound.keys()]) if (k >= n) this.bound.delete(k);
+    this.stale = false;
+    this.next = n;
   }
 
   /** Allocates the next nonce for `callId`. */
@@ -39,6 +44,14 @@ export class NonceManager {
       this.bound.delete(n);
       this.next = n;
     }
+  }
+
+  /** Forget the local counter: the next take() re-reads the chain's pending count. Used after any send that did not
+   *  clearly succeed or clearly fail before broadcast, so a used nonce can never be handed out again (r1-relayer-04).
+   *  Bindings at or above the new start are dropped on that read; bindings below it stay (their txs are known). */
+  invalidate(): void {
+    this.next = -1;
+    this.stale = true;
   }
 
   peek(): number {
