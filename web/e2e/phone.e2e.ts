@@ -82,3 +82,15 @@ test("exit works with the enclave and the region service down", async ({ page })
   await expect(page.getByText(/close positions only.*not needed/).first()).toBeVisible();
   expect(world.seen.some((s) => s.url.includes("enclave.e2e.test"))).toBe(true); // it tried, and the exit did not wait
 });
+
+test("RC20 exit completes with region closed: connect and derive are never gated", async ({ page }) => {
+  const world = await mockWorld(page, { regionAllowed: false });
+  await page.goto("/connect");
+  await expect(page.getByText(/Not available in your region/).first()).toBeVisible();
+  await connectAndDerive(page);
+  await runExit(page);
+  await expect(page.getByText(/Stop the agent on vault .*: done/)).toBeVisible();
+  await expect(page.getByText(/Withdraw USDG from vault .*: done/)).toBeVisible();
+  const posts = world.seen.filter((s) => s.url.endsWith("/v1/relay") && s.method === "POST").map((s) => JSON.parse(s.body));
+  expect(posts.map((p) => p.kind)).toEqual(["revoke", "withdraw"]);
+});

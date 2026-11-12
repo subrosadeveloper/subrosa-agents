@@ -47,6 +47,8 @@ export interface Opts {
   /** answer the n-th relay POST (0-based) with this error code instead of accepting it */
   relayFail?: Record<number, { status: number; code: string }>;
   usdg?: bigint;
+  /** what the region service answers (default allowed) */
+  regionAllowed?: boolean;
 }
 
 export async function mockWorld(page: Page, o: Opts = {}): Promise<Mocks> {
@@ -97,7 +99,7 @@ export async function mockWorld(page: Page, o: Opts = {}): Promise<Mocks> {
     if (u.pathname.endsWith("/reduce-only")) return reply(r, { ok: true });
     return reply(r, { ok: true, m });
   });
-  await guard("region.e2e.test", down.has("region"), async (r) => reply(r, { allowed: true }));
+  await guard("region.e2e.test", down.has("region"), async (r) => reply(r, { allowed: o.regionAllowed ?? true }));
   await guard("statements.e2e.test", down.has("statements"), async (r) => reply(r, {}, 404));
   await guard("hl.e2e.test", down.has("hl"), async (r) => reply(r, { withdrawable: "0" }));
   await guard("relayer.e2e.test", false, async (r, u, m) => {

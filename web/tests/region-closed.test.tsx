@@ -14,7 +14,8 @@ describe("R3 region closed", () => {
   it("/connect closed for a new account only", () => {
     renderAt("/connect", { ...mocks.newUser, region: "closed" });
     expect(screen.getAllByText(/Not available in your region/).length).toBeGreaterThan(0);
-    expect(screen.getByRole("button", { name: /WalletConnect/ })).toBeDisabled();
+    // RC20: the notice shows, but connect stays usable: it is the only way to derive and run the exit
+    for (const b of screen.getAllByRole("button")) expect(b).toBeEnabled();
     cleanup();
     renderAt("/connect", mocks.regionClosed);
     expect(screen.queryByText(/Not available in your region/)).toBeNull();

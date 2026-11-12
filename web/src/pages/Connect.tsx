@@ -8,6 +8,8 @@ export function Connect({ state }: { state: AppState }) {
   const act = useActions();
   const [msg, setMsg] = useState<string | null>(null);
   const run = (f: () => Promise<void>) => () => { setMsg(null); f().catch((e) => setMsg(errorText(e))); };
+  // A closed region only hides new-risk actions (Agents, Mandate, Fund). Connect and derive are never gated: they are
+  // the only way to the master keys, and the exit needs them in every region.
   const closedForNew = state.region === "closed" && state.accounts.length === 0;
   return (
     <>
@@ -15,10 +17,10 @@ export function Connect({ state }: { state: AppState }) {
       {closedForNew && <RegionClosed />}
       <p>Connect a wallet, then sign one message. The wallet is only used to sign; nothing is sent and nothing costs gas.</p>
       <p className="row">
-        <button className="btn" disabled={closedForNew}>Connect with WalletConnect</button>
-        <button className="btn secondary" disabled={closedForNew} onClick={act ? run(() => act.connect()) : undefined}>Use browser wallet</button>
+        <button className="btn">Connect with WalletConnect</button>
+        <button className="btn secondary" onClick={act ? run(() => act.connect()) : undefined}>Use browser wallet</button>
       </p>
-      {act && state.wallet.connected && <p className="row"><button className="btn" disabled={closedForNew} onClick={run(() => act.derive())}>Sign the message</button><button className="btn secondary" onClick={() => act.lock()}>Lock</button></p>}
+      {act && state.wallet.connected && <p className="row"><button className="btn" onClick={run(() => act.derive())}>Sign the message</button><button className="btn secondary" onClick={() => act.lock()}>Lock</button></p>}
       {msg && <p role="alert" className="err">{msg}</p>}
       <section aria-labelledby="sig">
         <h2 id="sig">The one signature</h2>
