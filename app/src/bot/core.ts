@@ -15,7 +15,7 @@ function throttled(chatId: number, d: BotDeps): boolean {
 function wrong(chatId: number, d: BotDeps) { const l = d.tries.get(chatId) ?? []; l.push(d.now()); d.tries.set(chatId, l); }
 
 export function describeStatus(n: number, s: LinkStatus): string {
-  const open = Object.values(s.positions).filter((v) => Math.abs(v) > 0).length;
+  const open = s.openPositions;
   const pnl = Math.round(s.pnlRounded);
   const change = pnl === 0 ? "about 0 USD" : `${pnl > 0 ? "up" : "down"} about ${Math.abs(pnl)} USD`;
   const lines = [

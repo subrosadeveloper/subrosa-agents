@@ -17,7 +17,7 @@ function stubEnclave(): EnclaveClient {
   const used = new Set<string>(); let n = 0;
   return {
     async redeem(code) { if (!code.startsWith("GOOD") || used.has(code)) return { ok: false, reason: "bad_code" }; used.add(code); return { ok: true, linkId: `stub${++n}`.padEnd(32, "0") }; },
-    async status() { return { mandate: "steady", positions: { "AAPL": 40, "NVDA": 20 }, pnlRounded: 12, killed: false, keyExpiries: [{ venue: "hl-tradexyz", daysLeft: 3 }] }; },
+    async status() { return { mandate: "steady", openPositions: 2, pnlRounded: 12, killed: false, keyExpiries: [{ venue: "hl-tradexyz", daysLeft: 3 }] }; },
     async unlink() { return true; },
   };
 }

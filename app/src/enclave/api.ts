@@ -20,6 +20,7 @@ import { AGENT_VENUES, type AgentVenue, type KeyVault } from "./vault";
 export const AUTH_WINDOW_MS = 60_000;
 export const LINK_CODE_MS = 10 * 60_000;
 export const LINK_CODE_LEN = 10;
+export const LINK_STATUS_PER_MIN = 4;
 /** No 0/O, 1/I/l: a code read off a screen and typed into Telegram must not be misread. */
 export const LINK_CODE_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
 const newLinkCode = (): string => Array.from({ length: LINK_CODE_LEN }, () => LINK_CODE_ALPHABET[randomInt(LINK_CODE_ALPHABET.length)]).join("");
@@ -249,9 +250,14 @@ export function buildApi(d: ApiDeps): Hono {
     const master = (await loadLinks()).links[c.req.param("linkId")];
     if (!master) return c.json({ error: "not_found" }, 404);
     const m = d.runner.master(master), t = now();
-    const pos = Object.fromEntries(Object.entries(positionsOf(master)).map(([s, u]) => [s, Math.round(u / 10) * 10]));
+    // RC18: a few status reads per link per minute; bulk polling of every link cannot run quietly
+    if (!win.take(`link|${c.req.param("linkId")}`, LINK_STATUS_PER_MIN, 60_000, t)) return limited(c);
+    // RC18: exactly what the bot shows. A count of open positions, never per-symbol notionals (those would let the bot
+    // host match a chat to a public venue account).
+    let openPositions = 0;
+    for (const byV of Object.values(m?.posByVenue ?? {})) for (const u of Object.values(byV)) if (Math.abs(u) > 0) openPositions++;
     const pnl = m && m.peakEquityUsd > 0 ? Math.round((m.lastEquityUsd - m.peakEquityUsd) / 10) * 10 : 0;
-    return c.json({ mandate: m?.mandate?.template ?? null, positions: pos, pnlRounded: pnl, killed: d.runner.killed(master),
+    return c.json({ mandate: m?.mandate?.template ?? null, openPositions, pnlRounded: pnl, killed: d.runner.killed(master),
       keyExpiries: expiries(master, t).map((k) => ({ venue: k.venue, daysLeft: Math.max(0, Math.floor((k.validUntilMs - t) / 86_400_000)) })) });
   });
   app.delete("/v1/links/:linkId", async (c) => {

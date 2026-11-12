@@ -17,7 +17,8 @@ export interface BotStore {
 
 export interface LinkStatus {
   mandate: string | null;
-  positions: Record<string, number>;
+  /** RC18: a count only; the enclave never sends per-symbol notionals to the bot. */
+  openPositions: number;
   pnlRounded: number;
   killed: boolean;
   keyExpiries: { venue: string; daysLeft: number }[];
