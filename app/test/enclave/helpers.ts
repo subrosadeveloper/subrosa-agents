@@ -24,12 +24,14 @@ export function testDir(tag: string): string {
   return mkdtempSync(join(root, `${tag}-`));
 }
 
-export type PlaceMode = "ok" | "reject" | "throw" | "hang";
+export type PlaceMode = "ok" | "reject" | "throw" | "hang" | "nofill";
 
 /** In-memory venue: fills every accepted order at once, tracks signed USD per market, clips reduce-only. */
 export class MockVenue implements VenueAdapter {
   pos = new Map<string, number>();
   orders: VenueOrder[] = [];
+  /** Every order that reached the venue (accepted or not), in order. */
+  placed: VenueOrder[] = [];
   cancels: string[] = [];
   attempts = 0;
   /** Per-attempt behaviour queue; when empty, `mode` applies. */
@@ -40,9 +42,11 @@ export class MockVenue implements VenueAdapter {
   async place(o: VenueOrder): Promise<PlaceResult> {
     this.attempts++;
     const m = this.script.shift() ?? this.mode;
+    this.placed.push({ ...o });
     if (m === "throw") throw new Error("venue 502");
     if (m === "hang") return new Promise(() => {});
     if (m === "reject") return { ok: false, code: "venue_error", raw: null };
+    if (m === "nofill") return { ok: true, orderId: "unfilled" }; // an IOC acknowledged with no liquidity
     const held = this.pos.get(o.market) ?? 0;
     let usd = o.usd;
     if (o.reduceOnly) {
@@ -76,7 +80,7 @@ export interface Env {
   venues: Map<string, MockVenue>; logLines: string[]; poster: VenuePoster & { calls: number };
 }
 
-export async function makeEnv(o: { sealer?: Sealer; dir?: string | null; persist?: boolean; childTif?: VenueOrder["tif"]; ioTimeoutMs?: number; equity?: number } = {}): Promise<Env> {
+export async function makeEnv(o: { sealer?: Sealer; dir?: string | null; persist?: boolean; childTif?: VenueOrder["tif"]; ioTimeoutMs?: number; equity?: number; placeMode?: PlaceMode } = {}): Promise<Env> {
   const sealer = o.sealer ?? new MemorySealer();
   const vault = await KeyVault.open(sealer);
   const log = new ReplayLog(sealer, o.dir ?? null);
@@ -90,7 +94,7 @@ export async function makeEnv(o: { sealer?: Sealer; dir?: string | null; persist
     adapters: (masterId, venue) => {
       const k = `${masterId}|${venue}`;
       let v = venues.get(k);
-      if (!v) { v = new MockVenue(venue as VenueAdapter["id"], o.equity ?? 50_000); venues.set(k, v); }
+      if (!v) { v = new MockVenue(venue as VenueAdapter["id"], o.equity ?? 50_000); if (o.placeMode) v.mode = o.placeMode; venues.set(k, v); }
       return v;
     },
   });

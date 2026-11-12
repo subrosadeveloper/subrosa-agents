@@ -19,6 +19,9 @@ export interface MarketView {
   /** Board line 79: the view comes from the market feed. A stock without a 20-day high, a holding (protect) or a
    *  multiplier then gets no new position, and a missing holding is never read as zero. Closes are never held back. */
   strict?: boolean;
+  /** r2-policy-02: posKeys with a new-risk order still queued or resting (not yet a read position). An open that is
+   *  in flight is waited on; one that is neither in flight nor read open failed, was dropped or never filled. */
+  openOrders?: string[];
 }
 
 export type Json = null | boolean | number | string | Json[] | { [k: string]: Json };
@@ -43,6 +46,12 @@ export function settleRule(r: Rule, prev: RuleState, out: { intents: Intent[]; n
   return out.intents.every((i, k) => i.reduceOnly || accepted[k]) ? out.next : prev;
 }
 
+/** r2-policy-02: a hedge open that did not take is re-sent after 1, 2, 4 ... minutes, capped at 32: bounded, never
+ *  one per tick. Each re-send is still one decision through every gate (a refused one is retried on the next tick). */
+export const REOPEN_BASE_MS = 60_000;
+export const REOPEN_MAX_MS = 32 * 60_000;
+export const reopenDelay = (n: number): number => Math.min(REOPEN_MAX_MS, REOPEN_BASE_MS * 2 ** Math.min(n, 10));
+
 export const PIECE_MAX_FRAC = 0.05; // quiet dip: largest piece, as a fraction of the weekly limit
 export const PIECE_MIN_FRAC = 0.01; // smallest piece; below this the week is treated as spent
 export const PIECE_GAP_MS = 30 * 60 * 1000;
@@ -59,6 +68,41 @@ function closeShort(venue: PerpVenue, market: string, held: number | undefined, 
   return { venue, market, side: "long", notionalUsd: size, leverage: 1, reduceOnly: true, maintMarginFrac: TEMPLATE_MMF };
 }
 
+type OpenCheck = "in_flight" | "open" | "missing";
+/** r2-policy-02: where a hedge the rule state says it holds actually stands. "open" once a short reads on its venue,
+ *  "in_flight" while a new-risk order for it is queued or resting, else "missing" (failed, dropped or unfilled). */
+function hedgeCheck(v: MarketView, venue: PerpVenue, market: string): OpenCheck {
+  if (v.openOrders?.includes(posKeyOf(venue, market))) return "in_flight";
+  return heldOn(v.positions, venue, market) < 0 ? "open" : "missing";
+}
+const posKeyOf = (venue: string, market: string) => `${venue}|${market}`;
+
+/** r2-policy-02: re-send a missing hedge open, with backoff. `filled` = it was seen open before: then flat means the
+ *  short was closed outside the agent (the user, a liquidation), and the rule stops holding it instead of re-forcing it. */
+/** Marks a hedge seen open (`filled`), so a later flat read is read as closed outside, never re-forced. */
+function markFilled(v: MarketView, s: RuleState, venue: PerpVenue, market: string): RuleState {
+  return s.filled !== true && hedgeCheck(v, venue, market) === "open" ? { ...s, filled: true, retries: 0, retryAt: 0 } : s;
+}
+
+function reopen(v: MarketView, s: RuleState, venue: PerpVenue, market: string, usd: number, extra: RuleState): { intents: Intent[]; next: RuleState } | "gone" | null {
+  const c = hedgeCheck(v, venue, market);
+  if (c !== "missing") return null;
+  if (s.filled === true) return "gone";
+  const at = typeof s.retryAt === "number" ? s.retryAt : 0;
+  if (v.nowMs < at || !(usd > 0)) return { intents: [], next: { ...s, ...extra } };
+  const n = typeof s.retries === "number" ? s.retries : 0;
+  return { intents: [open(venue, market, "short", usd)], next: { ...s, ...extra, retries: n + 1, retryAt: v.nowMs + reopenDelay(n) } };
+}
+
+/** r2-policy-02: a refused re-send still moves the backoff on (it is retried later, never every tick); a refused first
+ *  open keeps the previous state, so it is retried on the next tick (RC5). Everything else: the default settle. */
+function settleReopen(prev: RuleState, out: { intents: Intent[]; next: RuleState }, accepted: boolean[]): RuleState {
+  if (out.intents.every((i, k) => i.reduceOnly || accepted[k])) return out.next;
+  const n = out.next.retries, p = prev.retries;
+  const resend = typeof n === "number" && n > (typeof p === "number" ? p : 0);
+  return resend ? { ...prev, retries: n, retryAt: out.next.retryAt ?? 0 } : prev;
+}
+
 /** RC5: a close is level-triggered. While `closing`, the rule re-emits the reduce-only close every tick the view still
  *  shows the short on its venue, and clears `closing` only once that position reads flat. A refused, failed or dropped
  *  close is therefore retried until done. Returns null once flat (the caller then evaluates normally). */
@@ -73,23 +117,30 @@ function weekendHedge(id: string, p: WeekendHedgeParams): Rule {
     id,
     initial: () => ({ openDate: null, doneDate: null, notional: 0 }),
     obligations: (s) => (s.openDate !== null || s.closing === true ? [{ venue: p.venue, market: p.index }] : []),
+    settle: settleReopen,
     evaluate(v, s0) {
       const again = stillClosing(v, s0, p.venue, p.index);
       if (again) return { intents: [again], next: s0 };
-      const s: RuleState = s0.closing === true ? { ...s0, closing: false } : s0;
+      const s1: RuleState = s0.closing === true ? { ...s0, closing: false } : s0;
+      const s = s1.openDate !== null ? markFilled(v, s1, p.venue, p.index) : s1;
       const t = nyTime(v.nowMs);
       const openDate = s.openDate as string | null;
       if (openDate !== null) {
         // first tick of the next trading day's pre-market (04:00 ET) or later
         if (t.date > openDate && isTradingDay(t.date) && t.minutes >= 4 * 60) {
+          // r2-policy-02: a hedge that never opened (nothing read, nothing in flight) is not "taken off"
+          if (hedgeCheck(v, p.venue, p.index) === "missing") return { intents: [], next: { openDate: null, doneDate: s.doneDate, notional: 0 } };
           return { intents: [closeShort(p.venue, p.index, heldOn(v.positions, p.venue, p.index), s.notional as number)], next: { openDate: null, doneDate: s.doneDate, notional: 0, closing: true } };
         }
-        return { intents: [], next: s };
+        // r2-policy-02: until then a failed, dropped or unfilled open is re-sent (backoff); closed outside = done
+        const r = reopen(v, s, p.venue, p.index, s.notional as number, {});
+        if (r === "gone") return { intents: [], next: { openDate: null, doneDate: s.doneDate, notional: 0 } };
+        return r ?? { intents: [], next: s };
       }
       if (s.doneDate !== t.date && isLastTradingDayOfWeek(t.date) && t.minutes >= closeMinutes(t.date)) {
         const exposure = Object.values(v.stockExposureUsd).filter(finitePos).reduce((a, b) => a + b, 0);
         const usd = cents(p.hedgeRatio * exposure);
-        if (usd > 0) return { intents: [open(p.venue, p.index, "short", usd)], next: { openDate: t.date, doneDate: t.date, notional: usd } };
+        if (usd > 0) return { intents: [open(p.venue, p.index, "short", usd)], next: { openDate: t.date, doneDate: t.date, notional: usd, retryAt: v.nowMs + REOPEN_BASE_MS } };
       }
       return { intents: [], next: s };
     },
@@ -101,10 +152,12 @@ function protect(id: string, p: ProtectParams, stock: string, venue: PerpVenue):
     id,
     initial: () => ({ high: 0, hedged: false, notional: 0 }),
     obligations: (s) => (s.hedged === true || s.closing === true ? [{ venue, market: stock }] : []),
+    settle: settleReopen,
     evaluate(v, s0) {
       const again = stillClosing(v, s0, venue, stock);
       if (again) return { intents: [again], next: s0 };
-      const s: RuleState = s0.closing === true ? { ...s0, closing: false } : s0;
+      const s1: RuleState = s0.closing === true ? { ...s0, closing: false } : s0;
+      const s = s1.hedged === true ? markFilled(v, s1, venue, stock) : s1;
       const price = v.prices[stock];
       if (!finitePos(price)) return { intents: [], next: s };
       // D32: a split or reverse split changes the uiMultiplier; the high-water mark moves to the new share basis
@@ -121,6 +174,17 @@ function protect(id: string, p: ProtectParams, stock: string, venue: PerpVenue):
       // fail closed (strict view): nothing new without a 20-day high, a holding and a multiplier for this stock
       const complete = !v.strict || (finitePos(h20) && known && finitePos(mult));
       if (s.hedged) {
+        const recovered = price * 200 > high * (200 - p.dropPct) || (exposure <= 0 && (known || !v.strict));
+        // r2-policy-02: a hedge that never opened is never "taken off"; while still needed it is re-sent (backoff)
+        if (hedgeCheck(v, venue, stock) === "missing") {
+          if (recovered) return { intents: [], next: { high, hedged: false, notional: 0, ...seen } };
+          // closed outside the agent while still down: held as hedged (no re-force, no close) until it recovers
+          if (s.filled === true) return { intents: [], next: { ...s, high, ...seen } };
+        }
+        if (!recovered) {
+          const r = reopen(v, s, venue, stock, s.notional as number, { high, ...seen });
+          if (r !== null && r !== "gone") return r;
+        }
         // recovered above high x (1 - drop/2), or nothing left to protect (a holding that could not be read is not zero)
         if (price * 200 > high * (200 - p.dropPct) || (exposure <= 0 && (known || !v.strict))) {
           return { intents: [closeShort(venue, stock, heldOn(v.positions, venue, stock), s.notional as number)], next: { high, hedged: false, notional: 0, closing: true, ...seen } };
@@ -129,7 +193,7 @@ function protect(id: string, p: ProtectParams, stock: string, venue: PerpVenue):
       }
       if (complete && exposure > 0 && price * 100 <= high * (100 - p.dropPct)) {
         const usd = cents(p.coverRatio * exposure);
-        if (usd > 0) return { intents: [open(venue, stock, "short", usd)], next: { high, hedged: true, notional: usd, ...seen } };
+        if (usd > 0) return { intents: [open(venue, stock, "short", usd)], next: { high, hedged: true, notional: usd, retryAt: v.nowMs + REOPEN_BASE_MS, ...seen } };
       }
       return { intents: [], next: { ...s, high, ...seen } };
     },

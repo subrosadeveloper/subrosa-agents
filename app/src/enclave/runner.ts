@@ -310,7 +310,10 @@ export class Runner {
 
     if (m.mandate && feed) {
       const view = { nowMs, prices: feed.prices, highs20d: feed.highs20d, stockExposureUsd: feed.stockExposureUsd, positions: this.bookPositions(m), weekSpentUsd: m.weekSpentUsd,
-        ...(feed.multipliers ? { multipliers: feed.multipliers } : {}), ...(feed.strict ? { strict: true } : {}) };
+        ...(feed.multipliers ? { multipliers: feed.multipliers } : {}), ...(feed.strict ? { strict: true } : {}),
+        // r2-policy-02: new-risk orders queued or resting, so a rule waits on an open in flight and re-sends a lost one
+        openOrders: [...new Set([...m.pending.filter((p) => !p.reduceOnly).map((p) => posKey(p.venue, p.market)),
+          ...m.resting.filter((r) => !r.reduceOnly).map((r) => posKey(r.venue, this.symbolOf(m.network, r.venue, r.market)))])].sort() };
       for (const r of this.ruleSet(m)) {
         const prev = m.ruleState[r.id] ?? r.initial();
         const out = r.evaluate(view, prev);
