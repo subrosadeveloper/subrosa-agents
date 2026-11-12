@@ -57,7 +57,7 @@ export async function chainRoot(chainId: number, bookId: Hex, epoch: number): Pr
   return /^0x0+$/.test(root) ? null : root;
 }
 
-export async function loadStatements(m: Master, epoch: number, o: { chainId: number; bundle?: Bundle }): Promise<{ statement: unknown; proofOk: boolean }> {
+export async function loadStatements(m: Master, epoch: number, o: { chainId: number; bundle?: Bundle }): Promise<{ statement: unknown; proofOk: boolean; day: string }> {
   const b = o.bundle ?? (await fetchBundle(epoch));
   const secret = receiptSecretFor(m);
   const tag = keccak256(secret);
@@ -66,9 +66,9 @@ export async function loadStatements(m: Master, epoch: number, o: { chainId: num
   const root = await chainRoot(o.chainId, b.bookId, epoch);
   const ph = payloadHash(item.sealed); // recomputed from the sealed bytes, never taken from the bundle
   const proofOk = root !== null && b.root === root && verifyProof(root, leafOf(b.bookId, epoch, tag, ph), item.proof);
-  if (!proofOk) return { statement: null, proofOk: false }; // never show a statement the chain root does not vouch for
+  if (!proofOk) return { statement: null, proofOk: false, day: b.day }; // never show a statement the chain root does not vouch for
   const scalar = withRoot((r) => statementScalar(r, m.index));
   const statement = await openSealed(item.sealed, scalar);
-  return { statement, proofOk };
+  return { statement, proofOk, day: b.day };
 }
 export type { Address };

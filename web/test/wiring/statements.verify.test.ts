@@ -56,7 +56,7 @@ describe("R4 statements", () => {
     chainReturning(e.root);
     const items = bundle.items.map((i) => ({ ...i, sealed: { ...i.sealed, iv: i.sealed.iv.replace(/.$/, "A") } }));
     const r = await loadStatements(m, 7, { chainId: 31337, bundle: { ...bundle, items } });
-    expect(r).toEqual({ statement: null, proofOk: false });
+    expect(r).toEqual({ statement: null, proofOk: false, day: "2026-11-10" });
   });
   it("contracts are read for the board address", () => { expect(contractsFor(31337).board).toMatch(/^0x/); });
 });

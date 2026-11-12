@@ -16,7 +16,7 @@ export function Statements({ state }: { state: AppState }) {
         {state.statements.map((s) => (
           <li key={s.epoch} className="card">
             <h2>Epoch {s.epoch}</h2>
-            <p>Day: {s.period}. Proof: {s.proof === "verified" ? "verified" : s.proof === "pending" ? "waiting for the proof" : "failed, do not rely on this one"}.</p>
+            <p>Day: {s.period}. Proof: {s.proof === "verified" ? "verified" : s.proof === "pending" ? "not checked yet (decrypt to check it against the chain)" : "failed, do not rely on this one"}.</p>
             <p className="row">
               <button className="btn secondary" onClick={() => toggle(s.epoch)} aria-expanded={open === s.epoch}>
                 {open === s.epoch ? "Hide" : "Decrypt in browser"} epoch {s.epoch}

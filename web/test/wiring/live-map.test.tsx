@@ -6,7 +6,7 @@ import { describe, expect, it, vi } from "vitest";
 import { App } from "../../src/App";
 import { mocks } from "../../src/mocks";
 import { ActionsContext, type Actions } from "../../src/wiring/actions";
-import { keysFromStatus } from "../../src/wiring/live-map";
+import { keysFromStatus, statementRows } from "../../src/wiring/live-map";
 
 const DAY = 86_400_000, NOW = mocks.connected.nowMs;
 
@@ -56,5 +56,22 @@ describe("todo 29 gap 4: balances use each token's own decimals", () => {
       const out = await f.vaultBalances(V, [{ symbol: "TSLA", address: TSLA }, { symbol: "USDG", address: USDG }]);
       expect(out).toEqual([{ token: "TSLA", amount: "2.5" }, { token: "USDG", amount: "1000" }]);
     } finally { f._setClientForTests(null); }
+  });
+});
+
+describe("todo 29 gap 3: a verified statement reads verified", () => {
+  it("rows for posted epochs say not checked yet; a checked one carries its day and proof result", () => {
+    const rows = statementRows(12, { 12: { day: "2026-11-11", proofOk: true }, 11: { day: "2026-11-10", proofOk: false } });
+    expect(rows.map((r) => r.epoch)).toEqual([12, 11, 10, 9, 8]);
+    expect(rows[0]).toMatchObject({ period: "2026-11-11", proof: "verified" });
+    expect(rows[1]).toMatchObject({ period: "2026-11-10", proof: "failed" });
+    expect(rows[2].proof).toBe("pending");
+    expect(JSON.stringify(rows)).not.toMatch(/not opened/);
+  });
+  it("the Statements page shows the day and verified, and never 'waiting' for a posted epoch", () => {
+    page("/statements", { ...mocks.connected, statements: statementRows(3, { 3: { day: "2026-11-11", proofOk: true } }) });
+    const items = screen.getAllByRole("listitem");
+    expect(items[0].textContent).toMatch(/Day: 2026-11-11\. Proof: verified/);
+    expect(items[1].textContent).not.toMatch(/waiting|not opened/);
   });
 });

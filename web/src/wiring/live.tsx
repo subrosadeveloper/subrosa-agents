@@ -3,7 +3,7 @@
 // it can, and the exit never waits on any of them.
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { Address } from "viem";
-import type { AppState, Account, VenueKey, Statement } from "../types";
+import type { AppState, Account, VenueKey } from "../types";
 import { ActionsContext, type Actions } from "./actions";
 import { approveArcus, approveHl, setMandate } from "./approvals";
 import { enclaveCall } from "./auth";
@@ -12,7 +12,7 @@ import { service } from "./env";
 import { exitAll } from "./exit";
 import { vaultBalances, vaultsOf } from "./factory";
 import { clear, currentMasters, derive, sessionVersion, subscribeSession } from "./session";
-import { keysFromStatus, type StatusKey } from "./live-map";
+import { keysFromStatus, statementRows, type CheckedStatement, type StatusKey } from "./live-map";
 import { loadStatements } from "./statements";
 import { getWallet, injectedWallet, setWallet, subscribeWallet } from "./wallet";
 import { useSyncExternalStore } from "react";
@@ -32,6 +32,7 @@ export function LiveProvider({ children, render }: { children?: ReactNode; rende
   const [tick, setTick] = useState(0);
   const chainRef = useRef<number | null>(null);
   const bundles = useRef(new Map<number, true>());
+  const checked = useRef<Record<number, CheckedStatement>>({});
 
   const refresh = useCallback(async () => {
     const wallet = getWallet(), masters = currentMasters();
@@ -51,9 +52,7 @@ export function LiveProvider({ children, render }: { children?: ReactNode; rende
     next.region = region?.allowed === true ? "open" : "closed";
     next.relayer = relayerUrl && !health ? "down" : "up";
     if (latest?.epoch) {
-      const eps: Statement[] = [];
-      for (let e = latest.epoch; e > Math.max(0, latest.epoch - 5); e--) eps.push({ epoch: e, period: "not opened", proof: "pending", encrypted: true });
-      next.statements = eps;
+      next.statements = statementRows(latest.epoch, checked.current);
     }
     if (masters.length && chainId !== null) {
       try {
@@ -131,7 +130,10 @@ export function LiveProvider({ children, render }: { children?: ReactNode; rende
       const chainId = chainRef.current ?? (await getWallet()?.chainId());
       if (chainId === undefined) throw new Error("Connect a wallet before this.");
       bundles.current.set(epoch, true);
-      return loadStatements(m, epoch, { chainId });
+      const r = await loadStatements(m, epoch, { chainId });
+      checked.current[epoch] = { day: r.day, proofOk: r.proofOk };
+      setState((s) => ({ ...s, statements: s.statements.map((x) => (x.epoch === epoch ? { ...x, period: r.day, proof: r.proofOk ? "verified" : "failed" } : x)) }));
+      return r;
     },
   }), [state.keys]);
 
