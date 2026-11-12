@@ -103,10 +103,9 @@ jobs:
         with:
           python-version: "3.12"
       - run: python -m pip install slither-analyzer==0.11.6
-      # Fails on any High-impact finding. reentrancy-balance is excluded: AgentVault.swap and fundVenue
-      # (both nonReentrant) read balances around the adapter call on purpose and enforce minOut afterwards.
-      # Medium and lower findings are printed, not gated.
-      - run: slither . --filter-paths "test/|src/mocks/|script/" --exclude reentrancy-balance --fail-high
+      # Fails on any High-impact finding. No detector is excluded; the vault's re-measured balance checks carry inline
+      # slither-disable-next-line notes with their reason in AgentVault.sol. Medium and lower findings are printed, not gated.
+      - run: slither . --filter-paths "test/|src/mocks/|script/" --fail-high
         working-directory: contracts
 
   semgrep:
