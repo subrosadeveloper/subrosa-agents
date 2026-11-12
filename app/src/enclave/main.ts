@@ -4,7 +4,7 @@ import { HyperliquidAdapter } from "../venues/hyperliquid";
 import { ArcusAdapter } from "../venues/arcus";
 import { buildApi, httpPoster, sealTokenHashes } from "./api";
 import { loadDbip } from "../region/dbip";
-import { ConfigError, loadConfig, type EnclaveConfig } from "./config";
+import { ConfigError, loadConfig, regionCanOpen, type EnclaveConfig } from "./config";
 import type { EngineConfig } from "./engine";
 import { bindReplay, ReplayLog } from "./replay";
 import { bindRunner, Runner, type AdapterFactory, type KillSwitch } from "./runner";
@@ -27,6 +27,7 @@ async function makeSealer(c: EnclaveConfig): Promise<Sealer> {
 /** `clock` is the one place the enclave reads wall time; everything downstream takes nowMs from it (replay, R4). */
 export async function start(env: Record<string, string | undefined> = process.env, clock: () => number = () => Date.now()) {
   const c = loadConfig(env);
+  regionCanOpen(c);
   const net = c.NET;
   const sealer = await makeSealer(c);
   await sealTokenHashes(sealer, { operator: c.ENCLAVE_OPERATOR_TOKEN_SHA256, bot: c.ENCLAVE_BOT_TOKEN_SHA256 });

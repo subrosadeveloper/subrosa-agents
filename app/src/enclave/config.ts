@@ -45,6 +45,7 @@ const Schema = z.object({
   REGION_TRUSTED_PROXIES: z.string().default("").transform((s) => s.split(",").map((x) => x.trim()).filter(Boolean)),
   REGION_COUNTRY_HEADER: z.string().optional(),
   REGION_DBIP_CSV: z.string().optional(),
+  REGION_CLOSED: z.enum(["1"]).optional(),
 });
 export type EnclaveConfig = z.infer<typeof Schema>;
 
@@ -63,6 +64,14 @@ export function loadConfig(raw: Record<string, string | undefined>): EnclaveConf
   if (c.NODE_ENV === "production" && c.ENCLAVE_SEALER === "dev") throw new ConfigError("ENCLAVE_SEALER=dev refused with NODE_ENV=production");
   if (c.NET === "mainnet") mainnetGuard(c.ENCLAVE_VENUES, c.ENCLAVE_MAINNET_PROOFS);
   return c;
+}
+
+/** r2-enclave-03: the API job refuses to boot with a region gate that can never allow anyone (a silent 403 for every
+ *  user), unless REGION_CLOSED=1 says so on purpose. Exits never pass through this gate. */
+export function regionCanOpen(c: EnclaveConfig): void {
+  if (!c.ENCLAVE_JOBS.includes("api") || c.REGION_CLOSED === "1") return;
+  if (c.REGION_MODE === "header" && !c.REGION_TRUSTED_PROXIES.length) throw new ConfigError("region gate closed to everyone: REGION_MODE=header needs REGION_TRUSTED_PROXIES (or set REGION_CLOSED=1)");
+  if (c.REGION_MODE === "db" && !c.REGION_DBIP_CSV) throw new ConfigError("region gate closed to everyone: REGION_MODE=db needs REGION_DBIP_CSV (or set REGION_CLOSED=1)");
 }
 
 /**
