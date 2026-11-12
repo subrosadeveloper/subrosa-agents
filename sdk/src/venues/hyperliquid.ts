@@ -47,3 +47,25 @@ export function assertFreshAgent(addr: Address, everUsed: Set<string>) {
 /** Actions an approved agent may sign, per docs. Anything that moves funds to another address is excluded. */
 export const HL_AGENT_ACTIONS = ["order", "cancel", "cancelByCloid", "modify", "batchModify", "scheduleCancel", "updateLeverage", "updateIsolatedMargin", "twapOrder", "twapCancel"] as const;
 export const HL_USER_ONLY_ACTIONS = ["withdraw3", "usdSend", "spotSend", "sendAsset", "approveAgent", "approveBuilderFee"] as const;
+
+export const HL_SIGNATURE_CHAIN_ID = "0x66eee" as const;
+
+/** The user's exit on Hyperliquid: `withdraw3` to an L1 address, signed by the MASTER wallet only (an agent key is
+ *  rejected by the server). Returns the action to POST plus the EIP-712 payload; matches hyperliquid-python-sdk
+ *  `sign_withdraw_from_bridge_action` byte for byte. Never gated: no pause, delay or allow-list here. */
+export function withdraw3TypedData(a: { destination: Address; amountUsd: string; time: number; mainnet: boolean }) {
+  if (!/^\d+(\.\d+)?$/.test(a.amountUsd)) throw new Error("amountUsd must be a plain decimal string");
+  if (!/^0x[0-9a-fA-F]{40}$/.test(a.destination)) throw new Error("destination must be an address");
+  if (!Number.isSafeInteger(a.time) || a.time <= 0) throw new Error("time must be a ms timestamp");
+  const hyperliquidChain = a.mainnet ? "Mainnet" : "Testnet";
+  const action = { type: "withdraw3", signatureChainId: HL_SIGNATURE_CHAIN_ID, hyperliquidChain, destination: a.destination, amount: a.amountUsd, time: a.time };
+  const typedData = {
+    domain: { name: "HyperliquidSignTransaction", version: "1", chainId: Number(HL_SIGNATURE_CHAIN_ID), verifyingContract: "0x0000000000000000000000000000000000000000" as Address },
+    types: { "HyperliquidTransaction:Withdraw": [
+      { name: "hyperliquidChain", type: "string" }, { name: "destination", type: "string" },
+      { name: "amount", type: "string" }, { name: "time", type: "uint64" }] },
+    primaryType: "HyperliquidTransaction:Withdraw" as const,
+    message: { hyperliquidChain, destination: a.destination, amount: a.amountUsd, time: BigInt(a.time) },
+  };
+  return { action, typedData };
+}

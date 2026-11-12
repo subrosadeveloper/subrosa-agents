@@ -1,0 +1,351 @@
+{
+ "_recorded": "2026-11-11 testnet https://api.hyperliquid-testnet.xyz/info {\"type\":\"perpDexs\"} (first 70 of 279, fields trimmed)",
+ "data": [
+  null,
+  {
+   "name": "test",
+   "fullName": "test dex",
+   "deployer": "0x5e89b26d8d66da9888c835c9bfcc2aa51813e152"
+  },
+  {
+   "name": "unit",
+   "fullName": "unit dex",
+   "deployer": "0x888888880c61928866d8fcd1ac8655b7760b9f71"
+  },
+  {
+   "name": "scam",
+   "fullName": "Scam DEX",
+   "deployer": "0xcc16ae2ffc076d7bcd5ec3fb1e9aa5c2984133a1"
+  },
+  {
+   "name": "felix",
+   "fullName": "felix",
+   "deployer": "0x3a4ca3a93fc224c0a073d087c19ba8f0f04c7f00"
+  },
+  {
+   "name": "volmex",
+   "fullName": "volmex",
+   "deployer": "0xcd46291b3965037c3a41d448ae692c3d46451b1d"
+  },
+  {
+   "name": "angry",
+   "fullName": "angry",
+   "deployer": "0xfe636473dcb6d86bbbb6165dd4b080c2f0decc31"
+  },
+  {
+   "name": "TOON",
+   "fullName": "Platoon",
+   "deployer": "0xa48fa7d5931e9974577096f68d627ed6b39259fc"
+  },
+  {
+   "name": "VOLMEX",
+   "fullName": "Volmex Dex",
+   "deployer": "0xcd46291b3965037c3a41d448ae692c3d46451b1d"
+  },
+  {
+   "name": "test21",
+   "fullName": "test21",
+   "deployer": "0x0d20d44fbd48752241a2b18979df2424e8a5f022"
+  },
+  {
+   "name": "pluto",
+   "fullName": "pluto dex",
+   "deployer": "0xaba2e511828df235e6df4cee48377b1d1e3a33ca"
+  },
+  {
+   "name": "zigg",
+   "fullName": "zigg",
+   "deployer": "0x86ee66fced16f3f078fea4d5994e51a9f803b1cd"
+  },
+  {
+   "name": "i<3fl",
+   "fullName": "i love @frank_liquid",
+   "deployer": "0xbf5f347f2e579dd6d32d827936144d9c0a16e3b3"
+  },
+  {
+   "name": "KNETIQ",
+   "fullName": "Kinetiq Exchange",
+   "deployer": "0x2c31fa13447014cda45c848c7c799af0fae91909"
+  },
+  {
+   "name": "knetiq",
+   "fullName": "Kinetiq Exchange - KNTQ",
+   "deployer": "0x2c31fa13447014cda45c848c7c799af0fae91909"
+  },
+  {
+   "name": "ddot",
+   "fullName": "ddot link",
+   "deployer": "0xdeccf6c523a98f70d98d99a83bb26f3c918ef96a"
+  },
+  {
+   "name": "venone",
+   "fullName": "VentualsOne",
+   "deployer": "0xc65008a70f511ae0407d26022ff1516422acea94"
+  },
+  {
+   "name": "tstdex",
+   "fullName": "New Coin",
+   "deployer": "0xa9fc75f34c338f658bc0beaa57f14d675301185f"
+  },
+  {
+   "name": "vntls",
+   "fullName": "Ventuals",
+   "deployer": "0xc65008a70f511ae0407d26022ff1516422acea94"
+  },
+  {
+   "name": "oracle",
+   "fullName": "oracle test",
+   "deployer": "0x6cd2ac4d673061f19d2a2d03bcc627a421ba33d5"
+  },
+  {
+   "name": "hb",
+   "fullName": "hb test",
+   "deployer": "0x6cd2ac4d673061f19d2a2d03bcc627a421ba33d5"
+  },
+  {
+   "name": "sports",
+   "fullName": "Sports Player Perpetuals",
+   "deployer": "0x0377c1e8d5135b6bebbfe58360bd24ffa6b2b41b"
+  },
+  {
+   "name": "aura",
+   "fullName": "aura.money",
+   "deployer": "0x951f016ca7d5ee00ff97321272fb01b823f69f7b"
+  },
+  {
+   "name": "hybet",
+   "fullName": "hyperbet",
+   "deployer": "0x20d08684a310f1c5ba347620db2b91289d49620c"
+  },
+  {
+   "name": "orange",
+   "fullName": "ORANGE",
+   "deployer": "0x408bbad68a9287f6ee7458a63740df1e842fea5e"
+  },
+  {
+   "name": "sekai",
+   "fullName": "Sekai Perp DEX",
+   "deployer": "0x91882e1c2a1d70c97f1e827c1535d664e8ecd237"
+  },
+  {
+   "name": "flow",
+   "fullName": "Flow DEX",
+   "deployer": "0xa99342e38375daea493f17a88c0677e4619cb503"
+  },
+  {
+   "name": "x",
+   "fullName": "XYZ",
+   "deployer": "0xabc0d413f05d137592256cd5afb15cc807650abc"
+  },
+  {
+   "name": "t",
+   "fullName": "XYZ",
+   "deployer": "0x888d809f479371d816a4717bfed19ce71b424888"
+  },
+  {
+   "name": "sekaw",
+   "fullName": "red dex",
+   "deployer": "0x4fdbc50fdf3997f692f217a03c7c8487f99a5629"
+  },
+  {
+   "name": "gpu",
+   "fullName": "Global Compute Exchange",
+   "deployer": "0x0fbd992d4523b04418873c13920f70428cc611b3"
+  },
+  {
+   "name": "qwerty",
+   "fullName": "qwerty dex",
+   "deployer": "0xec1d879ff04e760b444a72fb84e85a662aa66e6c"
+  },
+  {
+   "name": "merrli",
+   "fullName": "merrli dex",
+   "deployer": "0xaec5233c5eb198fc4a53cda0d109173912cb7072"
+  },
+  {
+   "name": "dex",
+   "fullName": "dex-full-name",
+   "deployer": "0x95d48b97c206d373b22d1dd89e5dd733ef1b077a"
+  },
+  {
+   "name": "olvb",
+   "fullName": "onlyvibes",
+   "deployer": "0x3fbcdb10bfaf61013a0704e078b2622ad502e11e"
+  },
+  {
+   "name": "nq",
+   "fullName": "nq",
+   "deployer": "0x7e6dc901252c3eb2e7efe00bb9233de7a6b781e2"
+  },
+  {
+   "name": "fx",
+   "fullName": "hyperfx",
+   "deployer": "0x3c5db515cb0e118ec762eb46ec3bd6bfcfaab5c3"
+  },
+  {
+   "name": "nqz",
+   "fullName": "nqz",
+   "deployer": "0x726135f3c9a5d36aba614c6ea0ddb8d62abce1cc"
+  },
+  {
+   "name": "btcx",
+   "fullName": "BTC Perp Markets",
+   "deployer": "0x649204c695edb98cad13de027f2c73dd8e8f4ba8"
+  },
+  {
+   "name": "woof",
+   "fullName": "woof perpetuals",
+   "deployer": "0x1445becd8e6973ab9b13bb4358f2b7662615475e"
+  },
+  {
+   "name": "shiok",
+   "fullName": "Shiok Lah",
+   "deployer": "0x59ae97da8520624ca6a1d590a9f756e0e626650e"
+  },
+  {
+   "name": "z",
+   "fullName": "XYZ",
+   "deployer": "0xabc0d413f05d137592256cd5afb15cc807650abc"
+  },
+  {
+   "name": "hbtwo",
+   "fullName": "Hyperbolic Finance 2",
+   "deployer": "0xb89ca54070dd6e31cace090ae01dd2e3081cf974"
+  },
+  {
+   "name": "tndex",
+   "fullName": "test new dex",
+   "deployer": "0xa56bbb3ff66aab2741a5270175c7688b5366c571"
+  },
+  {
+   "name": "rrrrr",
+   "fullName": "rrrrr",
+   "deployer": "0x70d63d41768d677cb840e75a5fa6f9e739224665"
+  },
+  {
+   "name": "hbhb",
+   "fullName": "Hyperbolic Finance 3",
+   "deployer": "0x8d400a493585ab8bf5bbfac8ab5cfae370c8c3a1"
+  },
+  {
+   "name": "stocks",
+   "fullName": "redstocks",
+   "deployer": "0xcd92cb9b42b382c8c2c60ac89ab9626a222c526b"
+  },
+  {
+   "name": "nunchi",
+   "fullName": "nunchi",
+   "deployer": "0x2a1285253678490b28e81988c41147651fb420c3"
+  },
+  {
+   "name": "sqtwr",
+   "fullName": "Squaretower",
+   "deployer": "0xe9988361331483c0788960e2773c4275581e4ae8"
+  },
+  {
+   "name": "y",
+   "fullName": "XYZ",
+   "deployer": "0x599fd8d39b1a3c59d00678f5dfc24b65f8177257"
+  },
+  {
+   "name": "hypodd",
+   "fullName": "HyperOdd PEX",
+   "deployer": "0x00bd4b173c01ae09b454c7f5f3c84d8fb4519113"
+  },
+  {
+   "name": "strat",
+   "fullName": "Stratium Crypto DEX",
+   "deployer": "0xd77c6ad94901f67cd0c4c17be7253e373e1aeff5"
+  },
+  {
+   "name": "zdex",
+   "fullName": "zdex",
+   "deployer": "0xeb6b179bfd31635a387fc205f341d1fac6797327"
+  },
+  {
+   "name": "crayon",
+   "fullName": "crayon dex",
+   "deployer": "0xbb026bbcfe27b2f50106135bd0ad748c01e3f96b"
+  },
+  {
+   "name": "walao",
+   "fullName": "walao dex",
+   "deployer": "0x73b6d5a12c99b36be2a2bc4a222eb57f6a6ac90d"
+  },
+  {
+   "name": "slpy",
+   "fullName": "sleepy dex",
+   "deployer": "0x018cfad42d880dcccaad367823de1f3812cb828b"
+  },
+  {
+   "name": "tsts",
+   "fullName": "test dex",
+   "deployer": "0x0e7a5e9e957312aa160b23c757e71bb9b94b1bb4"
+  },
+  {
+   "name": "mbx",
+   "fullName": "A good dex",
+   "deployer": "0xbce0f48bf987fe3b3282d0998d1cd7d31646259e"
+  },
+  {
+   "name": "food",
+   "fullName": "A food dex",
+   "deployer": "0xdbfad792a03f743e220ed590bbbe9f1eacc29752"
+  },
+  {
+   "name": "meng",
+   "fullName": "Meong meong meong",
+   "deployer": "0x1098fe6e973aebb4475532b90cc1a5fbd1fd6e93"
+  },
+  {
+   "name": "rawr",
+   "fullName": "Rawr >w<",
+   "deployer": "0xa7be8aa539582b4aa648ae414c841648ed7ea5f6"
+  },
+  {
+   "name": "mmmg",
+   "fullName": "Meong2",
+   "deployer": "0x1098fe6e973aebb4475532b90cc1a5fbd1fd6e93"
+  },
+  {
+   "name": "msdx",
+   "fullName": "BTC Perp Markets",
+   "deployer": "0x3aa7750c828479e3437bd03fc6ac0a452e35b910"
+  },
+  {
+   "name": "wrld",
+   "fullName": "Hyperworld",
+   "deployer": "0xd5369da9173cae9d8ac8edeecd4bd24c8fd2e790"
+  },
+  {
+   "name": "hodd",
+   "fullName": "HyperOdd Leveraged Prediction Markets",
+   "deployer": "0x278ece28d584e2b29b23b2c50b47e07874dd32da"
+  },
+  {
+   "name": "xyz",
+   "fullName": "XYZ",
+   "deployer": "0x7770132f86dd4002d018edd7d348f4a0e4340777"
+  },
+  {
+   "name": "flx",
+   "fullName": "flx",
+   "deployer": "0xcee72ff7072ecf36d1084e6596f53018536f8eac"
+  },
+  {
+   "name": "nmx",
+   "fullName": "NM USDH DEX",
+   "deployer": "0x6b9891ed4bb1f034671f471667b1563bf7dc1327"
+  },
+  {
+   "name": "pyth",
+   "fullName": "Pyth Network test 1",
+   "deployer": "0x2020ac7a3ceebaf96a7f25abbf754d73942de78c"
+  },
+  {
+   "name": "msda",
+   "fullName": "MSD1 BTC Perp",
+   "deployer": "0x1636517d0920de081fc319f481edeb25b7664950"
+  }
+ ]
+}

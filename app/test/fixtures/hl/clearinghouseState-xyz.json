@@ -1,0 +1,46 @@
+{
+ "_recorded": "2026-11-11 testnet https://api.hyperliquid-testnet.xyz/info {\"type\":\"clearinghouseState\",\"user\":<an active testnet trader>,\"dex\":\"xyz\"}",
+ "data": {
+  "marginSummary": {
+   "accountValue": "183.653986",
+   "totalNtlPos": "540.35878",
+   "totalRawUsd": "724.012766",
+   "totalMarginUsed": "132.479895"
+  },
+  "crossMarginSummary": {
+   "accountValue": "51.174091",
+   "totalNtlPos": "0.0",
+   "totalRawUsd": "51.174091",
+   "totalMarginUsed": "0.0"
+  },
+  "crossMaintenanceMarginUsed": "0.0",
+  "withdrawable": "51.174091",
+  "assetPositions": [
+   {
+    "type": "oneWay",
+    "position": {
+     "coin": "xyz:TSLA",
+     "szi": "-1.417",
+     "leverage": {
+      "type": "isolated",
+      "value": 5,
+      "rawUsd": "672.838675"
+     },
+     "entryPx": "383.118",
+     "positionValue": "540.35878",
+     "unrealizedPnl": "2.520265",
+     "returnOnEquity": "0.0232120306",
+     "liquidationPx": "452.2221158047",
+     "marginUsed": "132.479895",
+     "maxLeverage": 10,
+     "cumFunding": {
+      "allTime": "0.0",
+      "sinceOpen": "0.0",
+      "sinceChange": "0.0"
+     }
+    }
+   }
+  ],
+  "time": 1794443385375
+ }
+}
