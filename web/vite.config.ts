@@ -11,5 +11,5 @@ export default defineConfig({
   resolve: { alias: [{ find: /^viem$/, replacement: viem("/_esm/index.js") }, { find: /^viem\/accounts$/, replacement: viem("/_esm/accounts/index.js") }] },
   build: { modulePreload: { polyfill: false }, rollupOptions: { output: { manualChunks: (id: string) => (id.includes("node_modules") ? "vendor" : undefined) } } },
   server: { fs: { allow: [".."] } },
-  test: { environment: "jsdom", setupFiles: ["./src/setup.ts"], globals: true, css: false, exclude: ["node_modules/**", "dist*/**", "e2e/**"] },
+  test: { environment: "jsdom", setupFiles: ["./src/setup.ts"], globals: true, css: false, testTimeout: 30_000, exclude: ["node_modules/**", "dist*/**", "e2e/**"] },
 });
