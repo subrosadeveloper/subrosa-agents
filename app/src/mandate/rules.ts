@@ -138,6 +138,7 @@ function weekendHedge(id: string, p: WeekendHedgeParams): Rule {
       const c = closingStep(v, s0, id, p.venue, p.index);
       if (c) return c;
       const s = closed(s0);
+      if (!fresh(v, p.venue)) return { intents: [], next: s }; // stale book: no open, re-send, give-up or take-off
       const t = nyTime(v.nowMs);
       const openDate = s.openDate as string | null;
       if (openDate !== null) {
@@ -165,6 +166,7 @@ function protect(id: string, p: ProtectParams, stock: string, venue: PerpVenue):
       const c = closingStep(v, s0, id, venue, stock);
       if (c) return c;
       const s = closed(s0);
+      if (!fresh(v, venue)) return { intents: [], next: s }; // stale book: no open, re-send, give-up or recovery
       const price = v.prices[stock];
       if (!finitePos(price)) return { intents: [], next: s };
       // D32: a split or reverse split changes the uiMultiplier; the high-water mark moves to the new share basis

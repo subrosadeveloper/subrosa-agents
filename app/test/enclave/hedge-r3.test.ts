@@ -83,4 +83,16 @@ describe("r3-r3_runner_policy-02 a failed venue read makes no hedge or recovery 
     expect(hl.orders.filter((o) => !o.reduceOnly).length).toBe(1); // never a second short
     expect(Object.values(env.runner.master(m)!.ruleState).every((s) => s.hedged === false)).toBe(true);
   });
+
+  test("a drop seen only while the venue read fails decides nothing: no try is spent, the hedge opens once reads return", async () => {
+    const { env, m, hl } = await protect({ coverRatio: 1, exposure: 2_000 });
+    hl.readFails = true;
+    env.feeds.snap = { ...env.feeds.snap, prices: { NVDA: 89 } };
+    for (let i = 1; i <= 6; i++) await env.runner.tick(T0 + i * MIN);
+    expect((await opens(env)).length).toBe(0); // no decision at all on a stale book
+    hl.readFails = false;
+    for (let i = 7; i <= 12; i++) await env.runner.tick(T0 + i * MIN);
+    expect(hl.pos.get(NVDA)).toBe(-2_000);
+    expect(env.runner.hedgeNotices(m)).toEqual([]);
+  });
 });

@@ -86,4 +86,19 @@ describe("R4 protect", () => {
     r = propose(rules, view(T0 + 2 * MIN, { prices: { NVDA: 94, TSLA: 95 }, stockExposureUsd: { NVDA: 1000, TSLA: 1000 }, ...venue.view() }), r.state);
     expect(r.intents.map((i) => i.market)).toEqual(["TSLA"]);
   });
+
+  test("r3-r3_runner_policy-02: a stale venue holds the hedge; recovery is decided on the next fresh read", () => {
+    const m = parseMandate("protect", { dropPct: 10, stocks: ["NVDA"] }, T0);
+    const rules = compile(m);
+    const venue = new SimVenue(rules);
+    let r = propose(rules, view(T0, { prices: { NVDA: 100 }, stockExposureUsd: { NVDA: 8000 } }), {});
+    r = propose(rules, view(T0 + MIN, { prices: { NVDA: 89 }, stockExposureUsd: { NVDA: 8000 } }), r.state);
+    venue.fill(r.intents);
+    const stale = r.intents[0]!.venue;
+    r = propose(rules, view(T0 + 2 * MIN, { prices: { NVDA: 99 }, stockExposureUsd: { NVDA: 8000 }, positions: {}, own: {}, stale: [stale] }), r.state);
+    expect(r.intents).toEqual([]);
+    expect(Object.values(r.state)[0]!.hedged).toBe(true);
+    r = propose(rules, view(T0 + 3 * MIN, { prices: { NVDA: 99 }, stockExposureUsd: { NVDA: 8000 }, ...venue.view() }), r.state);
+    expect(r.intents).toMatchObject([{ reduceOnly: true, side: "long", notionalUsd: 4000 }]);
+  });
 });

@@ -432,7 +432,9 @@ export class Runner {
     if (m.mandate && feed) {
       const view = { nowMs, prices: feed.prices, highs20d: feed.highs20d, stockExposureUsd: feed.stockExposureUsd, positions: this.bookPositions(m), weekSpentUsd: m.weekSpentUsd,
         ...(feed.multipliers ? { multipliers: feed.multipliers } : {}), ...(feed.strict ? { strict: true } : {}),
-        own: this.ownView(m) };
+        own: this.ownView(m),
+        // r3-r3_runner_policy-02: venues not read this tick; a hedge rule makes no decision from their stale book
+        stale: venues.filter((v) => readFailed[v] || expired[v]).sort() };
       for (const r of this.ruleSet(m)) {
         const prev = m.ruleState[r.id] ?? r.initial();
         const out = r.evaluate(view, prev);
