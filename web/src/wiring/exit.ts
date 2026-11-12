@@ -7,7 +7,7 @@ import { isAddress, type Address, type Hex } from "viem";
 import { revokeTypedData, withdrawTypedData } from "../../../sdk/src/vault";
 import { withdraw3TypedData } from "../../../sdk/src/venues/hyperliquid";
 import { ChainMismatch, contractsFor, tokensFor } from "./contracts";
-import { callData, ownerNonce, tokenBalance, vaultsOf } from "./factory";
+import { callData, ownerNonce, publicClient, tokenBalance, vaultsOf } from "./factory";
 import { hlApi, hlMainnet } from "./env";
 import { relay, track, type RelayResult } from "./relayer";
 import { enclaveCall } from "./auth";
@@ -24,6 +24,8 @@ export interface ExitDeps {
   relay(kind: "withdraw" | "revoke", args: Record<string, unknown>, sig: Hex): Promise<RelayResult>;
   track(id: string): Promise<RelayResult>;
   selfSend(chainId: number, kind: "withdraw" | "revoke", args: Record<string, unknown>, sig: Hex): Promise<Hex>;
+  /** Waits until the transaction is mined and says whether it succeeded. Throws when no receipt arrives in time. */
+  receipt(chainId: number, hash: Hex): Promise<"success" | "reverted">;
   /** Best effort: ask the enclave to stop opening risk. Exit proceeds whatever this does. */
   reduceOnly(m: Master): Promise<void>;
   hlWithdrawable(master: Address): Promise<string>;
@@ -44,6 +46,7 @@ export interface ExitOpts {
 
 export const LINKAGE_WARNING = "Sending it yourself pays gas from your connected wallet, which links that wallet to this account on chain.";
 const TTL_S = 3600;
+const RECEIPT_TIMEOUT_MS = 180_000;
 const short = (a: string) => `${a.slice(0, 6)}...${a.slice(-4)}`;
 
 const defaults: ExitDeps = {
@@ -53,6 +56,9 @@ const defaults: ExitDeps = {
     if (!w) throw new Error("connect a wallet to send it yourself");
     if ((await w.chainId()) !== chainId) await w.switchChain(chainId);
     return w.sendTransaction({ to: contractsFor(chainId).factory, data: callData(kind, args, sig) });
+  },
+  async receipt(_chainId, hash) {
+    return (await publicClient().waitForTransactionReceipt({ hash, timeout: RECEIPT_TIMEOUT_MS, pollingInterval: 2000 })).status;
   },
   async reduceOnly(m) {
     // five seconds at most: a slow or dead enclave must never hold up the exit
@@ -99,7 +105,12 @@ export async function* exitAll(ms: Master[], opts: ExitOpts): AsyncGenerator<Exi
   let stalled = false;
   const send = async (kind: "withdraw" | "revoke", args: Record<string, unknown>, sig: Hex): Promise<{ ok: boolean; detail?: string; canSelf?: boolean; tx?: Hex }> => {
     if (opts.selfSubmit) {
-      try { return { ok: true, tx: await d.selfSend(ch, kind, args, sig) }; } catch (e) { return { ok: false, detail: (e as Error).message }; }
+      // Broadcast is not done: wait for the receipt, and report a revert or a missing receipt as not done.
+      let tx: Hex;
+      try { tx = await d.selfSend(ch, kind, args, sig); } catch (e) { return { ok: false, detail: (e as Error).message, canSelf: true }; }
+      let st: "success" | "reverted";
+      try { st = await d.receipt(ch, tx); } catch { return { ok: false, tx, canSelf: true, detail: "Sent, but not confirmed yet. Check it in your wallet before you run the exit again." }; }
+      return st === "success" ? { ok: true, tx } : { ok: false, tx, canSelf: true, detail: "The chain rejected this call. Nothing moved. Run the exit again to sign it fresh." };
     }
     // Any relayer refusal, failure or timeout offers "send it myself": the user's own wallet is always a way out, and
     // an exit the relayer accepted but never mined must not leave the user waiting on our service.
@@ -120,15 +131,24 @@ export async function* exitAll(ms: Master[], opts: ExitOpts): AsyncGenerator<Exi
   for (const a of lookupFailed) yield { id: `lookup:${a}`, group: "vault", label: `Find the accounts of ${short(a)}`, status: "failed", detail: "The chain could not be read." };
 
   const deadline = () => BigInt(Math.floor(d.nowMs() / 1000) + TTL_S);
+  // Per-owner nonce: the chain value, but never below the one after our own last confirmed action, so a lagging RPC
+  // read after a mined step cannot hand out a used nonce.
+  const nextNonce = new Map<string, bigint>();
+  const nonceFor = async (owner: Address) => {
+    const chain = await d.nonce(ch, owner), mine = nextNonce.get(owner.toLowerCase());
+    return mine !== undefined && mine > chain ? mine : chain;
+  };
+  const used = (owner: Address, n: bigint) => nextNonce.set(owner.toLowerCase(), n + 1n);
 
   // (1) revokeBySig for every vault
   for (const { m, vault } of found) {
     const id = `revoke:${vault}`, label = `Stop the agent on vault ${short(vault)}`;
     yield { id, group: "vault", label, status: "running" };
     try {
-      const nonce = await d.nonce(ch, m.address), dl = deadline();
+      const nonce = await nonceFor(m.address), dl = deadline();
       const sig = await masterSigner(m).signTypedData(revokeTypedData(c.factory, ch, vault, nonce, dl) as never);
       const r = await send("revoke", { vault, deadline: dl }, sig);
+      if (r.ok) used(m.address, nonce);
       yield { id, group: "vault", label, status: r.ok ? "ok" : "failed", detail: r.detail, canSelfSubmit: r.canSelf, txHash: r.tx };
     } catch (e) { yield { id, group: "vault", label, status: "failed", detail: (e as Error).message }; }
   }
@@ -142,9 +162,10 @@ export async function* exitAll(ms: Master[], opts: ExitOpts): AsyncGenerator<Exi
       if (amount === 0n) continue;
       yield { id, group: "vault", label, status: "running" };
       try {
-        const nonce = await d.nonce(ch, m.address), dl = deadline();
+        const nonce = await nonceFor(m.address), dl = deadline();
         const sig = await masterSigner(m).signTypedData(withdrawTypedData(c.factory, ch, vault, t.address, opts.destination, amount, nonce, dl) as never);
         const r = await send("withdraw", { vault, token: t.address, to: opts.destination, amount, deadline: dl }, sig);
+        if (r.ok) used(m.address, nonce);
         yield { id, group: "vault", label, status: r.ok ? "ok" : "failed", detail: r.detail, canSelfSubmit: r.canSelf, txHash: r.tx };
       } catch (e) { yield { id, group: "vault", label, status: "failed", detail: (e as Error).message }; }
     }

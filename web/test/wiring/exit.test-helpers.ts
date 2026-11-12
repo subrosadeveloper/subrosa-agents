@@ -14,13 +14,14 @@ export async function world(chainId = 31337) {
   const tokens = tokensFor(chainId === 1 ? 31337 : chainId);
   const vaults: Record<string, Address[]> = Object.fromEntries(ms.map((m, i) => [m.address, [`0x${(i + 1).toString(16).padStart(40, "a")}` as Address]]));
   const log: string[] = [];
-  const deps = (over: Partial<ExitDeps> = {}): Partial<ExitDeps> => ({
+  const deps = (over: Partial<ExitDeps> & Record<string, unknown> = {}): Partial<ExitDeps> => ({
     vaultsOf: async (_c, o) => vaults[o] ?? [],
     balance: async (t) => (t === c.usdg ? 5_000_000n : 0n),
     nonce: async () => 0n,
     relay: vi.fn(async (kind) => { log.push(`relay:${kind}`); return { ok: true, id: "0x1", state: "mined" as const, txHash: ("0x" + "11".repeat(32)) as Hex }; }),
     track: async () => ({ ok: true }),
     selfSend: vi.fn(async (_c, kind) => { log.push(`self:${kind}`); return ("0x" + "22".repeat(32)) as Hex; }),
+    receipt: async () => "success" as const,
     reduceOnly: async () => { log.push("reduce"); },
     hlWithdrawable: async () => "12.5",
     hlWithdraw: async () => { log.push("hl"); },
