@@ -11,7 +11,7 @@ import { recoverMessageAddress } from "viem";
 import { buildApi } from "../../src/enclave/api";
 import { sha256Hex } from "../../src/enclave/canon";
 import { DEFAULT_LIMITS, keyedBudgetWorstCase } from "../../src/enclave/limits";
-import { addMaster, makeEnv, newUser, testClock, TEST_REGION, TEST_T0 } from "./helpers";
+import { addMaster, approve, makeEnv, newUser, testClock, TEST_REGION, TEST_T0 } from "./helpers";
 
 const KEY = "0x" + "7c".repeat(32);
 const OWNER_KEY = "0x" + "3d".repeat(32);
@@ -43,7 +43,12 @@ async function setup() {
     if (key) headers["x-subrosa-mac"] = mac(key, `POST\n${full}\n${sha256Hex(raw)}\n${t}\n${sig}`);
     return new Request(`http://enclave${full}`, { method: "POST", body: raw, headers });
   };
-  const register = async (u: any, ip: string, body: unknown) => send(ip, await signed(u, "agents", body, null));
+  // todo 30: a key is in force only for a master with a live agent, so a master registered with a key is approved too
+  const register = async (u: any, ip: string, body: unknown) => {
+    const r = await send(ip, await signed(u, "agents", body, null));
+    if ((body as any).reqKey && r.status === 200) await approve(env, u.address, t);
+    return r;
+  };
   const junk = (u: any, ip: string, k: number, key: string | null) => {
     const raw = JSON.stringify({ on: true }), full = `/v1/masters/${u.address.toLowerCase()}/reduce-only`, sig = junkSig(k);
     const headers: Record<string, string> = { "content-type": "application/json", "x-subrosa-ts": String(t), "x-subrosa-sig": sig };

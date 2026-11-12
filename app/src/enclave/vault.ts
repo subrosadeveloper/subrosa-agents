@@ -59,7 +59,10 @@ export class KeyVault {
     return v;
   }
 
+  /** Counts every change to the index (todo 30: the API re-checks its key slots only after one). */
+  version = 0;
   private async persist(): Promise<void> {
+    this.version++;
     this.idx.used = [...this.used];
     await this.sealer.seal("vault/index", utf8(JSON.stringify(this.idx)));
   }
@@ -88,6 +91,15 @@ export class KeyVault {
   hasActive(masterId: string): boolean {
     for (const v of AGENT_VENUES) if (this.idx.agents[keyOf(masterId, v)]?.active) return true;
     return false;
+  }
+  /** Todo 30: the latest expiry among this master's approved, unexpired agents on `venues`; 0 when it has none. */
+  liveUntil(masterId: string, venues: readonly AgentVenue[], nowMs: number): number {
+    let until = 0;
+    for (const v of venues) {
+      const r = this.idx.agents[keyOf(masterId, v)];
+      if (r?.active && r.validUntilMs !== null && r.validUntilMs > nowMs && r.validUntilMs > until) until = r.validUntilMs;
+    }
+    return until;
   }
   /** The pending (not yet approved) request for this venue, if any. */
   pendingRecord(masterId: string, venue: string): AgentRecord | undefined {

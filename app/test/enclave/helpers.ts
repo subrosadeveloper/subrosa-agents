@@ -116,6 +116,11 @@ export async function addMaster(env: Env, nowMs: number, template: TemplateId, p
   return id;
 }
 
+/** Todo 30: the venue accepted the approval for the agent this master asked for at /agents (it is live from now). */
+export async function approve(env: Env, master: string, nowMs: number, venue: AgentVenue = "hl-tradexyz"): Promise<void> {
+  await env.vault.activate(master.toLowerCase(), venue, nowMs + 30 * DAY);
+}
+
 export function venueOf(env: Env, master: string, venue: AgentVenue = "hl-tradexyz"): MockVenue {
   const v = env.venues.get(`${master.toLowerCase()}|${venue}`);
   if (!v) throw new Error("venue not created yet (run a tick first)");

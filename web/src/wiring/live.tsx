@@ -76,10 +76,10 @@ export function LiveProvider({ children, render }: { children?: ReactNode; rende
       for (const a of next.accounts) {
         try {
           const m = masters[a.index];
-          const s = await enclaveCall<{ killed: boolean; mandateHash: string | null; nextRunAt: number | null; keys?: StatusKey[] }>(m, "GET", `/v1/masters/${m.address.toLowerCase()}/status`);
+          const s = await enclaveCall<{ killed: boolean; mandateHash: string | null; nextRunAt: number | null; keys?: StatusKey[]; requestKey?: string }>(m, "GET", `/v1/masters/${m.address.toLowerCase()}/status`);
           next.killSwitch ||= s.killed;
           if (s.mandateHash) next.mandate = { template: "Saved", summary: "A mandate is set.", perOrderUsd: limits.current.perOrderUsd, grossUsd: limits.current.grossUsd };
-          keys.push(...keysFromStatus(a.index, s.keys));
+          keys.push(...keysFromStatus(a.index, s.keys, s.requestKey));
         } catch { /* enclave down */ }
       }
       next.keys = keys;

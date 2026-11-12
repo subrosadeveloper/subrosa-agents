@@ -82,7 +82,13 @@ export interface ApiDeps {
   schedule?: (fn: () => void, ms: number) => void;
   /** EIP-191 recovery (viem by default); tests inject a counting wrapper to prove junk never reaches it. */
   recover?: (a: { message: string; signature: `0x${string}` }) => Promise<string>;
+  /** Todo 30: alert lines (console.log by default). Never given a key, a signature or a master address. */
+  logLine?: (s: string) => void;
 }
+/** Todo 30: the venues whose live agent earns a key slot: the venue itself accepted the user's signed approval.
+ *  rhc-spot is left out on purpose: its activation is posted nowhere, so it would cost a stranger nothing. */
+export const SLOT_VENUES: readonly AgentVenue[] = ["hl-tradexyz", "arcus"];
+export type RequestKeyState = "armed" | "pending" | "not-armed";
 
 /** Todo 25: the request MAC, constant-time. `key` is the master's request key, `mac` the header (64 lowercase hex). */
 export function macOk(key: Buffer, msg: string, mac: string): boolean {
@@ -164,26 +170,116 @@ export function buildApi(d: ApiDeps): Hono {
     if (await d.sealer.has(REQ_KEYS)) for (const [m, k] of Object.entries(JSON.parse(fromUtf8(await d.sealer.unseal(REQ_KEYS))) as Record<string, string>)) out.set(m, Buffer.from(k, "hex"));
     return out;
   })().catch((e) => { reqKeysP = null; throw e; }));
-  // EV-1s (todo 28): at most keyedMastersMax masters hold a key, so the per-master failure budgets sum to a fixed
-  // total with no shared gate on recoveries (arithmetic in limits.ts). Worst case of this cap: a stranger registers
-  // masters until it is full. No existing keyed master is touched by that. A key is taken back only from a master
-  // with nothing to brake (no active agent, no runner state) and past the pending window, so never from an owner who
-  // has an agent or is mid-setup; failing that, the newcomer stays unkeyed (the unkeyed rules, its call still works).
-  const keyedAt = new Map<string, number>(); // in memory: after a restart every key counts as old (pendings are gone too)
-  const setReqKey = async (m: string, hex: string, t: number) => {
-    const keys = await reqKeys();
-    if (!keys.has(m) && keys.size >= lim.keyedMastersMax) {
-      let spare: string | null = null;
-      for (const k of keys.keys()) if (!live(k) && t - (keyedAt.get(k) ?? -Infinity) > lim.pendingTtlMs) { spare = k; break; }
-      if (!spare) return;
-      keys.delete(spare); keyedAt.delete(spare);
-    }
-    keys.set(m, Buffer.from(hex.slice(2), "hex"));
-    keyedAt.set(m, t);
-    const o: Record<string, string> = {};
-    for (const [k, v] of keys) o[k] = v.toString("hex");
-    await d.sealer.seal(REQ_KEYS, utf8(JSON.stringify(o)));
+  // EV-1t (todo 30): key slots. `reqKeys()` (sealed) is the slot table: master -> key, at most keyedMastersMax.
+  //   Who can hold a slot: only a master with a live agent on a SLOT_VENUES venue (approved there, not expired).
+  //   What it costs: that funded, venue-approved account, for as long as the slot is held.
+  //   Whose requests a held slot can delay: nobody's. A master without one keeps the unkeyed rules and is told so.
+  //   What frees a slot: only its own master losing its live agent. There is no age and no reclaim by anyone else.
+  // `staged` (memory): a key sent at /agents by a master with no live agent yet, kept for pendingTtlMs like the
+  // pending approval it came with. It holds no slot, has no cap (so there is nothing to fill) and changes no request's
+  // cost or order: such a master is unkeyed until its agent is live.
+  // `inLine` (memory): live masters whose key found every slot held by another live agent, in arrival order.
+  //   Who can enter: only a master with a live agent. Whose requests it delays: nobody's.
+  const slotUntil = (m: string, t: number): number => d.vault.liveUntil(m, SLOT_VENUES, t);
+  const staged = new Map<string, { key: Buffer; atMs: number }>(); // insertion order is age order (a re-send moves to the back)
+  const inLine = new Map<string, Buffer>();
+  const logLine = d.logLine ?? ((x: string) => console.log(x));
+  // The slot table is sealed in the background, one write at a time and always the latest state. A request never
+  // waits for it (only /agents and /agents/active do, for their own key), so who is keyed never depends on disk speed.
+  let slotsDirty = false, sealing: Promise<void> | null = null;
+  const sealSlots = (keys: Map<string, Buffer>): Promise<void> => {
+    slotsDirty = true;
+    return (sealing ??= (async () => {
+      try {
+        while (slotsDirty) {
+          slotsDirty = false;
+          const o: Record<string, string> = {};
+          for (const [k, v] of keys) o[k] = v.toString("hex");
+          await d.sealer.seal(REQ_KEYS, utf8(JSON.stringify(o)));
+        }
+      } catch { logLine("ALERT request_key_seal_failed: the key slot table was not saved; it is retried on the next change"); }
+      finally { sealing = null; }
+    })());
   };
+  // A full table is re-checked only after the vault changed or the earliest slot expiry passed, so a request naming a
+  // waiting master costs one comparison here, not a scan. Nothing is throttled: when a slot can be free, it is found.
+  let sweptVersion = -1, sweptFrom = 0, sweptUntil = 0;
+  const sweep = (keys: Map<string, Buffer>, t: number): boolean => {
+    if (d.vault.version === sweptVersion && t >= sweptFrom && t < sweptUntil) return false;
+    let freed = false, next = Infinity;
+    for (const k of keys.keys()) {
+      const u = slotUntil(k, t);
+      if (u === 0) { keys.delete(k); freed = true; } else if (u < next) next = u;
+    }
+    for (const k of inLine.keys()) if (slotUntil(k, t) === 0) inLine.delete(k);
+    sweptVersion = d.vault.version; sweptFrom = t; sweptUntil = next;
+    return freed;
+  };
+  /** Gives free slots to waiting live masters, first come first served. Returns true when the table changed. */
+  const settle = (keys: Map<string, Buffer>, t: number): boolean => {
+    let changed = false;
+    if (keys.size >= lim.keyedMastersMax && inLine.size > 0) changed = sweep(keys, t);
+    while (keys.size < lim.keyedMastersMax && inLine.size > 0) {
+      const [w, key] = inLine.entries().next().value as [string, Buffer];
+      inLine.delete(w);
+      if (slotUntil(w, t) === 0) continue;
+      keys.set(w, key); changed = true; sweptVersion = -1;
+    }
+    return changed;
+  };
+  /** A live master's key asks for a slot (no await inside: two requests can never both take the last slot).
+   *  "armed" when it holds one now; else it waits in line and one alert line is logged. */
+  const arm = (keys: Map<string, Buffer>, m: string, key: Buffer, t: number): RequestKeyState => {
+    staged.delete(m);
+    if (keys.has(m)) { // a rotation: same slot
+      if (!keys.get(m)!.equals(key)) { keys.set(m, key); void sealSlots(keys); }
+      return "armed";
+    }
+    const wasWaiting = inLine.has(m);
+    inLine.set(m, key); // a re-send keeps its place in line (Map.set on an existing key does not reorder)
+    if (settle(keys, t)) void sealSlots(keys);
+    if (keys.has(m)) return "armed";
+    if (!wasWaiting) logLine(`ALERT request_key_not_armed: every key slot is held by a live agent (slots ${keys.size}/${lim.keyedMastersMax}, waiting ${inLine.size})`);
+    return "not-armed";
+  };
+  /** The request key of a master that holds a slot now (O(1) unless a slot changes hands). */
+  const slotKey = async (m: string, t: number): Promise<Buffer | undefined> => {
+    const keys = await reqKeys();
+    const k = keys.get(m);
+    const liveNow = slotUntil(m, t) > 0;
+    if (k) {
+      if (liveNow) return k;
+      keys.delete(m); settle(keys, t); void sealSlots(keys); // its agent is gone: the slot is free at once
+      return undefined;
+    }
+    if (!liveNow) return undefined;
+    const st = staged.get(m);
+    if (st) return arm(keys, m, st.key, t) === "armed" ? keys.get(m) : undefined; // its agent just went live
+    if (inLine.has(m) && settle(keys, t)) { void sealSlots(keys); return keys.get(m); }
+    return undefined;
+  };
+  /** /agents: stores the key. Never refreshes anything a slot depends on. */
+  const setReqKey = async (m: string, hex: string, t: number): Promise<RequestKeyState> => {
+    const key = Buffer.from(hex.slice(2), "hex");
+    const keys = await reqKeys();
+    for (const [k, v] of staged) { if (t - v.atMs <= lim.pendingTtlMs) break; staged.delete(k); }
+    if (slotUntil(m, t) > 0) { const r = arm(keys, m, key, t); await sealing; return r; }
+    staged.delete(m); staged.set(m, { key, atMs: t });
+    // no live agent yet: nothing is armed. Say now whether a slot would be free, so the page never has to guess.
+    if (keys.size >= lim.keyedMastersMax && sweep(keys, t)) { settle(keys, t); void sealSlots(keys); }
+    return keys.size + inLine.size >= lim.keyedMastersMax ? "not-armed" : "pending";
+  };
+  /** /agents/active: the agent is live now, so a staged key asks for its slot. */
+  const armStaged = async (m: string, t: number): Promise<RequestKeyState | null> => {
+    const keys = await reqKeys();
+    const st = staged.get(m);
+    if (!st || slotUntil(m, t) === 0) return null;
+    const r = arm(keys, m, st.key, t);
+    await sealing;
+    return r;
+  };
+  const requestKeyState = async (m: string, t: number): Promise<RequestKeyState | "none"> =>
+    (await slotKey(m, t)) ? "armed" : slotUntil(m, t) > 0 ? "not-armed" : staged.has(m) ? "pending" : "none";
   const recover = d.recover ?? ((a: { message: string; signature: `0x${string}` }) => recoverMessageAddress(a));
   const preAuthTake = (c: Context, t: number): boolean => {
     const ip = ipOf(c);
@@ -198,8 +294,9 @@ export function buildApi(d: ApiDeps): Hono {
   app.use("/v1/masters/:master/*", async (c, next) => {
     const master = (c.req.param("master") ?? "").toLowerCase();
     if (!isAddress(master)) return c.json({ error: "unauthorized" }, 401);
-    // a master with a request key is judged by its MAC (below), never by budgets strangers can spend
-    const keyed = (await reqKeys()).get(master);
+    // a master holding a key slot (todo 30: it has a live agent) is judged by its MAC (below), never by budgets
+    // strangers can spend; a stored key with no live agent behind it changes nothing here
+    const keyed = await slotKey(master, now());
     const isLive = live(master) || !!keyed;
     if (!isLive && !preAuthTake(c, now())) return limited(c);
     c.set("liveMaster" as never, isLive as never);
@@ -365,8 +462,9 @@ export function buildApi(d: ApiDeps): Hono {
       if (reqKey) {
         // EV-1s: budget left -> straight to recovery, whatever any other master or address is doing. Spent (by this
         // master's key holder alone) -> its own queue; never refused for the ring being busy, only its own overflow.
+        // EV-5 (todo 30): every fast recovery, success or failure, also counts in this master's own window first.
         const kf = keyedFailKey(m);
-        if (win.take(kf, lim.recoverFailsPerKeyedMasterPerMin, 60_000, t)) reserved = [[kf, lim.recoverFailsPerKeyedMasterPerMin]];
+        if (win.take(`kr|${m}`, lim.recoveriesPerKeyedMasterPerMin, 60_000, t) && win.take(kf, lim.recoverFailsPerKeyedMasterPerMin, 60_000, t)) reserved = [[kf, lim.recoverFailsPerKeyedMasterPerMin]];
         else {
           if (!(await keyedLane(m))) return limited(c);
           if (Math.abs(now() - ts) > AUTH_WINDOW_MS) return c.json({ error: "unauthorized" }, 401);
@@ -374,6 +472,9 @@ export function buildApi(d: ApiDeps): Hono {
       } else {
         // a live master without a request key (approved before todo 25, or past keyedMastersMax): the pre-auth tiers
         // and its (client, master) budget; past any of them, the slow lane.
+        // No per-master recovery window here (EV-5 is for slot holders only): without a MAC a window could not tell
+        // the owner from a stranger, so either a stranger could fill it or the owner's own successes would push its
+        // next brake into the lane strangers share (the q3 EV-1 rule forbids that).
         const keys = failKeys(ipOf(c), m);
         if (keys.every(([k, max]) => !win.full(k, max, t))) { for (const [k, max] of keys) win.take(k, max, 60_000, t); reserved = keys; }
         else {
@@ -423,26 +524,28 @@ export function buildApi(d: ApiDeps): Hono {
       win.take(`new-ip|${ip}`, lim.newMastersPerIpPerDay, 86_400_000, t); win.take("new-all", lim.newMastersPerHour, HOUR, t);
     }
     win.take(`agents-m|${master}`, lim.agentsPerMasterPerHour, HOUR, t); if (!known) win.take(`agents-ip|${ip}`, lim.agentsPerIpPerHour, HOUR, t);
-    if (typeof b.reqKey === "string") await setReqKey(master, b.reqKey.toLowerCase(), t);
+    // todo 30: the reply says plainly whether the key is in force ("armed"), waits for the approval ("pending") or
+    // found every slot held by a live agent ("not-armed"); never silent, and the call succeeds either way
+    const rk = typeof b.reqKey === "string" ? { requestKey: await setReqKey(master, b.reqKey.toLowerCase(), t) } : {};
     if (venue === "arcus") {
       const accountIndex = b.accountIndex === undefined ? 1 : b.accountIndex;
       const { publicKeyHex } = await d.vault.newEd25519Agent(master, "arcus", t, accountIndex);
       const req = keyRequest(master, publicKeyHex, accountIndex, t, MAX_AGENT_DAYS, d.network);
       pending.set(`${master}|arcus`, { venue, body: req.body, validUntilMs: req.body.validUntil as number, typedData: req.typedData, atMs: t });
       await d.vault.setPendingExpiry(master, "arcus", req.body.validUntil as number);
-      return c.json(json({ publicKeyHex, typedData: req.typedData }));
+      return c.json(json({ publicKeyHex, typedData: req.typedData, ...rk }));
     }
     const { address } = await d.vault.newEvmAgent(master, venue, t);
     if (venue === "rhc-spot") {
       // the vault policy that names this agent is opened by the user's own wallet on chain (sdk openTypedData)
       pending.set(`${master}|rhc-spot`, { venue, body: null, validUntilMs: t + MAX_AGENT_DAYS * 86_400_000, typedData: null, atMs: t });
-      return c.json({ agentAddress: address, typedData: null });
+      return c.json({ agentAddress: address, typedData: null, ...rk });
     }
     // the vault already guaranteed freshness against its sealed used set; buildApproval records into it
     const ap = buildApproval(master, address, t, MAX_AGENT_DAYS, { net: d.network, used: { has: () => false, add: (a) => void d.vault.markUsed(a) } });
     pending.set(`${master}|${venue}`, { venue, body: ap.action, validUntilMs: ap.validUntilMs, typedData: ap.typedData, atMs: t });
     await d.vault.setPendingExpiry(master, venue, ap.validUntilMs);
-    return c.json(json({ agentAddress: address, typedData: ap.typedData }));
+    return c.json(json({ agentAddress: address, typedData: ap.typedData, ...rk }));
   });
 
   app.post("/v1/masters/:master/agents/active", regionMiddleware("agents", d.region), async (c) => {
@@ -473,7 +576,9 @@ export function buildApi(d: ApiDeps): Hono {
     pending.delete(`${master}|${venue}`);
     d.runner.ensureMaster(master);
     await d.runner.persist();
-    return c.json({ ok: true });
+    // todo 30: the agent is live now, so a staged key asks for its slot here; the reply names the outcome
+    const rk = await armStaged(master, t);
+    return c.json(rk ? { ok: true, requestKey: rk } : { ok: true });
   });
 
   app.post("/v1/masters/:master/mandate", regionMiddleware("mandate", d.region), async (c) => {
@@ -524,11 +629,12 @@ export function buildApi(d: ApiDeps): Hono {
     return out;
   };
 
-  app.get("/v1/masters/:master/status", (c) => {
+  app.get("/v1/masters/:master/status", async (c) => {
     const master = c.req.param("master").toLowerCase(), t = now();
     const m = d.runner.master(master);
     return c.json({ mandateHash: m?.mandate?.hash ?? null, positions: positionsOf(master), killed: d.runner.killed(master),
-      nextRunAt: d.runner.nextRunAt(t), keyExpiries: expiries(master, t).filter((k) => k.expiresSoon), keys: keysOf(master, t) });
+      nextRunAt: d.runner.nextRunAt(t), keyExpiries: expiries(master, t).filter((k) => k.expiresSoon), keys: keysOf(master, t),
+      requestKey: await requestKeyState(master, t) });
   });
 
   // r2-enclave-06: only a master with an active agent, a few per master, one live code per master (a new one replaces

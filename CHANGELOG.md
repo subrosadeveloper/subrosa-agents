@@ -6,6 +6,11 @@ Format: a section per milestone, newest first.
 ## Unreleased
 
 ### Added
+- Enclave request keys need a live agent (todo 30). A request key holds one of the `keyedMastersMax` slots only while
+  its master has an agent the venue approved (Hyperliquid or Arcus) that has not expired; a key sent without one is only
+  staged for ten minutes. `/agents`, `/agents/active` and `/status` say `requestKey: "armed" | "pending" | "not-armed"`,
+  the Agents page shows `not-armed`, and the enclave logs one alert line when a live master finds every slot held. A
+  slot holder's recoveries are held to `recoveriesPerKeyedMasterPerMin` (30), the excess in its own queue.
 - Enclave on the dstack simulator: reproducible image build (`scripts/enclave/build.sh`), `app/app-compose.json` (the
   file dstack measures), the simulator built from the dstack source at a pinned commit, `scripts/enclave/attest-check.sh`
   (recomputes the expected measurement and compares it with a quote) and `scripts/enclave/smoke.sh`. README section

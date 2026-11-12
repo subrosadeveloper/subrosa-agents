@@ -75,3 +75,25 @@ describe("todo 29 gap 3: a verified statement reads verified", () => {
     expect(items[1].textContent).not.toMatch(/waiting|not opened/);
   });
 });
+
+describe("todo 30: the request key state is shown as the enclave reports it", () => {
+  const active = { venue: "hl-tradexyz", state: "active" as const, validUntilMs: NOW + 30 * DAY, expiresSoon: false };
+  it("maps status.requestKey onto active keys only, and ignores a value it does not know", () => {
+    expect(keysFromStatus(0, [active, { ...active, venue: "arcus", state: "pending" }], "not-armed").map((k) => k.requestKey)).toEqual(["not-armed", undefined]);
+    expect(keysFromStatus(0, [active], "armed")[0].requestKey).toBe("armed");
+    expect(keysFromStatus(0, [active], "something-else")[0].requestKey).toBeUndefined();
+    expect(keysFromStatus(0, [active])[0].requestKey).toBeUndefined();
+  });
+  it("the Agents page says not-armed in plain words on that key's card, and armed on the other", () => {
+    page("/agents", mocks.keyNotArmed);
+    const hl = card("Hyperliquid (trade.xyz)"), arcus = card("Arcus");
+    expect(hl.querySelector('[role="status"]')?.textContent).toContain("Request key: not-armed");
+    expect(hl.textContent).toContain("nothing about your exit changes");
+    expect(arcus.textContent).toContain("Request key: armed");
+    expect(arcus.querySelector('[role="status"]')).toBeNull();
+  });
+  it("says nothing about the request key when the enclave reported none", () => {
+    page("/agents", mocks.connected);
+    expect(document.body.textContent).not.toContain("Request key:");
+  });
+});

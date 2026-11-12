@@ -38,15 +38,31 @@ export interface ApiLimits {
   //   Whose requests it can delay: only that master's own; past it they wait in that master's own queue.
   //   An owner's own burst of more than this many requests in flight at once queues the excess the same way.
   recoverFailsPerKeyedMasterPerMin: number;
-  // The total is bounded by counting keyed masters, not by a shared recovery gate: at most keyedMastersMax masters
-  // hold a request key, so the worst minute of fast keyed failures is
-  //   keyedMastersMax x recoverFailsPerKeyedMasterPerMin x 0.44 ms = 1,536 x 8 x 0.44 ms = 5.41 s = 9.0% of one core
-  // (keyedBudgetWorstCase below; a test holds the defaults under 10%). A rate limit alone cannot give this: at
-  // newMastersPerHour an attacker would pass any fixed count within days, so the count itself is capped.
-  //   Who can spend it: anyone able to register masters (bounded by newMastersPerHour and newMastersPerIpPerDay).
-  //   Whose requests it can delay: no keyed master's, ever. Past the cap a key is first taken back from a master
-  //   with nothing to brake (no active agent, no runner state, key older than pendingTtlMs); if there is none, the
-  //   NEWCOMER stays unkeyed and gets the unkeyed behaviour above (its /agents call still succeeds).
+  // EV-5 (todo 30): a window on ALL fast recoveries for one slot holder, success or failure. Past it the request
+  // waits in that master's own queue (the keyed ring) and is never refused for it.
+  //   Who can spend it: only holders of that master's request key (the MAC is checked first).
+  //   What it costs them: nothing beyond the key, and the key is in force only while the master has a live agent.
+  //   Whose requests it can delay: only that master's own.
+  // The web client polls every 30 s, so an owner uses a few of these a minute.
+  // Not covered: a live master WITHOUT a slot. With no MAC a window cannot tell the owner from a stranger, so its
+  // valid signatures stay bounded only by the per-master write and GET windows; its brake route is not windowed.
+  recoveriesPerKeyedMasterPerMin: number;
+  // EV-1t (todo 30): a key SLOT is held only by a master with a live agent: approved by the venue (hl-tradexyz or
+  // arcus, where the venue itself accepted the user's signed approval for a funded account) and not expired. A key
+  // sent at /agents by a master with no such agent is only staged in memory for pendingTtlMs; it holds no slot and gets
+  // the unkeyed rules. Slots have no age, so re-sending a key changes nothing.
+  //   Who can spend a slot: only a master with a live agent. What it costs: a funded venue account whose venue
+  //   accepted the approval, for as long as the slot is held. Whose requests it can delay: nobody's; a master without
+  //   a slot keeps the unkeyed rules, its calls still succeed, and /agents and /status say `requestKey: "not-armed"`.
+  //   What frees a slot: only its own master losing its live agent (revoked, closed, expired). Nothing a stranger does.
+  //   When every slot is held by a live agent, later live masters wait in arrival order and one alert line is logged
+  //   for each; the first freed slot goes to the first of them.
+  // Worst minute, restated: an attacker needs keyedMastersMax funded venue accounts with approved agents to hold
+  // every slot, and then spends, per minute on the fast path,
+  //   failures:   1,536 x recoverFailsPerKeyedMasterPerMin 8  x 0.44 ms =  5.41 s =  9.0% of one core (keyedBudgetWorstCase)
+  //   everything: 1,536 x recoveriesPerKeyedMasterPerMin 30    x 0.44 ms = 20.28 s = 33.8% of one core (keyedWindowWorstCase)
+  // The second line includes the first. No honest keyed owner is delayed by it: each still has its own window, its own
+  // failure budget and its own queue. A stranger without funded accounts holds no slot and adds nothing to either line.
   keyedMastersMax: number;
   slowLaneIntervalMs: number;
   slowLaneMax: number;
@@ -71,6 +87,7 @@ export const DEFAULT_LIMITS: ApiLimits = {
   getsPerMasterPerMin: 600,
   recoverFailsPerIpMasterPerMin: 120,
   recoverFailsPerKeyedMasterPerMin: 8,
+  recoveriesPerKeyedMasterPerMin: 30,
   keyedMastersMax: 1_536,
   slowLaneIntervalMs: 5, //  at most 200 slow recoveries a second, under 10% of one core at 0.44 ms each
   slowLaneMax: 4_096,
@@ -79,11 +96,18 @@ export const DEFAULT_LIMITS: ApiLimits = {
 
 /** Measured cost of one EIP-191 recovery on the enclave's core, in ms (the figure every bound here is written in). */
 export const RECOVER_MS = 0.44;
-/** EV-1s: the most fast keyed failures in one minute (every keyed master spending its whole own budget), and the
+/** EV-1s: the most fast keyed failures in one minute (every slot holder spending its whole own failure budget), and the
  *  share of one core that costs. The slow lane (one per slowLaneIntervalMs, 8.8%) and the unkeyed pre-auth tiers
  *  (preAuthGlobalPerMin, 4.4%) are separate, older bounds and add to it. */
 export function keyedBudgetWorstCase(l: ApiLimits): { recoveriesPerMin: number; coreShare: number } {
   const recoveriesPerMin = l.keyedMastersMax * l.recoverFailsPerKeyedMasterPerMin;
+  return { recoveriesPerMin, coreShare: (recoveriesPerMin * RECOVER_MS) / 60_000 };
+}
+
+/** EV-5 (todo 30): the most fast recoveries of any kind in one minute when every slot is held and every holder sends
+ *  its whole window, and the share of one core that costs. Holding every slot takes keyedMastersMax live agents. */
+export function keyedWindowWorstCase(l: ApiLimits): { recoveriesPerMin: number; coreShare: number } {
+  const recoveriesPerMin = l.keyedMastersMax * l.recoveriesPerKeyedMasterPerMin;
   return { recoveriesPerMin, coreShare: (recoveriesPerMin * RECOVER_MS) / 60_000 };
 }
 

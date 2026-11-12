@@ -8,7 +8,7 @@ import { recoverMessageAddress } from "viem";
 import { buildApi } from "../../src/enclave/api";
 import { sha256Hex } from "../../src/enclave/canon";
 import { DEFAULT_LIMITS, keyedBudgetWorstCase, RECOVER_MS } from "../../src/enclave/limits";
-import { addMaster, makeEnv, newUser, testClock, TEST_REGION, TEST_T0 } from "./helpers";
+import { addMaster, approve, makeEnv, newUser, testClock, TEST_REGION, TEST_T0 } from "./helpers";
 
 const KEY = "0x" + "7c".repeat(32), OWNER_KEY = "0x" + "3d".repeat(32);
 const QD = { watchlist: ["NVDA"], dipPct: 2, weeklyLimitUsd: 5000, venue: "hl-tradexyz" };
@@ -55,7 +55,7 @@ async function scene(limits?: any) {
   await addMaster(h.env, TEST_T0, "quiet-dip", QD, "hl-tradexyz", owner.address);
   expect((await h.send(OWNER_IP, await h.signed(owner, "agents", { venue: "hl-tradexyz", reqKey: OWNER_KEY }, null))).status).toBe(200);
   const users = Array.from({ length: M }, () => newUser());
-  for (let i = 0; i < M; i++) expect((await h.send(`198.51.100.${Math.floor(i / 10)}`, await h.signed(users[i], "agents", { venue: "hl-tradexyz", reqKey: KEY }, null))).status).toBe(200);
+  for (let i = 0; i < M; i++) { expect((await h.send(`198.51.100.${Math.floor(i / 10)}`, await h.signed(users[i], "agents", { venue: "hl-tradexyz", reqKey: KEY }, null))).status).toBe(200); await approve(h.env, users[i].address, h.now()); }
   let k = 1, sent = 0;
   const all: Promise<Response>[] = [];
   const wave = () => { for (const ip of SENDERS) for (const u of users) { all.push(h.junk(u, ip, k++)); sent++; } };
@@ -134,7 +134,7 @@ describe("EV-1s: a keyed master is isolated from every other master's failures",
   test("a full queue drops that master's own oldest waiter, and no one else's", async () => {
     const h = await setup();
     const a = newUser(), b = newUser();
-    for (const [u, ip] of [[a, "198.51.100.1"], [b, "198.51.100.2"]] as const) expect((await h.send(ip, await h.signed(u, "agents", { venue: "hl-tradexyz", reqKey: KEY }, null))).status).toBe(200);
+    for (const [u, ip] of [[a, "198.51.100.1"], [b, "198.51.100.2"]] as const) { expect((await h.send(ip, await h.signed(u, "agents", { venue: "hl-tradexyz", reqKey: KEY }, null))).status).toBe(200); await approve(h.env, u.address, h.now()); }
     let k = 1;
     for (const u of [a, b]) await Promise.all(Array.from({ length: B }, () => h.junk(u, "203.0.113.1", k++))); // both budgets spent
     const bWait = h.junk(b, "203.0.113.2", k++); // b: one waiter
@@ -154,7 +154,7 @@ describe("EV-1s: a keyed master is isolated from every other master's failures",
     const h = await setup({ preAuthPerIpPerMin: 4, recoverFailsPerIpMasterPerMin: 4 });
     const keyed = Array.from({ length: 6 }, () => newUser()), plain = newUser();
     await addMaster(h.env, TEST_T0, "quiet-dip", QD, "hl-tradexyz", plain.address); // live, no request key
-    for (let i = 0; i < keyed.length; i++) expect((await h.send(`198.51.100.${i}`, await h.signed(keyed[i], "agents", { venue: "hl-tradexyz", reqKey: KEY }, null))).status).toBe(200);
+    for (let i = 0; i < keyed.length; i++) { expect((await h.send(`198.51.100.${i}`, await h.signed(keyed[i], "agents", { venue: "hl-tradexyz", reqKey: KEY }, null))).status).toBe(200); await approve(h.env, keyed[i].address, h.now()); }
     let k = 1;
     for (const u of keyed) await Promise.all(Array.from({ length: B }, () => h.junk(u, "203.0.113.1", k++)));
     await Promise.all(Array.from({ length: 4 }, () => h.junk(plain, "203.0.113.7", k++, null))); // the unkeyed budget, spent by a stranger
@@ -167,30 +167,34 @@ describe("EV-1s: a keyed master is isolated from every other master's failures",
     expect(order.join("")).toBe("ukukukkkk");
   }, 120_000);
 
-  test("the cap on keyed masters: past it a newcomer is unkeyed, a live keyed master keeps its key, an idle one gives it up", async () => {
+  // todo 30 replaced the idle-key reclaim of todo 28 (a stranger could hold the cap by re-sending keys): a slot is
+  // held only by a live agent. The full set of slot rules is in ev1t-slots-live-agent.test.ts.
+  test("the cap on keyed masters: agentless keys hold no slot; a live keyed master keeps its key; a live newcomer past the cap is unkeyed", async () => {
     const h = await setup({ keyedMastersMax: 3 });
-    const owner = newUser(), idle = [newUser(), newUser()], late = newUser(), later = newUser();
+    const owner = newUser(), idle = [newUser(), newUser()], l1 = newUser(), l2 = newUser(), late = newUser();
     await addMaster(h.env, TEST_T0, "quiet-dip", QD, "hl-tradexyz", owner.address);
     expect((await h.send(OWNER_IP, await h.signed(owner, "agents", { venue: "hl-tradexyz", reqKey: OWNER_KEY }, null))).status).toBe(200);
     for (const u of idle) expect((await h.send("198.51.100.1", await h.signed(u, "agents", { venue: "hl-tradexyz", reqKey: KEY }, null))).status).toBe(200);
-    // the cap is full of fresh keys: the newcomer's call still succeeds, without a key (a request with no MAC is recovered)
-    expect((await h.send("198.51.100.2", await h.signed(late, "agents", { venue: "hl-tradexyz", reqKey: KEY }, null))).status).toBe(200);
+    // the idle keys (no agent) are not in force: a request with no MAC is recovered
     let b = h.recoveries();
-    await h.junk(late, "203.0.113.1", 1, null);
+    for (const u of idle) await h.junk(u, "203.0.113.1", 1, null);
+    expect(h.recoveries() - b).toBe(2);
+    // two more live masters take the remaining slots, whatever the idle ones re-send
+    for (const u of [l1, l2]) { expect((await h.send("198.51.100.2", await h.signed(u, "agents", { venue: "hl-tradexyz", reqKey: KEY }, null))).status).toBe(200); await approve(h.env, u.address, h.now()); }
+    b = h.recoveries();
+    for (const u of [owner, l1, l2]) await h.junk(u, "203.0.113.1", 2, null);
+    expect(h.recoveries() - b).toBe(0); // judged by their MAC: no MAC, no recovery
+    // the cap is full of live agents: a live newcomer's call still succeeds, says so, and stays unkeyed
+    const r = await h.send("198.51.100.3", await h.signed(late, "agents", { venue: "hl-tradexyz", reqKey: KEY }, null));
+    expect(r.status).toBe(200);
+    expect(((await r.json()) as any).requestKey).toBe("not-armed");
+    await approve(h.env, late.address, h.now());
+    h.advance(L.pendingTtlMs + 1);
+    b = h.recoveries();
+    await h.junk(late, "203.0.113.1", 3, null);
     expect(h.recoveries() - b).toBe(1);
-    // the keyed ones are judged by their MAC: no MAC, no recovery
-    b = h.recoveries();
-    for (const u of [owner, ...idle]) await h.junk(u, "203.0.113.1", 2, null);
-    expect(h.recoveries() - b).toBe(0);
-    // past the pending window an idle key (no active agent, no runner state) gives way to a newcomer; the live owner's never does
-    h.advance(L.pendingTtlMs + 1);
-    for (const [u, ip] of [[later, "198.51.100.3"], [late, "198.51.100.2"]] as const) expect((await h.send(ip, await h.signed(u, "agents", { venue: "hl-tradexyz", reqKey: KEY }, null))).status).toBe(200);
-    h.advance(L.pendingTtlMs + 1);
-    b = h.recoveries();
-    for (const u of [owner, later, late]) await h.junk(u, "203.0.113.1", 3, null);
-    expect(h.recoveries() - b).toBe(0); // all three keyed now
-    for (const u of idle) await h.junk(u, "203.0.113.1", 4, null);
-    expect(h.recoveries() - b).toBe(2); // both idle masters lost their keys
+    for (const u of [owner, l1, l2]) await h.junk(u, "203.0.113.1", 4, null);
+    expect(h.recoveries() - b).toBe(1); // nobody lost a slot to the wait
     h.advance(1);
     expect((await h.send(OWNER_IP, await h.signed(owner, "reduce-only", { on: true }, OWNER_KEY))).status).toBe(200);
   }, 120_000);

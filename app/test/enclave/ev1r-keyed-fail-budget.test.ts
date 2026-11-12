@@ -11,7 +11,7 @@ import { recoverMessageAddress } from "viem";
 import { buildApi } from "../../src/enclave/api";
 import { sha256Hex } from "../../src/enclave/canon";
 import { DEFAULT_LIMITS } from "../../src/enclave/limits";
-import { addMaster, makeEnv, newUser, testClock, TEST_REGION, TEST_T0 } from "./helpers";
+import { addMaster, approve, makeEnv, newUser, testClock, TEST_REGION, TEST_T0 } from "./helpers";
 
 const KEY = "0x" + "7c".repeat(32);
 const QD = { watchlist: ["NVDA"], dipPct: 2, weeklyLimitUsd: 5000, venue: "hl-tradexyz" };
@@ -48,7 +48,10 @@ async function setup(o: { owner?: boolean } = {}) {
   const register = async (body: unknown, ip = "203.0.113.50") => {
     const p = send(ip, await signedReq("agents", body, null));
     await quiet(); await drain();
-    return p;
+    const r = await p;
+    // todo 30: a key is in force only for a master with a live agent
+    if ((body as any).reqKey && r.status === 200) await approve(env, user.address, t);
+    return r;
   };
   const junk = (k: number, key: string | null, ip = "203.0.113.50") => {
     const raw = JSON.stringify({ on: true }), full = `${base}/reduce-only`, sig = junkSig(k);

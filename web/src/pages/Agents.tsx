@@ -43,6 +43,13 @@ export function Agents({ state }: { state: AppState }) {
                 ? <>Expiry: <time dateTime={isoDate(key.expiresAtMs)}>{isoDate(key.expiresAtMs)}</time>. ({timeLeft(key.expiresAtMs, state.nowMs)})</>
                 : "No key approved yet. A new key will expire 30 days after you approve it."}
             </p>
+            {key?.status === "active" && key.requestKey === "not-armed" && (
+              <p role="status" className="err">
+                Request key: <code>not-armed</code>. Your requests still work and nothing about your exit changes, but the enclave is not using
+                this account's request key yet, so a flood of other people's requests can slow your brake. It is armed when a place frees up.
+              </p>
+            )}
+            {key?.status === "active" && key.requestKey === "armed" && <p className="muted">Request key: <code>armed</code>.</p>}
             {renew
               ? <button className="btn" disabled={closed} onClick={approve(v.name)}>Approve a new key</button>
               : approved

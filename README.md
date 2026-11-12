@@ -179,8 +179,9 @@ the fields of a quote, and that the script reads a quote correctly.
 
 The smoke test uses a fresh throwaway wallet per run, kept in `~/.subrosa/enclave-test/sim` (mode 600, never printed),
 and sends nothing to any chain or venue: health, a signed `/agents` call that creates an agent key in the sealed vault
-and registers the request key, the same call with and without the request MAC, the brake, the signed status read, and
-a container restart to show the sealed request key comes back. The enclave serves no statements; those come from the
+and stages the request key (it is in force only once a venue has approved an agent, which this test never asks for),
+the same call with and without the request MAC, the brake, the signed status read, and a container restart to show the
+sealed agent key record comes back. The enclave serves no statements; those come from the
 statements service.
 
 Left for a real TDX host (nothing here is a claim about one):
