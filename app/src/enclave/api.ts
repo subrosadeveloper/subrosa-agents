@@ -18,6 +18,15 @@ import { fromUtf8, utf8, type Sealer } from "./sealer";
 import { AGENT_VENUES, type AgentVenue, type KeyVault } from "./vault";
 
 export const AUTH_WINDOW_MS = 60_000;
+
+// EV-3: only canonical secp256k1 signatures: 0 < r < n, 0 < s <= n/2 (low-s) and v in {27, 28}. Every other spelling
+// of the same signature (v as 0/1, the high-s twin) is refused, so the replay set keyed on the signature holds.
+const SECP256K1_N = BigInt(`0x${"fffffffffffffffffffffffffffffffe"}${"baaedce6af48a03bbfd25e8cd0364141"}`); // the curve order n, split so the key guard does not read it as a key
+export function canonicalSig(sig: string): boolean {
+  if (!/^0x[0-9a-fA-F]{130}$/.test(sig)) return false;
+  const r = BigInt(`0x${sig.slice(2, 66)}`), s = BigInt(`0x${sig.slice(66, 130)}`), v = parseInt(sig.slice(130), 16);
+  return r > 0n && r < SECP256K1_N && s > 0n && s <= SECP256K1_N >> 1n && (v === 27 || v === 28);
+}
 export const LINK_CODE_MS = 10 * 60_000;
 export const LINK_CODE_LEN = 10;
 /** r2-enclave-05: a few bot reads per link per hour, each served from a snapshot at most an hour old. */
@@ -168,32 +177,80 @@ export function buildApi(d: ApiDeps): Hono {
     await next();
   });
 
+  // ---- EV-1: the slow lane. Recoveries past the failure budget run one per slowLaneIntervalMs at most, in arrival
+  // order, so a flood of strangers' signatures costs the event loop (shared with the runner) a bounded share. A request
+  // waits here rather than being refused; only a full lane refuses, and engaging the brake is never refused.
+  const lane: (() => void)[] = [];
+  let pumping = false;
+  const pump = () => {
+    const next = lane.shift();
+    if (!next) { pumping = false; return; }
+    next();
+    setTimeout(pump, lim.slowLaneIntervalMs);
+  };
+  const slowLane = (brake: boolean): Promise<void> | null => {
+    if (!brake && lane.length >= lim.slowLaneMax) return null;
+    return new Promise<void>((res) => {
+      lane.push(res);
+      if (!pumping) { pumping = true; setTimeout(pump, lim.slowLaneIntervalMs); }
+    });
+  };
+  // The budgets a live master's recovery reserves: the pre-auth tiers plus one per (client, master).
+  const failKeys = (ip: string, m: string): [string, number][] => [
+    [`pa-ip|${ip}`, lim.preAuthPerIpPerMin], [`pa-48|${net48(ip)}`, lim.preAuthPerNet48PerMin],
+    ["pa-all", lim.preAuthGlobalPerMin], [`pf|${ip}|${m}`, lim.recoverFailsPerIpMasterPerMin],
+  ];
+
   // ---- master auth (R9) ----
   app.use("/v1/masters/:master/*", async (c, next) => {
     const master = c.req.param("master") ?? "";
-    const ts = Number(c.req.header("x-subrosa-ts")), sig = c.req.header("x-subrosa-sig") ?? "";
+    const m = master.toLowerCase();
+    const ts = Number(c.req.header("x-subrosa-ts")), sig = (c.req.header("x-subrosa-sig") ?? "").toLowerCase();
     const t = now();
-    if (!Number.isSafeInteger(ts) || Math.abs(t - ts) > AUTH_WINDOW_MS || !/^0x[0-9a-fA-F]{130}$/.test(sig)) return unauthorized(c);
+    if (!Number.isSafeInteger(ts) || Math.abs(t - ts) > AUTH_WINDOW_MS || !canonicalSig(sig)) return unauthorized(c);
     // r2-enclave-01: prune at most once a second, so a flood of fresh signatures does not make every request O(seen)
     if (t - lastPrune >= 1000) { lastPrune = t; for (const [s, exp] of seen) if (exp < t) seen.delete(s); }
-    else { const e = seen.get(sig.toLowerCase()); if (e !== undefined && e < t) seen.delete(sig.toLowerCase()); }
-    if (seen.has(sig.toLowerCase())) return unauthorized(c);
+    else { const e = seen.get(sig); if (e !== undefined && e < t) seen.delete(sig); }
+    // EV-3: a canonical signature has exactly one spelling, so this key cannot be dodged by rewriting v or s
+    if (seen.has(sig)) return unauthorized(c);
     const body = c.req.method === "GET" ? "" : ((c.get("body" as never) as string) ?? "");
-    const msg = `${c.req.method}\n${new URL(c.req.url).pathname}\n${sha256Hex(body)}\n${ts}`;
-    let who: string;
-    try { who = await recoverMessageAddress({ message: msg, signature: sig as `0x${string}` }); } catch { return unauthorized(c); }
-    if (who.toLowerCase() !== master.toLowerCase()) return unauthorized(c);
-    seen.set(sig.toLowerCase(), ts + 2 * AUTH_WINDOW_MS);
+    const path = new URL(c.req.url).pathname;
     // r2-enclave-04: bounds count signed requests only, so unsigned junk cannot fill them. Behind the dstack gateway
     // every client may share one address, so a master with an active agent is bounded per master and never by an IP
     // bucket it shares with strangers. The brake (reduce-only, part of every exit) is never limited here.
-    const path = new URL(c.req.url).pathname;
-    if (!path.endsWith("/reduce-only")) {
-      const m = master.toLowerCase();
-      if (isKnown(m)) {
-        if (c.req.method !== "GET" ? !win.take(`m|${m}`, lim.perMasterPerMin, 60_000, t) : !win.take(`mg|${m}`, lim.getsPerMasterPerMin, 60_000, t)) return limited(c);
-      } else if (!win.take(`ip|${ipOf(c)}`, lim.perIpPerMin, 60_000, t)) return limited(c);
+    const brakeRoute = path.endsWith("/reduce-only");
+    const post: [string, number] | null = brakeRoute ? null
+      : isKnown(m) ? (c.req.method !== "GET" ? [`m|${m}`, lim.perMasterPerMin] : [`mg|${m}`, lim.getsPerMasterPerMin])
+      : [`ip|${ipOf(c)}`, lim.perIpPerMin];
+    // EV-1: a window that would refuse this request after auth refuses it before recovery (only the owner's own
+    // successes fill a per-master window, so strangers cannot use this to block the owner)
+    if (post && win.full(post[0], post[1], t)) return limited(c);
+    const isLive = !!c.get("liveMaster" as never);
+    let reserved: [string, number][] | null = null;
+    if (isLive) {
+      const keys = failKeys(ipOf(c), m);
+      if (keys.every(([k, max]) => !win.full(k, max, t))) { for (const [k, max] of keys) win.take(k, max, 60_000, t); reserved = keys; }
+      else {
+        const brake = brakeRoute && c.req.method === "POST" && bodyOf(c)?.on === true;
+        const wait = slowLane(brake);
+        if (!wait) return limited(c);
+        await wait;
+        if (Math.abs(now() - ts) > AUTH_WINDOW_MS) return c.json({ error: "unauthorized" }, 401);
+      }
     }
+    if (seen.has(sig)) return reserved ? c.json({ error: "unauthorized" }, 401) : (isLive ? limited(c) : unauthorized(c));
+    seen.set(sig, ts + 2 * AUTH_WINDOW_MS); // held across the recovery, so a concurrent copy cannot pass the check too
+    const msg = `${c.req.method}\n${path}\n${sha256Hex(body)}\n${ts}`;
+    let who = "";
+    try { who = await recoverMessageAddress({ message: msg, signature: sig as `0x${string}` }); } catch { who = ""; }
+    if (who.toLowerCase() !== m) {
+      seen.delete(sig);
+      // a live master's failure spent its reserved units (401); past the budget it answers 429, like an unknown master
+      if (isLive) return reserved ? c.json({ error: "unauthorized" }, 401) : limited(c);
+      return unauthorized(c);
+    }
+    if (reserved) { const t2 = now(); for (const [k] of reserved) win.give(k, t2); }
+    if (post && !win.take(post[0], post[1], 60_000, t)) return limited(c);
     await next();
   });
   function isKnown(master: string): boolean { return d.vault.hasActive(master); }

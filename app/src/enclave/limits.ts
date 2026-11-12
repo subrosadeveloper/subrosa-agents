@@ -22,6 +22,14 @@ export interface ApiLimits {
   preAuthPerNet48PerMin: number; //   per IPv6 /48
   preAuthGlobalPerMin: number; //     across every client
   getsPerMasterPerMin: number; //     signed GETs of a master with a live agent, after auth
+  // EV-1: a request naming a live master reserves one unit of every pre-auth budget above plus this per-(client,
+  // master) budget before its signature is recovered; a success gives the units back, so only failures spend them.
+  // Once any of them is spent the recovery waits in the slow lane: one recovery per slowLaneIntervalMs at most, at
+  // most slowLaneMax waiting (engaging the brake always waits, never refused). A correctly signed request is delayed
+  // there, never turned away for strangers' junk, unless slowLaneMax requests are already waiting.
+  recoverFailsPerIpMasterPerMin: number;
+  slowLaneIntervalMs: number;
+  slowLaneMax: number;
 }
 
 export const DEFAULT_LIMITS: ApiLimits = {
@@ -40,6 +48,9 @@ export const DEFAULT_LIMITS: ApiLimits = {
   preAuthPerNet48PerMin: 2_400,
   preAuthGlobalPerMin: 6_000,
   getsPerMasterPerMin: 600,
+  recoverFailsPerIpMasterPerMin: 120,
+  slowLaneIntervalMs: 5, //  at most 200 slow recoveries a second, under 10% of one core at 0.44 ms each
+  slowLaneMax: 4_096,
 };
 
 const MAX_KEYS = 200_000;
@@ -57,6 +68,11 @@ export class Windows {
     if (w.n >= max) return false;
     w.n++;
     return true;
+  }
+  /** Gives back one hit taken in the current window (EV-1: a reservation that turned out to be a success). */
+  give(key: string, now: number): void {
+    const w = this.m.get(key);
+    if (w && w.resetAt > now && w.n > 0) w.n--;
   }
   /** Peek without counting. */
   full(key: string, max: number, now: number): boolean {
