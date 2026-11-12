@@ -1,25 +1,30 @@
 {
-  "_note": "testnet: no Chainlink feeds and no Lighter contract on 46630, so only USDG is listed",
+  "_note": "testnet: no Chainlink feeds, Stock Tokens or venue contracts on 46630. USDG here is a MockUSDG with open mint (the real testnet USDG cannot be minted). The book reporter is the ops test wallet until the enclave reporter is rotated in.",
   "assets": [
     {
       "symbol": "USDG",
-      "token": "0x7E955252E15c84f5768B83c41a71F9eba181802F",
+      "token": "0xA89CbEb39A2EC6Ee6D03abF6c972d981bb782D65",
       "fixedUsd": true,
       "isStock": false,
       "multiplierEmbedded": false,
-      "verifiedBy": "",
+      "verifiedBy": "testnet-run",
       "decimals": 6,
       "maxStale": 0,
       "actionGuard": 0,
       "feed": "0x0000000000000000000000000000000000000000"
     }
   ],
-  "adapters": [],
+  "adapters": [
+    {
+      "name": "UniswapV4Adapter",
+      "forkProof": ""
+    }
+  ],
   "venues": [],
   "book": {
     "salt": "subrosa-receipts-v1",
-    "reporter": "",
-    "attestation": "",
+    "reporter": "0x2b04301ff01BAd3db7926Bf64312768776D54596",
+    "attestation": "23f41c1ae987b5a453ac746db0539a65e9888bd0b17ad57e5e6f6bea3c08c7dd",
     "rotationDelay": 86400
   }
 }

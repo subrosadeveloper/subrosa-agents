@@ -83,6 +83,13 @@ against the real USDG, Stock Tokens, Chainlink feeds, Uniswap pools and Lighter,
 the run (`--again` re-runs on it from the post-deploy snapshot); `scripts/fork/down.sh` stops it by its recorded pid.
 The report is written to `scripts/fork/out/` (or `--report-dir DIR`).
 
+`scripts/testnet/run.sh setup | exercise | report [dir]` does the same on Robinhood Chain testnet (46630) with the
+encrypted testnet keystores (paths only; it never reads a key or password, checks the chain id before every send and
+refuses anything but 46630). The testnet has no Stock Tokens, Chainlink stock feeds, pools for our tokens or venue
+contracts, and its USDG cannot be minted, so the run uses a `MockUSDG` stand-in and covers vault, signature, Safe,
+queue, cancel, receipt and ownership steps. Swaps, venue funding and every `apply*` step (1 to 2 day contract
+minimums) are proven on the fork instead.
+
 Each service reads its own env file; copy the matching example from `app/env/` and `web/env.example`. Nothing secret is
 committed.
 
@@ -258,7 +265,7 @@ The forbidden-words file, scrub rules and state live outside this repository (de
 | Network | Chain ID | Status |
 |---|---|---|
 | Robinhood Chain mainnet | 4663 | Not deployed |
-| Robinhood Chain testnet | 46630 | Used for read-only checks; no Subrosa contracts committed |
+| Robinhood Chain testnet | 46630 | Deployed for testing (`contracts/deployments/46630.json`, run log in `46630.testnet-run.json`); stand-in USDG, test wallets only |
 | Local (anvil) | 31337 | Full deploy and test target |
 
 Hyperliquid and Arcus are reached through their own APIs. Hyperliquid testnet `xyz` stands in for the mainnet deployer in
