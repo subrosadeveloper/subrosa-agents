@@ -3,14 +3,9 @@ import { describe, expect, test } from "bun:test";
 import type { Intent } from "../../../../sdk/src/policy";
 import { parseMandate } from "../parse";
 import { compile, propose, type RuleState } from "../rules";
-import { MIN, view } from "./helpers";
+import { MIN, SimVenue, view } from "./helpers";
 
 const T0 = 1_790_000_000_000;
-
-/** The venue: every open fills at once and every close takes it flat (r2-policy-02: the rule reads the hedge back). */
-function fill(pos: Record<string, number>, intents: Intent[]): void {
-  for (const i of intents) { const k = `${i.venue}|${i.market}`; if (i.reduceOnly) delete pos[k]; else pos[k] = (pos[k] ?? 0) + (i.side === "short" ? -1 : 1) * i.notionalUsd; }
-}
 
 function walk(prices: number[], opts: { drop?: number; exposure?: (i: number) => number; stock?: string } = {}) {
   const stock = opts.stock ?? "NVDA";
@@ -18,12 +13,12 @@ function walk(prices: number[], opts: { drop?: number; exposure?: (i: number) =>
   const rules = compile(m);
   let s: Record<string, RuleState> = {};
   const per: Intent[][] = [];
-  const pos: Record<string, number> = {};
+  const venue = new SimVenue(rules);
   prices.forEach((p, i) => {
-    const r = propose(rules, view(T0 + i * MIN, { prices: { [stock]: p }, stockExposureUsd: { [stock]: opts.exposure ? opts.exposure(i) : 8000 }, positions: { ...pos } }), s);
+    const r = propose(rules, view(T0 + i * MIN, { prices: { [stock]: p }, stockExposureUsd: { [stock]: opts.exposure ? opts.exposure(i) : 8000 }, ...venue.view() }), s);
     s = r.state;
     per.push(r.intents);
-    fill(pos, r.intents);
+    venue.fill(r.intents);
   });
   return per;
 }
@@ -59,7 +54,7 @@ describe("R4 protect", () => {
     expect(got[3]).toMatchObject([{ reduceOnly: true, side: "long" }]);
   });
 
-  test("policy-02: an open that never shows on the venue is re-sent with backoff, and never taken off on recovery", () => {
+  test("simplification 2: an open that never fills is tried 3 times (backoff 1, 2 min), then given up; never taken off", () => {
     const m = parseMandate("protect", { dropPct: 10, stocks: ["NVDA"] }, T0);
     const rules = compile(m);
     let s: Record<string, RuleState> = {};
@@ -69,8 +64,9 @@ describe("R4 protect", () => {
       s = r.state;
       for (const x of r.intents) { expect(x.reduceOnly).toBe(false); opens.push(i); }
     }
-    expect(opens).toEqual([1, 2, 3, 5, 9, 17, 33]); // first open, then re-sends after 1, 2, 4, 8, 16 min backoff
+    expect(opens).toEqual([1, 2, 4]); // first open, then re-sends after 1 and 2 min; HEDGE_MAX_TRIES = 3
     expect(Object.values(s)[0]!.hedged).toBe(false); // recovered with nothing open: cleared, no close
+    expect(Object.values(s)[0]!.gaveUp).toBeUndefined(); // the event ended: the next drop starts afresh
   });
 
   test("can hedge again after a close, on a new drop", () => {
@@ -82,12 +78,12 @@ describe("R4 protect", () => {
     const m = parseMandate("protect", { dropPct: 5, stocks: ["NVDA", "TSLA"] }, T0);
     const rules = compile(m);
     expect(rules.map((r) => r.id.split(":").slice(1).join(":"))).toEqual(["protect:NVDA", "protect:TSLA"]);
-    const pos: Record<string, number> = {};
+    const venue = new SimVenue(rules);
     let r = propose(rules, view(T0, { prices: { NVDA: 100, TSLA: 100 }, stockExposureUsd: { NVDA: 1000, TSLA: 1000 } }), {});
     r = propose(rules, view(T0 + MIN, { prices: { NVDA: 95, TSLA: 99 }, stockExposureUsd: { NVDA: 1000, TSLA: 1000 } }), r.state);
     expect(r.intents.map((i) => i.market)).toEqual(["NVDA"]);
-    fill(pos, r.intents);
-    r = propose(rules, view(T0 + 2 * MIN, { prices: { NVDA: 94, TSLA: 95 }, stockExposureUsd: { NVDA: 1000, TSLA: 1000 }, positions: { ...pos } }), r.state);
+    venue.fill(r.intents);
+    r = propose(rules, view(T0 + 2 * MIN, { prices: { NVDA: 94, TSLA: 95 }, stockExposureUsd: { NVDA: 1000, TSLA: 1000 }, ...venue.view() }), r.state);
     expect(r.intents.map((i) => i.market)).toEqual(["TSLA"]);
   });
 });

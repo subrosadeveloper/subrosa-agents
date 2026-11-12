@@ -165,7 +165,9 @@ describe("board 79 fail closed in the rules (strict view)", () => {
   test("strict.protect.closes: a hedged stock still closes on recovery with every input missing; a missing holding is not zero", () => {
     const opened = propose(protectRule(), base, {});
     const held = { "hl-tradexyz|NVDA": -500 };
-    const blind = { ...base, highs20d: {}, stockExposureUsd: {}, multipliers: {}, positions: held };
+    // simplification 2: the hedge's own fill (read back by clientId), not the net position, says what is owed
+    const own = { [protectRule()[0]!.id]: { opened: 500, closed: 0, inFlight: false } };
+    const blind = { ...base, highs20d: {}, stockExposureUsd: {}, multipliers: {}, positions: held, own };
     expect(propose(protectRule(), { ...blind, prices: { NVDA: 186 } }, opened.state).intents).toEqual([]);
     expect(propose(protectRule(), { ...blind, prices: { NVDA: 199 } }, opened.state).intents).toMatchObject([{ side: "long", reduceOnly: true }]);
     expect(propose(protectRule(), { ...blind, prices: { NVDA: 186 }, stockExposureUsd: { NVDA: 0 } }, opened.state).intents).toMatchObject([{ reduceOnly: true }]);

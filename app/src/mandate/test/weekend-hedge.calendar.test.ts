@@ -4,21 +4,19 @@ import { regime } from "../../../../sdk/src/calendar";
 import type { Intent } from "../../../../sdk/src/policy";
 import { parseMandate } from "../parse";
 import { compile, propose, type RuleState } from "../rules";
-import { HOUR, MIN, et, view } from "./helpers";
+import { HOUR, MIN, SimVenue, et, view } from "./helpers";
 
 function run(from: number, to: number, step = 15 * MIN, exposure = { NVDA: 6000, TSLA: 4000 }) {
   const m = parseMandate("weekend-hedge", { hedgeRatio: 0.5, index: "SPX", venue: "hl-tradexyz" }, from);
   const rules = compile(m);
   let state: Record<string, RuleState> = {};
   const out: { at: number; intent: Intent }[] = [];
-  let held = 0;
+  const venue = new SimVenue(rules);
   for (let t = from; t <= to; t += step) {
-    const r = propose(rules, view(t, { stockExposureUsd: exposure, positions: { SPX: held } }), state);
+    const r = propose(rules, view(t, { stockExposureUsd: exposure, ...venue.view() }), state);
     state = r.state;
-    for (const i of r.intents) {
-      out.push({ at: t, intent: i });
-      held += (i.side === "long" ? 1 : -1) * i.notionalUsd;
-    }
+    for (const i of r.intents) out.push({ at: t, intent: i });
+    venue.fill(r.intents);
   }
   return out;
 }

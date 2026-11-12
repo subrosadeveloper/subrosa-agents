@@ -31,8 +31,19 @@ export interface Pending {
   /** New risk only: the UTC days this child's USD is reserved against (its planned day, plus the next day when it
    *  could be sent after midnight). Absent on records sealed before this field existed: then [utcDay(atMs)]. */
   resDays?: string[];
+  /** The rule whose intent planned this child; its fills are read back by clientId (simplification 2). */
+  rule?: string;
 }
-export interface Resting { venue: AgentVenue; market: string; clientId: string; reduceOnly: boolean }
+export interface Resting { venue: AgentVenue; market: string; clientId: string; reduceOnly: boolean; rule?: string }
+/** A child that reached (or may have reached) the venue and whose fill is not read back yet. */
+export interface Unread {
+  clientId: string; venue: AgentVenue; reduceOnly: boolean; usd: number; sentMs: number; ioc: boolean;
+  /** USD of this child's fills already counted. */
+  counted: number;
+  rule?: string;
+  /** New risk: the UTC day its USD is booked on; the unfilled part is given back once read (r3-r3_runner_policy-04). */
+  day?: string;
+}
 
 export interface MasterState {
   masterId: string; network: Network; mandate: Mandate | null; ruleState: Record<string, RuleState>;
@@ -50,6 +61,11 @@ export interface MasterState {
   pending: Pending[]; resting: Resting[];
   /** RC5: shorts opened by a replaced mandate's rules, closed (reduce-only, every tick) until they read flat. */
   mustClose?: Obligation[];
+  /** Simplification 2: USD each rule's own children filled (new risk = opened, reduce-only = closed), from the venue's
+   *  fills by clientId. Absent on records sealed before this field existed. */
+  own?: Record<string, { opened: number; closed: number }>;
+  /** Children sent (or maybe sent) whose fills are read on the next good tick. */
+  unread?: Unread[];
 }
 
 export interface FeedSnapshot {
@@ -219,6 +235,66 @@ export class Runner {
 
   private say(s: string) { this.o.logLine?.(s); }
 
+  /** r3-r3_runner_policy-04: gives a new-risk child's day-cap booking back when it is definitely not on the venue
+   *  (refused, dropped, cancelled) or, once read back, for the part that did not fill. Only what filled stays booked. */
+  private release(m: MasterState, days: string[], usd: number): void {
+    for (const day of days) this.reserve(m, day, -usd);
+  }
+  private releasePending(m: MasterState, p: Pending): void {
+    if (p.reduceOnly) return;
+    this.release(m, p.resDays ?? [utcDay(p.atMs)], p.usd);
+    p.resDays = [];
+  }
+
+  /** Simplification 2: reads the venue's fills for this master's unread children, by clientId only (never the net
+   *  position). An IOC child is final after one read; a resting one is read until it leaves the book. False when the
+   *  read failed: the venue then counts as not read this tick. */
+  private async readOwnFills(m: MasterState, v: AgentVenue, nowMs: number, io: number): Promise<boolean> {
+    const mine = (m.unread ?? []).filter((u) => u.venue === v);
+    if (!mine.length) return true;
+    let fills: { usd: number; clientId?: string }[];
+    try {
+      const a = await this.adapter(m, v, nowMs);
+      fills = await withTimeout(a.fills(Math.min(...mine.map((u) => u.sentMs)) - TICK_MS), io);
+    } catch (e) {
+      await this.o.log.append({ nowMs, masterId: m.masterId, kind: "event", inputs: null, decision: null, children: [], venueResults: [{ venue: v, fills: errCode(e) }] });
+      return false;
+    }
+    const byId = new Map<string, number>();
+    for (const f of fills) if (f.clientId) byId.set(f.clientId.toLowerCase(), (byId.get(f.clientId.toLowerCase()) ?? 0) + f.usd);
+    const done = new Set<Unread>();
+    for (const u of mine) {
+      const total = Math.min(u.usd, Math.round((byId.get(u.clientId.toLowerCase()) ?? 0) * 100) / 100);
+      const delta = Math.max(0, Math.round((total - u.counted) * 100) / 100);
+      u.counted += delta;
+      if (u.rule !== undefined && delta > 0) {
+        const o = ((m.own ??= {})[u.rule] ??= { opened: 0, closed: 0 });
+        if (u.reduceOnly) o.closed = Math.round((o.closed + delta) * 100) / 100; else o.opened = Math.round((o.opened + delta) * 100) / 100;
+      }
+      if (u.ioc || !m.resting.some((r) => r.clientId === u.clientId)) {
+        done.add(u);
+        if (!u.reduceOnly && u.day !== undefined && u.usd - u.counted > 0) this.release(m, [u.day], Math.round((u.usd - u.counted) * 100) / 100);
+      }
+    }
+    m.unread = (m.unread ?? []).filter((u) => !done.has(u));
+    return true;
+  }
+
+  /** What each rule's own orders did (MarketView.own): filled USD, and whether any is queued, resting or unread. */
+  private ownView(m: MasterState): Record<string, { opened: number; closed: number; inFlight: boolean }> {
+    const out: Record<string, { opened: number; closed: number; inFlight: boolean }> = {};
+    const at = (id: string) => (out[id] ??= { opened: m.own?.[id]?.opened ?? 0, closed: m.own?.[id]?.closed ?? 0, inFlight: false });
+    for (const id of Object.keys(m.own ?? {})) at(id);
+    for (const x of [...m.pending, ...m.resting, ...(m.unread ?? [])]) if (x.rule !== undefined) at(x.rule).inFlight = true;
+    return out;
+  }
+
+  /** Simplification 2: the rules whose hedge open was tried HEDGE_MAX_TRIES times without a fill (for status). */
+  hedgeNotices(masterId: string): string[] {
+    const m = this.master(masterId);
+    return m ? Object.entries(m.ruleState).filter(([, s]) => s.gaveUp === true).map(([id]) => id).sort() : [];
+  }
+
   async tick(nowMs: number): Promise<TickResult> {
     const res: TickResult = { nowMs, masters: 0, intents: 0, allow: 0, clip: 0, reject: 0, sent: 0, failed: 0, cancelled: 0 };
     const cfgHash = await (this.configHashP ??= this.o.log.putConfig(this.o.config));
@@ -264,7 +340,7 @@ export class Runner {
 
   /** Nothing to do for this master without venue reads: no mandate, nothing owed, queued or resting. */
   private idle(m: MasterState): boolean {
-    return !m.mandate && !(m.mustClose?.length) && m.pending.length === 0 && m.resting.length === 0;
+    return !m.mandate && !(m.mustClose?.length) && m.pending.length === 0 && m.resting.length === 0 && !(m.unread?.length);
   }
 
   /** r2-venues-02 phase 1: closes that need no fresh read. Queued reduce-only children that are due, then closes owed
@@ -328,6 +404,7 @@ export class Runner {
       }
     }
     m.equityKnown = known;
+    for (const v of venues) if (!expired[v] && !readFailed[v] && !(await this.readOwnFills(m, v, nowMs, io))) readFailed[v] = true;
     if (known) { m.lastEquityUsd = equity; m.peakEquityUsd = Math.max(m.peakEquityUsd, equity); }
 
     const feed = await (this.o.feeds ?? emptyFeeds).snapshot(m.masterId, nowMs).catch(() => null);
@@ -355,15 +432,13 @@ export class Runner {
     if (m.mandate && feed) {
       const view = { nowMs, prices: feed.prices, highs20d: feed.highs20d, stockExposureUsd: feed.stockExposureUsd, positions: this.bookPositions(m), weekSpentUsd: m.weekSpentUsd,
         ...(feed.multipliers ? { multipliers: feed.multipliers } : {}), ...(feed.strict ? { strict: true } : {}),
-        // r2-policy-02: new-risk orders queued or resting, so a rule waits on an open in flight and re-sends a lost one
-        openOrders: [...new Set([...m.pending.filter((p) => !p.reduceOnly).map((p) => posKey(p.venue, p.market)),
-          ...m.resting.filter((r) => !r.reduceOnly).map((r) => posKey(r.venue, this.symbolOf(m.network, r.venue, r.market)))])].sort() };
+        own: this.ownView(m) };
       for (const r of this.ruleSet(m)) {
         const prev = m.ruleState[r.id] ?? r.initial();
         const out = r.evaluate(view, prev);
         const accepted: boolean[] = [];
         for (const intent of out.intents) {
-          if (intent.reduceOnly) { accepted.push(true); await this.closeOnce(m, intent, nowMs, cfgHash, seed, g, res); continue; }
+          if (intent.reduceOnly) { accepted.push(true); await this.closeOnce(m, intent, nowMs, cfgHash, seed, g, res, r.id); continue; }
           // RC5 (r1-prices-03): the price gate and the decision run before the rule's state is committed
           const refused = owed.has(posKey(intent.venue, intent.market)) ? "closing a replaced mandate's position"
             : (feed.refuseNewRisk?.(intent.venue as AgentVenue, intent.market) ?? null);
@@ -373,9 +448,15 @@ export class Runner {
               venueResults: [{ venue: intent.venue, market: intent.market, side: intent.side, refused: owed.has(posKey(intent.venue, intent.market)) ? refused : `price: ${refused}` }] });
             continue;
           }
-          accepted.push(await this.decideOne(m, intent, nowMs, cfgHash, seed, g, res));
+          accepted.push(await this.decideOne(m, intent, nowMs, cfgHash, seed, g, res, r.id));
         }
-        m.ruleState = { ...m.ruleState, [r.id]: settleRule(r, prev, out, accepted) };
+        const next = settleRule(r, prev, out, accepted);
+        m.ruleState = { ...m.ruleState, [r.id]: next };
+        if (next.gaveUp === true && prev.gaveUp !== true) {
+          // simplification 2: the open was tried HEDGE_MAX_TRIES times and never filled; status shows it (hedgeNotices)
+          this.say(`hedge gave up master=${m.masterId} rule=${r.id}`);
+          await this.o.log.append({ nowMs, masterId: m.masterId, kind: "event", inputs: null, decision: null, children: [], venueResults: [{ rule: r.id, hedge: "gave_up" }] });
+        }
       }
     }
     // reduce-only now; new risk only after every master's closes (phase 3)
@@ -384,21 +465,22 @@ export class Runner {
 
   /** A reduce-only close, level-triggered by its rule: skipped while an earlier close for the same venue and market is
    *  still queued; queued new-risk children that would re-open that position are dropped first. */
-  private async closeOnce(m: MasterState, intent: Intent, nowMs: number, cfgHash: `0x${string}`, seed: string, g: Parameters<Runner["decideOne"]>[5], res: TickResult): Promise<void> {
+  private async closeOnce(m: MasterState, intent: Intent, nowMs: number, cfgHash: `0x${string}`, seed: string, g: Parameters<Runner["decideOne"]>[5], res: TickResult, rule?: string): Promise<void> {
     const same = (p: Pending) => p.venue === intent.venue && p.market === intent.market;
     if (m.pending.some((p) => p.reduceOnly && same(p))) return;
     const stale = m.pending.filter((p) => !p.reduceOnly && same(p) && p.side !== intent.side);
     if (stale.length) {
       m.pending = m.pending.filter((p) => !stale.includes(p));
+      for (const p of stale) this.releasePending(m, p);
       res.cancelled += stale.length;
       await this.o.log.append({ nowMs, masterId: m.masterId, kind: "cancel", inputs: null, decision: null, children: [], venueResults: stale.map((p) => ({ clientId: p.clientId, dropped: "closing" })) });
     }
-    await this.decideOne(m, intent, nowMs, cfgHash, seed, g, res);
+    await this.decideOne(m, intent, nowMs, cfgHash, seed, g, res, rule);
   }
 
   /** True when the intent was allowed or clipped and planned into at least one child. */
   private async decideOne(m: MasterState, intent: Intent, nowMs: number, cfgHash: `0x${string}`, seed: string,
-    g: { killed: boolean; readFailed: Partial<Record<AgentVenue, boolean>>; expired: Partial<Record<AgentVenue, boolean>>; skew: (v: AgentVenue) => boolean }, res: TickResult): Promise<boolean> {
+    g: { killed: boolean; readFailed: Partial<Record<AgentVenue, boolean>>; expired: Partial<Record<AgentVenue, boolean>>; skew: (v: AgentVenue) => boolean }, res: TickResult, rule?: string): Promise<boolean> {
     res.intents++;
     const v = intent.venue as AgentVenue;
     const hasKey = this.keyState(m, v, nowMs) === "ok";
@@ -413,6 +495,7 @@ export class Runner {
     children.forEach((c, i) => {
       const p: Pending = { id: `${e.hash}:${i}`, masterId: m.masterId, venue: v, market: intent.market, side: intent.side, reduceOnly: intent.reduceOnly,
         leverage: d.leverage, usd: c.usd, atMs: c.atMs, clientId: `0x${sha256Hex(`${e.hash}|${i}`).slice(2, 34)}` };
+      if (rule !== undefined) p.rule = rule;
       if (!intent.reduceOnly) {
         // A child is sent on the first tick at or after atMs, which can fall on the next UTC day: reserve it on both.
         p.resDays = [...new Set([utcDay(c.atMs), utcDay(c.atMs + TICK_MS)])];
@@ -427,6 +510,7 @@ export class Runner {
   private async cancelNewRisk(m: MasterState, nowMs: number, why: string, res: TickResult): Promise<void> {
     const dropped = m.pending.filter((p) => !p.reduceOnly);
     m.pending = m.pending.filter((p) => p.reduceOnly);
+    for (const p of dropped) this.releasePending(m, p);
     const results: unknown[] = dropped.map((p) => ({ clientId: p.clientId, dropped: why }));
     const keep: Resting[] = [];
     for (const r of m.resting) {
@@ -447,6 +531,7 @@ export class Runner {
     const dropped = m.pending.filter((p) => p.venue === venue);
     if (!dropped.length) return;
     m.pending = m.pending.filter((p) => p.venue !== venue);
+    for (const p of dropped) this.releasePending(m, p);
     res.cancelled += dropped.length;
     await this.o.log.append({ nowMs, masterId: m.masterId, kind: "cancel", inputs: null, decision: null, children: [], venueResults: dropped.map((p) => ({ clientId: p.clientId, dropped: why })) });
   }
@@ -467,18 +552,25 @@ export class Runner {
         const order: VenueOrder = { market: this.marketId(m.network, p.venue, p.market), side: p.side === "long" ? "buy" : "sell", usd: p.usd,
           leverage: p.leverage, reduceOnly: p.reduceOnly, tif: this.o.childTif ?? "Ioc", clientId: p.clientId };
         let attempts = 0, code = "";
-        let ok = false;
+        let ok = false, maybeSent = false;
         while (attempts <= MAX_RETRIES && !ok) {
           attempts++;
           try {
             const a = await this.adapter(m, p.venue, nowMs);
             const r = await withTimeout(a.place({ ...order }), io);
             if (r.ok) ok = true; else code = r.code;
-          } catch (e) { code = errCode(e); }
+          } catch (e) { code = errCode(e); maybeSent = true; } // an error or timeout may still have reached the venue
         }
         result = { clientId: p.clientId, ok, code: ok ? undefined : code, attempts, usd: p.usd, reduceOnly: p.reduceOnly };
-        if (ok && order.tif !== "Ioc") m.resting.push({ venue: p.venue, market: order.market, clientId: p.clientId, reduceOnly: p.reduceOnly });
+        if (ok && order.tif !== "Ioc") m.resting.push({ venue: p.venue, market: order.market, clientId: p.clientId, reduceOnly: p.reduceOnly, ...(p.rule !== undefined ? { rule: p.rule } : {}) });
+        // simplification 2: a rule's child (and any new-risk child) that reached or may have reached the venue is read
+        // back by clientId on the next good tick: the rule learns what its own orders filled
+        if ((ok || maybeSent) && (p.rule !== undefined || !p.reduceOnly)) {
+          (m.unread ??= []).push({ clientId: p.clientId, venue: p.venue, reduceOnly: p.reduceOnly, usd: p.usd, sentMs: nowMs, ioc: order.tif === "Ioc", counted: 0,
+            ...(p.rule !== undefined ? { rule: p.rule } : {}), ...(!p.reduceOnly && p.resDays?.length ? { day: p.resDays[0] } : {}) });
+        } else if (!ok) this.releasePending(m, p); // a definite refusal (ioc_no_match, venue_closed ...): nothing is on the venue
       }
+      if (!result.ok && result.attempts === 0) this.releasePending(m, p); // kill switch, day cap, expired key: never sent
       if (result.ok) { res.sent++; if (!p.reduceOnly) m.weekSpentUsd += p.usd; } else res.failed++;
       if (!result.ok) this.say(`child failed master=${m.masterId} venue=${p.venue} code=${result.code}`);
       await this.o.log.append({ nowMs, masterId: m.masterId, kind: "send", inputs: null, decision: null, children: [], venueResults: [{ ...result, parent: p.id, venue: p.venue, market: p.market, side: p.side, atMs: p.atMs }] });

@@ -24,7 +24,7 @@ export function testDir(tag: string): string {
   return mkdtempSync(join(root, `${tag}-`));
 }
 
-export type PlaceMode = "ok" | "reject" | "throw" | "hang" | "nofill";
+export type PlaceMode = "ok" | "reject" | "throw" | "hang" | "nofill" | "nomatch";
 
 /** In-memory venue: fills every accepted order at once, tracks signed USD per market, clips reduce-only. */
 export class MockVenue implements VenueAdapter {
@@ -38,6 +38,8 @@ export class MockVenue implements VenueAdapter {
   script: PlaceMode[] = [];
   mode: PlaceMode = "ok";
   readFails = false;
+  /** Every fill, tagged with its order's clientId (what the venue's fills endpoint reports). */
+  fillLog: VenueFill[] = [];
   constructor(public id: VenueAdapter["id"], public equity = 50_000) {}
   async place(o: VenueOrder): Promise<PlaceResult> {
     this.attempts++;
@@ -47,6 +49,7 @@ export class MockVenue implements VenueAdapter {
     if (m === "hang") return new Promise(() => {});
     if (m === "reject") return { ok: false, code: "venue_error", raw: null };
     if (m === "nofill") return { ok: true, orderId: "unfilled" }; // an IOC acknowledged with no liquidity
+    if (m === "nomatch") return { ok: false, code: "ioc_no_match", raw: null }; // Hyperliquid: could not immediately match
     const held = this.pos.get(o.market) ?? 0;
     let usd = o.usd;
     if (o.reduceOnly) {
@@ -56,6 +59,7 @@ export class MockVenue implements VenueAdapter {
     }
     this.pos.set(o.market, Math.round((held + (o.side === "buy" ? usd : -usd)) * 100) / 100);
     this.orders.push({ ...o, usd });
+    this.fillLog.push({ market: o.market, side: o.side, usd, px: 1, atMs: 0, fee: 0, clientId: o.clientId });
     return { ok: true, orderId: `o${this.orders.length}` };
   }
   async cancel(_m: string, clientId: string) { this.cancels.push(clientId); return { ok: true }; }
@@ -64,7 +68,7 @@ export class MockVenue implements VenueAdapter {
     if (this.readFails) throw new Error("read failed");
     return [...this.pos].filter(([, u]) => u !== 0).map(([market, sizeUsd]) => ({ market, sizeUsd, entryPx: 1, liqPx: null, marginUsd: Math.abs(sizeUsd) }));
   }
-  async fills(_s: number): Promise<VenueFill[]> { return []; }
+  async fills(_s: number): Promise<VenueFill[]> { if (this.readFails) throw new Error("read failed"); return this.fillLog.map((f) => ({ ...f })); }
   async equityUsd(): Promise<number> { if (this.readFails) throw new Error("read failed"); return this.equity; }
   gross(): number { return [...this.pos.values()].reduce((a, b) => a + Math.abs(b), 0); }
 }

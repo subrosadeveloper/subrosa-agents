@@ -17,7 +17,9 @@ describe("RC13 rule positions per venue", () => {
     const venue = opened.intents[0].venue;
     const other = venue === "arcus" ? "hl-tradexyz" : "arcus";
     const positions = { [posKey(venue, "NVDA")]: -450, [posKey(other, "NVDA")]: 2_000 };
-    const close = propose(rules, view(T0 + 120_000, { prices: { NVDA: 99 }, stockExposureUsd: { NVDA: 500 }, positions }), opened.state);
+    // the hedge's own 500 filled (read back by clientId); its venue now holds -450: the close is the smaller, on that venue
+    const own = { [rules[0]!.id]: { opened: 500, closed: 0, inFlight: false } };
+    const close = propose(rules, view(T0 + 120_000, { prices: { NVDA: 99 }, stockExposureUsd: { NVDA: 500 }, positions, own }), opened.state);
     expect(close.intents).toHaveLength(1);
     expect(close.intents[0]).toMatchObject({ venue, reduceOnly: true, side: "long", notionalUsd: 450 });
   });
