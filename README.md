@@ -73,6 +73,14 @@ See SECURITY.md for what each key can and cannot do and for the accepted risks.
 | Web phone e2e (390 px) | `cd web && bunx playwright test` |
 | Pre-commit guard | `.githooks/public-guard.sh` |
 | All CI steps on this machine (suites, slither, semgrep, gitleaks) | `bash scripts/ci-local.sh` |
+| Every transaction on a local mainnet fork (report + "N of N passed") | `/bin/bash scripts/fork/run.sh [--stop]` |
+
+`scripts/fork/run.sh` starts anvil on a free port from 18545 as a copy of Robinhood Chain mainnet (chain id 31337, so
+nothing signed there replays on 4663), deploys with `scripts/deploy/*.sh`, then runs every user and admin transaction
+against the real USDG, Stock Tokens, Chainlink feeds, Uniswap pools and Lighter, plus the relayer service and
+`scripts/exit/exit.sh`. Senders are impersonated fresh addresses, never anvil's default keys. The fork stays up after
+the run (`--again` re-runs on it from the post-deploy snapshot); `scripts/fork/down.sh` stops it by its recorded pid.
+The report is written to `scripts/fork/out/` (or `--report-dir DIR`).
 
 Each service reads its own env file; copy the matching example from `app/env/` and `web/env.example`. Nothing secret is
 committed.
