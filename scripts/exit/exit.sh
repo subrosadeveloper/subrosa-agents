@@ -115,6 +115,9 @@ SUMMARY="$OUT/$CHAIN/summary-$RUN_TS.txt"
 : > "$SUMMARY"
 note() { say "$*"; printf '%s\n' "$*" >> "$SUMMARY"; }
 PLANNED=0; DONE=0; STUCK=0; WAITING=0
+# FAILED counts steps that went wrong on chain or at the relayer. Each one used to stop the whole run; now the other
+# tokens, vaults, masters and venues still run, and the script exits 1 at the end so a caller still sees the failure.
+FAILED=0
 plan() { PLANNED=$((PLANNED + 1)); if [ "$EXECUTE" = 1 ]; then note "  do:   $*"; else note "  would: $*"; fi; }
 
 # ── the one signature, then the destination ──
@@ -146,14 +149,31 @@ fi
 # received_tokens <holder> [since block]: every token that can be at the holder: ever-listed tokens, the vault's own
 # Swapped outputs, --token, USDG, and (when the window since its vault opened is short enough for the public RPC's
 # 30,000-block limit on unfiltered queries) any token sent to it. Each candidate's balance is then read directly.
+# Listed and named tokens come first; Transfer-log-only candidates (anyone can emit such a log) come after them, so a
+# stranger's junk contract at a low address never runs before the real tokens.
 TRANSFER_WINDOW=1500000
 received_tokens() {
-  local since="${2:-}"
-  { if [ -n "$since" ] && [ $((LATEST - since)) -le "$TRANSFER_WINDOW" ]; then
-      rpc_logs "$since" "$LATEST" "[\"$T_TRANSFER\",null,\"$(pad32 "$1")\"]" | "$JQ" -r 'select((.topics|length)==3) | .address'
-    fi
-    rpc_logs "$FROM_BLOCK" "$LATEST" "[\"$T_SWAPPED\"]" "$1" | "$JQ" -r '.topics[2]' | sed 's/^0x000000000000000000000000/0x/'
-    for t in $EVER_LISTED $TOKENS $USDG; do printf '%s\n' "$t"; done; } | tr 'A-F' 'a-f' | sort -u
+  local since="${2:-}" trusted c
+  trusted="$({ rpc_logs "$FROM_BLOCK" "$LATEST" "[\"$T_SWAPPED\"]" "$1" | "$JQ" -r '.topics[2]' | sed 's/^0x000000000000000000000000/0x/'
+    for t in $EVER_LISTED $TOKENS $USDG; do printf '%s\n' "$t"; done; } | tr 'A-F' 'a-f' | sort -u)"
+  printf '%s\n' "$trusted"
+  if [ -n "$since" ] && [ $((LATEST - since)) -le "$TRANSFER_WINDOW" ]; then
+    for c in $(rpc_logs "$since" "$LATEST" "[\"$T_TRANSFER\",null,\"$(pad32 "$1")\"]" | "$JQ" -r 'select((.topics|length)==3) | .address' | tr 'A-F' 'a-f' | sort -u); do
+      case " $(printf '%s ' $trusted)" in *" $c "*) ;; *) printf '%s\n' "$c" ;; esac
+    done
+  fi
+}
+
+# held <token> <holder>: sets HELD to the holder's balance, but only for a token it can prove: contract code exists,
+# decimals() answers and balanceOf answers a number. Anything else is skipped with a warning (HELD=0), never fatal.
+held() {
+  local t="$1" h="$2" b
+  HELD=0
+  if [ "$("$CAST" codesize "$t" --rpc-url "$RPC" 2>/dev/null || echo 0)" = 0 ]; then note "  skip: $t has no contract code, so it is not a token"; return 0; fi
+  if ! "$CAST" call "$t" 'decimals()(uint8)' --rpc-url "$RPC" >/dev/null 2>&1; then note "  skip: $t does not answer decimals(), so it is not a token"; return 0; fi
+  b="$(cnum "$t" 'balanceOf(address)(uint256)' "$h" --rpc-url "$RPC" 2>/dev/null || true)"
+  if ! is_uint "$b"; then note "  skip: $t does not answer balanceOf, so it is not a token"; return 0; fi
+  HELD="$b"
 }
 
 ok_receipt() { [ -n "$1" ] && [ "$("$CAST" receipt "$1" --json --rpc-url "$RPC" 2>/dev/null | "$JQ" -r .status 2>/dev/null)" = 0x1 ]; }
@@ -181,7 +201,7 @@ master_tx() {
   h="$("$CAST" publish "$raw" --rpc-url "$RPC" 2>/dev/null | "$JQ" -r '.transactionHash // empty' 2>/dev/null || true)"
   [ -n "$h" ] || h="$("$CAST" keccak "$raw")"
   "$CAST" receipt "$h" --rpc-url "$RPC" > /dev/null 2>&1 || true
-  ok_receipt "$h" || die "transaction $h failed on chain"
+  ok_receipt "$h" || { note "  STUCK: transaction $h failed on chain (to $to); the next steps still run"; STUCK=$((STUCK + 1)); FAILED=$((FAILED + 1)); return 1; }
   note "  sent: $h"; DONE=$((DONE + 1)); LAST_TX="$h"
 }
 
@@ -205,17 +225,17 @@ bysig() {
       # shellcheck disable=SC2086
       h="$("$CAST" send "$FACTORY" 'revokeBySig(address,uint256,bytes)' "$v" "$dl" "$sig" $SEND_ARGS --rpc-url "$RPC" --json | "$JQ" -r .transactionHash)"
     fi
-    ok_receipt "$h" || die "transaction $h failed on chain"
+    ok_receipt "$h" || { note "  STUCK: the $kind on $v${t:+ of $t} failed on chain (${h:-not sent}); the next steps still run"; STUCK=$((STUCK + 1)); FAILED=$((FAILED + 1)); return 1; }
   else
     id="$("$CURL" -sS --max-time 30 -X POST -H 'content-type: application/json' -d "$body" "$RELAYER/v1/relay" | "$JQ" -r '.id // empty')" || true
-    [ -n "$id" ] || die "the relayer did not accept it. Re-run with --self-submit --wallet ... (your wallet pays the gas)"
+    [ -n "$id" ] || { note "  STUCK: the relayer did not accept it. Re-run with --self-submit --wallet ... (your wallet pays the gas). Step: $kind on $v${t:+ of $t}"; STUCK=$((STUCK + 1)); FAILED=$((FAILED + 1)); return 1; }
     tries=0; st=""; h=""
     while [ $tries -lt 90 ]; do
       st="$("$CURL" -sS --max-time 10 "$RELAYER/v1/relay/$id" | "$JQ" -r '.state + " " + (.txHash // "")')" || st=""
-      case "$st" in mined*) h="${st#mined }"; break ;; failed*) die "the relayer reports failed for $id; re-run with --self-submit" ;; esac
+      case "$st" in mined*) h="${st#mined }"; break ;; failed*) note "  STUCK: the relayer reports failed for $id ($kind on $v${t:+ of $t}); re-run with --self-submit"; STUCK=$((STUCK + 1)); FAILED=$((FAILED + 1)); return 1 ;; esac
       tries=$((tries + 1)); sleep 2
     done
-    [ -n "$h" ] || die "the relayer did not mine $id in 3 minutes; re-run later or with --self-submit"
+    [ -n "$h" ] || { note "  STUCK: the relayer did not mine $id in 3 minutes; re-run later or with --self-submit"; STUCK=$((STUCK + 1)); FAILED=$((FAILED + 1)); return 1; }
   fi
   note "  sent: $h"; DONE=$((DONE + 1))
 }
@@ -227,18 +247,20 @@ vault_step() { # <index> <master> <vault> [since block]
   if [ "$(lower "$agent")" != "$ZERO" ]; then
     plan "revoke agent $agent on $v"
     if [ "$EXECUTE" = 1 ]; then
-      if [ "$MODE" = direct ]; then master_tx "$i" "$m" "$v" "$("$CAST" calldata 'revoke()')" || true; else bysig "$i" "$m" revoke "$v"; fi
+      if [ "$MODE" = direct ]; then master_tx "$i" "$m" "$v" "$("$CAST" calldata 'revoke()')" || true; else bysig "$i" "$m" revoke "$v" || true; fi
     fi
   else note "  ok:   agent already revoked"; fi
   for t in $(received_tokens "$v" "${4:-}"); do
-    bal="$(cnum "$t" 'balanceOf(address)(uint256)' "$v" --rpc-url "$RPC" 2>/dev/null || echo 0)"
+    held "$t" "$v"; bal="$HELD"
     [ "$bal" != 0 ] || continue
     plan "withdraw all $bal of token $t from $v to $TO"
     [ "$EXECUTE" = 1 ] || continue
     if [ "$MODE" = direct ]; then
       master_tx "$i" "$m" "$v" "$("$CAST" calldata 'withdraw(address,address,uint256)' "$t" "$TO" "$MAXUINT")" || continue
-    else bysig "$i" "$m" withdraw "$v" "$t"; fi
-    [ "$(cnum "$t" 'balanceOf(address)(uint256)' "$v" --rpc-url "$RPC")" = 0 ] || die "vault $v still holds $t after the withdrawal"
+    else bysig "$i" "$m" withdraw "$v" "$t" || continue; fi
+    # one token that will not empty (a junk contract, a fee-on-transfer token) is reported, and the exit goes on
+    held "$t" "$v"
+    [ "$HELD" = 0 ] || { note "  STUCK: vault $v still holds $HELD of $t after the withdrawal; it may not be a real token. The other tokens are not held up"; STUCK=$((STUCK + 1)); FAILED=$((FAILED + 1)); }
   done
 }
 
@@ -310,7 +332,7 @@ lighter_step() { # Lighter RH: L1 withdraw request from the master (pays only th
 sweep_step() { # <index> <master> [since]: whatever the master itself holds (venue payouts land here) goes to --to
   local i="$1" m="$2" t bal
   for t in $(received_tokens "$m" "${3:-}"); do
-    bal="$(cnum "$t" 'balanceOf(address)(uint256)' "$m" --rpc-url "$RPC" 2>/dev/null || echo 0)"
+    held "$t" "$m"; bal="$HELD"
     [ "$bal" != 0 ] || continue
     plan "move $bal of token $t from the master $m to $TO"
     [ "$EXECUTE" = 1 ] || continue
@@ -358,3 +380,4 @@ else
   note "dry run: $PLANNED to do, $WAITING processing, $STUCK need you. Add --execute and a way to send (see --help) to do it."
 fi
 note "summary saved: $SUMMARY"
+[ "$FAILED" = 0 ] || exit 1
