@@ -1,7 +1,6 @@
 import type { AppState } from "../types";
 import { LinkTelegram } from "../components/LinkTelegram";
 import { useActions } from "../wiring/actions";
-import { lastAgentAddress } from "../wiring/approvals";
 
 export function Status({ state }: { state: AppState }) {
   const act = useActions();
@@ -23,7 +22,7 @@ export function Status({ state }: { state: AppState }) {
           {state.positions.map((p) => <li key={p.market + p.venue} className="card">{p.market}, {p.side}, {p.notional}, on {p.venue}</li>)}
         </ul>
       )}
-      <LinkTelegram getCode={act ? () => act.telegramCode(0) : null} agent={lastAgentAddress()} />
+      <LinkTelegram getCode={act ? () => act.telegramCode(0) : null} master={state.accounts[0]?.master} />
     </>
   );
 }

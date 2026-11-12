@@ -10,10 +10,10 @@ export const isAddress = (a: string): boolean => ADDR.test(a);
 /** 16 random bytes from the browser. Never stored, never sent. */
 export function newSalt(): Uint8Array { return globalThis.crypto.getRandomValues(new Uint8Array(16)); }
 
-/** tag = sha256(salt || agent address), the address as its 20 raw bytes; lowercase hex, 64 characters. */
-export function linkTag(salt: Uint8Array, agentAddress: string): string {
-  if (!ADDR.test(agentAddress)) throw new Error("That is not an address.");
-  const a = agentAddress.slice(2), bytes = new Uint8Array(20);
+/** tag = sha256(salt || strategy account (master) address), the address as its 20 raw bytes; lowercase hex, 64 characters. */
+export function linkTag(salt: Uint8Array, masterAddress: string): string {
+  if (!ADDR.test(masterAddress)) throw new Error("That is not an address.");
+  const a = masterAddress.slice(2), bytes = new Uint8Array(20);
   for (let i = 0; i < 20; i++) bytes[i] = parseInt(a.slice(2 * i, 2 * i + 2), 16);
   const input = new Uint8Array(salt.length + 20);
   input.set(salt, 0); input.set(bytes, salt.length);

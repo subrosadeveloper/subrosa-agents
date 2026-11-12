@@ -1,15 +1,15 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { createHash } from "node:crypto";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, cleanup } from "@testing-library/react";
 import { linkLine, linkTag } from "../src/linkTelegram";
 import { LinkTelegram } from "../src/components/LinkTelegram";
 import { handleUpdate } from "../../app/src/bot/core";
 import type { BotDeps, LinkRow } from "../../app/src/bot/types";
 
-const AGENT = "0x00112233445566778899aabbccddeeff00112233";
+const MASTER = "0x00112233445566778899aabbccddeeff00112233";
 const SALT = Uint8Array.from({ length: 16 }, (_, i) => i);
 // Computed independently with node:crypto over the same bytes: 16 salt bytes then the 20 address bytes.
-const VECTOR = createHash("sha256").update(Buffer.concat([Buffer.from(SALT), Buffer.from(AGENT.slice(2), "hex")])).digest("hex");
+const VECTOR = createHash("sha256").update(Buffer.concat([Buffer.from(SALT), Buffer.from(MASTER.slice(2), "hex")])).digest("hex");
 const CODE = "K7M2PQ9XWD";
 
 afterEach(() => vi.restoreAllMocks());
@@ -26,11 +26,11 @@ function botDeps(rows: LinkRow[]) {
 }
 
 describe("link telegram", () => {
-  it("the tag matches the bot's check for a known vector", async () => {
-    const tag = linkTag(SALT, AGENT);
+  it("the tag matches the bot's check for a known vector from the master address", async () => {
+    const tag = linkTag(SALT, MASTER);
     expect(tag).toBe(VECTOR);
     expect(tag).toMatch(/^[0-9a-f]{64}$/);
-    expect(linkTag(SALT, AGENT.toUpperCase().replace("0X", "0x"))).toBe(VECTOR); // address case does not matter
+    expect(linkTag(SALT, MASTER.toUpperCase().replace("0X", "0x"))).toBe(VECTOR); // address case does not matter
     // the bot accepts it as a tag and stores exactly that value
     const rows: LinkRow[] = [], { deps } = botDeps(rows);
     const out = await handleUpdate({ update_id: 1, message: { chat: { id: 5, type: "private" }, text: linkLine(CODE, tag) } }, deps);
@@ -54,7 +54,7 @@ describe("link telegram", () => {
     const cookie = vi.spyOn(document, "cookie", "set");
     Object.assign(navigator, { clipboard: { writeText: vi.fn().mockResolvedValue(undefined) } });
     const getCode = vi.fn().mockResolvedValue(CODE);
-    render(<LinkTelegram getCode={getCode} agent={AGENT} />);
+    render(<LinkTelegram getCode={getCode} master={MASTER} />);
     fireEvent.click(screen.getByRole("button", { name: "Link Telegram" }));
     const el = await screen.findByTestId("link-line");
     expect(el.textContent).toMatch(new RegExp(`^/link ${CODE} [0-9a-f]{64}$`));
@@ -69,14 +69,16 @@ describe("link telegram", () => {
   });
 
   it("a new random value each time, and a bad address is refused", async () => {
-    render(<LinkTelegram getCode={async () => CODE} agent={AGENT} />);
+    render(<LinkTelegram getCode={async () => CODE} master={MASTER} />);
     const btn = screen.getByRole("button", { name: "Link Telegram" });
     fireEvent.click(btn);
     const a = (await screen.findByTestId("link-line")).textContent;
     fireEvent.click(btn);
     await waitFor(() => expect(screen.getByTestId("link-line").textContent).not.toBe(a));
-    fireEvent.change(screen.getByLabelText("Agent key address"), { target: { value: "0x12" } });
-    fireEvent.click(btn);
+    expect(screen.queryByRole("textbox")).toBeNull(); // no input field; works with no approval in the session
+    cleanup();
+    render(<LinkTelegram getCode={async () => CODE} master={null} />);
+    fireEvent.click(screen.getByRole("button", { name: "Link Telegram" }));
     expect(await screen.findByRole("alert")).toBeTruthy();
     expect(screen.queryByTestId("link-line")).toBeNull();
   });
