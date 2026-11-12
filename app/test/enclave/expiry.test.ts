@@ -6,14 +6,17 @@ import { addMaster, api, DAY, makeEnv, newUser, signed, venueOf } from "./helper
 const T0 = Date.UTC(2026, 10, 17, 15, 0);
 
 describe("R3 agent key expiry", () => {
-  test("approvals are 30 days for HL and Arcus", async () => {
+  test("approvals are 25-30 days for HL and Arcus (HL is spread on purpose so expiry is not a fingerprint, r1-hl-04)", async () => {
     const env = await makeEnv();
     const app = api(env, () => T0);
     const u = newUser();
     for (const venue of ["hl-tradexyz", "arcus"] as const) {
-      const r = await signed(app, u, "POST", `/v1/masters/${u.address}/agents`, { venue }, { ts: T0 + (venue === "arcus" ? 1 : 0) });
+      const ts = T0 + (venue === "arcus" ? 1 : 0);
+      const r = await signed(app, u, "POST", `/v1/masters/${u.address}/agents`, { venue }, { ts });
       expect(r.status).toBe(200);
-      expect(env.vault.record(u.address, venue)!.validUntilMs).toBe(T0 + 30 * DAY);
+      const until = env.vault.record(u.address, venue)!.validUntilMs;
+      expect(until).toBeGreaterThanOrEqual(ts + 25 * DAY);
+      expect(until).toBeLessThanOrEqual(ts + 30 * DAY);
     }
   });
 
