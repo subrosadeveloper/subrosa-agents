@@ -25,6 +25,7 @@ export interface Item {
   state: State; nonce?: number; hashes: Hex[]; txHash?: Hex; block?: bigint; code?: string;
   fees?: { maxFeePerGas: bigint; maxPriorityFeePerGas: bigint }; sentAt?: number;
   raw?: Hex; ambiguous?: boolean; attempts?: number; // r1-relayer-04: the signed bytes, kept for rebroadcast
+  inFlight?: boolean; // r2-relayer-02: picked and inside send(); out of its lane but not lost
 }
 
 export interface RelayerConfig {
@@ -233,13 +234,21 @@ export function createRelayer(cfg: RelayerConfig) {
       log({ event: "failed", kind: it.kind, id: it.id, code: "rpc_error" });
       return "ok";
     }
-    lanes[it.lane].unshift(it);
+    requeue(it);
     log({ event: "retry", kind: it.kind, id: it.id, code: why });
     return "stop";
   }
 
+  /** Puts an item back at the head (or tail) of its lane, never twice. */
+  function requeue(it: Item, head = true) {
+    if (lanes[it.lane].includes(it)) return;
+    if (head) lanes[it.lane].unshift(it); else lanes[it.lane].push(it);
+  }
+
   async function send(it: Item): Promise<"ok" | "stop"> {
-    if (!wallet || !cfg.account) { lanes[it.lane].unshift(it); return "stop"; }
+    // r2-relayer-02: only a queued item is ever sent; one already sent, mined or failed is never broadcast again.
+    if (it.state !== "queued") return "ok";
+    if (!wallet || !cfg.account) { requeue(it); return "stop"; }
     const acct = cfg.account;
     if (it.deferred) {
       // Sent unsimulated only while an earlier same-owner action is still on its way. If that action failed, or is
@@ -286,7 +295,7 @@ export function createRelayer(cfg: RelayerConfig) {
       if (known || /already known|known transaction|already imported/i.test(msg)) return markSent(false);
       if (/insufficient funds|exceeds balance/i.test(msg)) {
         nm.release(nonce, it.id); nm.invalidate();
-        lanes[it.lane].unshift(it);
+        requeue(it);
         log({ event: "no_funds", kind: it.kind, id: it.id, code: "no_funds" });
         return "stop";
       }
@@ -315,7 +324,10 @@ export function createRelayer(cfg: RelayerConfig) {
       if (now() < backoffUntil) return;
       const it = pick(lanes.exit.length ? true : await feeOk());
       if (!it) return;
-      if ((await send(it)) === "stop") return;
+      it.inFlight = true;
+      let r: "ok" | "stop";
+      try { r = await send(it); } finally { it.inFlight = false; }
+      if (r === "stop") return;
     }
   }
 
@@ -363,7 +375,7 @@ export function createRelayer(cfg: RelayerConfig) {
             // Its nonce went to another of our txs and none of its own hashes mined: it never landed. Send it again.
             Object.assign(it, { state: "queued", ambiguous: false, raw: undefined, nonce: undefined, sentAt: undefined });
             nm.invalidate();
-            lanes[it.lane].unshift(it);
+            requeue(it);
             log({ event: "retry", kind: it.kind, id: it.id, code: "nonce" });
           }
         }
@@ -426,10 +438,11 @@ export function createRelayer(cfg: RelayerConfig) {
     const seen = items.get(id);
     if (seen) {
       // r1-relayer-04: an item failed only by RPC trouble, or queued but in no lane, is put back in line.
-      const lost = seen.state === "queued" && !lanes[seen.lane].includes(seen);
-      if (lost || (seen.state === "failed" && seen.code === "rpc_error")) {
+      // r2-relayer-02: an item inside send() is out of its lane but in flight, not lost: leave it alone.
+      const lost = seen.state === "queued" && !seen.inFlight && !lanes[seen.lane].includes(seen);
+      if (lost || (seen.state === "failed" && seen.code === "rpc_error" && !seen.inFlight)) {
         Object.assign(seen, { state: "queued", code: undefined, attempts: 0 });
-        lanes[seen.lane].push(seen);
+        requeue(seen, false);
         if (cfg.autoStart !== false) void pump().catch(() => {});
       }
       return c.json({ id, state: seen.state, ...(seen.txHash ? { txHash: seen.txHash } : {}) }, 202);

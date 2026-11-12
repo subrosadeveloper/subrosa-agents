@@ -115,7 +115,7 @@ export const LOOSE = {
 /** JSON-RPC proxy in front of anvil: counts methods and lets a test answer (or break) any call. Our own server,
  *  random free port; stop() closes only it. `hook` returns a Response to answer instead of anvil, or "forward-then"
  *  with a Response to forward first and then answer with that Response (a broadcast that reached the node). */
-export type Hook = (method: string, body: any) => Response | { after: Response } | undefined;
+export type Hook = (method: string, body: any) => Response | { after: Response } | undefined | Promise<Response | { after: Response } | undefined>;
 export function rpcProxy(target: string) {
   const calls: string[] = [];
   let hook: Hook | undefined;
@@ -126,7 +126,7 @@ export function rpcProxy(target: string) {
       const body = JSON.parse(text);
       const method = Array.isArray(body) ? "batch" : body.method;
       calls.push(method);
-      const h = hook?.(method, body);
+      const h = await hook?.(method, body);
       if (h instanceof Response) return h;
       const res = await fetch(target, { method: "POST", headers: { "Content-Type": "application/json" }, body: text });
       const out = await res.text();
