@@ -43,6 +43,7 @@ export interface RelayerConfig {
 const GATED: ReadonlySet<Kind> = new Set<Kind>(["open", "venueAccount"]);
 const DEFERRED_GAS: Record<Kind, bigint> = { open: 800_000n, withdraw: 300_000n, revoke: 300_000n, venueAccount: 300_000n };
 const NONCE_LOOKBACK = 16n;
+export const RESIGN_MESSAGE = "sign again; your earlier action did not go through";
 export const DEFAULT_GUIDE = "docs/EXIT.md"; // the public self-submit guide that ships in the repo (todo 18)
 
 export function createRelayer(cfg: RelayerConfig) {
@@ -141,8 +142,26 @@ export function createRelayer(cfg: RelayerConfig) {
     return feeOk ? lanes.open.shift() : undefined;
   }
 
+  function resign(it: Item): "ok" {
+    it.state = "failed"; it.code = "resign_needed";
+    log({ event: "failed", kind: it.kind, id: it.id, code: "resign_needed" });
+    return "ok";
+  }
+
   async function send(it: Item): Promise<"ok" | "stop"> {
     if (!wallet || !cfg.account) { lanes[it.lane].unshift(it); return "stop"; }
+    if (it.deferred) {
+      // Sent unsimulated only while an earlier same-owner action is still on its way. If that action failed, or is
+      // gone and the chain nonce is not ours, this signature can never land: do not burn gas on it; ask to re-sign.
+      const preds = [...items.values()].filter((p) => p.owner === it.owner && p.ownerNonce < it.ownerNonce && p.id !== it.id);
+      if (preds.some((p) => p.state === "failed")) return resign(it);
+      if (!preds.some((p) => p.state === "queued" || p.state === "sent")) {
+        let n: bigint;
+        try { n = await read("nonces", it.owner); } catch { lanes[it.lane].unshift(it); return "stop"; }
+        if (n !== it.ownerNonce) return resign(it);
+        it.deferred = false; // now first in line on chain: simulate like any other
+      }
+    }
     if (!it.deferred) {
       try { await pub.call({ account: cfg.account.address, to: cfg.factory, data: it.data }); }
       catch (e) { it.state = "failed"; it.code = "sim_revert"; log({ event: "failed", kind: it.kind, id: it.id, code: "sim_revert" }); return "ok"; }
@@ -284,7 +303,7 @@ export function createRelayer(cfg: RelayerConfig) {
   app.get("/v1/relay/:id", (c) => {
     const it = items.get(c.req.param("id").toLowerCase() as Hex) ?? items.get(c.req.param("id") as Hex);
     if (!it) return c.json({ code: "not_found" }, 404);
-    return c.json({ state: it.state, ...(it.txHash ? { txHash: it.txHash } : {}), ...(it.block !== undefined ? { block: Number(it.block) } : {}), ...(it.code ? { code: it.code } : {}) });
+    return c.json({ state: it.state, ...(it.txHash ? { txHash: it.txHash } : {}), ...(it.block !== undefined ? { block: Number(it.block) } : {}), ...(it.code ? { code: it.code } : {}), ...(it.code === "resign_needed" ? { message: RESIGN_MESSAGE } : {}) });
   });
 
   app.get("/metrics", async (c) => c.text(await metrics(), 200, { "Content-Type": "text/plain; version=0.0.4" }));
