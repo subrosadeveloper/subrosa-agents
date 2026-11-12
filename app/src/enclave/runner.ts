@@ -1,0 +1,321 @@
+// Runner: one pass for every master every 60 s.
+// venue reads (adapters) -> mandate rules (10) -> gates + sdk dispose -> sdk plan (sealed seed) -> due children to the
+// venue adapter -> every step appended to the replay log. Exits are never gated: reduce-only intents pass the kill
+// switch, read failures and clock skew; only an expired key (which cannot sign) stops them, and status reports it.
+import { nyTime } from "../../../sdk/src/calendar";
+import type { BookState, Intent } from "../../../sdk/src/policy";
+import { compile, propose, type Rule, type RuleState } from "../mandate/rules";
+import type { Mandate } from "../mandate/parse";
+import { VENUE_MARKETS, venueMarketId, type Network, type PerpVenue } from "../mandate/markets";
+import { weekOf } from "../mandate/time";
+import type { VenueAdapter, VenueOrder } from "../venues/types";
+import { sha256Hex, utcDay } from "./canon";
+import { childrenFor, decide, seedCommit, sliceSeed, type EngineConfig, type Gates } from "./engine";
+import type { ReplayLog } from "./replay";
+import { fromUtf8, utf8, type Sealer } from "./sealer";
+import { assertVenueSigner, type AgentVenue, type ArcusVenueSigner, type KeyVault, type VenueSigner } from "./vault";
+
+export const TICK_MS = 60_000;
+export const MAX_RETRIES = 2; //          R10: a failed child is retried at most twice, then dropped
+export const MAX_SKEW_MS = 5_000;
+export const EXPIRY_WARN_MS = 3 * 86_400_000;
+
+export interface KillSwitch { global: boolean; masters: Set<string> } // reduce-only, D17
+
+export interface Pending {
+  id: string; masterId: string; venue: AgentVenue; market: string; side: "long" | "short"; reduceOnly: boolean;
+  leverage: number; usd: number; atMs: number; clientId: `0x${string}`;
+}
+export interface Resting { venue: AgentVenue; market: string; clientId: string; reduceOnly: boolean }
+
+export interface MasterState {
+  masterId: string; network: Network; mandate: Mandate | null; ruleState: Record<string, RuleState>;
+  peakEquityUsd: number; lastEquityUsd: number;
+  newRiskByDay: Record<string, number>; // UTC day of each child's send time -> new-risk USD planned
+  week: string; weekSpentUsd: number;
+  userBrake: boolean; //                  the user's own reduce-only (lifted only by the same user's signed request)
+  posByVenue: Record<string, Record<string, number>>; // last good read: venue -> symbol -> signed USD
+  pending: Pending[]; resting: Resting[];
+}
+
+export interface FeedSnapshot {
+  prices: Record<string, number>; highs20d: Record<string, number>; stockExposureUsd: Record<string, number>;
+  venueTimeMs?: Partial<Record<AgentVenue, number>>;
+}
+export interface Feeds { snapshot(masterId: string, nowMs: number): Promise<FeedSnapshot> }
+/** Production default until the price feed lands: no data, so rules open nothing (closes still run on positions). */
+export const emptyFeeds: Feeds = { snapshot: async () => ({ prices: {}, highs20d: {}, stockExposureUsd: {} }) };
+
+export type AdapterFactory = (masterId: string, venue: AgentVenue, signer: VenueSigner | ArcusVenueSigner, rec: { accountIndex?: number }) => VenueAdapter;
+
+export interface RunnerOpts {
+  vault: KeyVault; log: ReplayLog; sealer: Sealer; kill: KillSwitch; config: EngineConfig;
+  adapters: AdapterFactory; feeds?: Feeds; network: Network;
+  ioTimeoutMs?: number; childTif?: VenueOrder["tif"]; persist?: boolean;
+  /** Called for every log line the runner would print. Never receives key material. */
+  logLine?: (s: string) => void;
+}
+
+export interface TickResult { nowMs: number; masters: number; intents: number; allow: number; clip: number; reject: number; sent: number; failed: number; cancelled: number }
+
+const withTimeout = <T>(p: Promise<T>, ms: number): Promise<T> =>
+  new Promise<T>((res, rej) => { const t = setTimeout(() => rej(new Error("timeout")), ms); p.then((v) => { clearTimeout(t); res(v); }, (e) => { clearTimeout(t); rej(e); }); });
+
+const errCode = (e: unknown): string => {
+  const m = e instanceof Error ? e.message : String(e);
+  return /timeout/i.test(m) ? "timeout" : "adapter_error";
+};
+
+export class Runner {
+  private masters = new Map<string, MasterState>();
+  private rules = new Map<string, Rule[]>();
+  private adapters = new Map<string, VenueAdapter>();
+  private seedKey: Uint8Array | null = null;
+  private configHashP: Promise<`0x${string}`> | null = null;
+  lastTickMs = 0;
+
+  private constructor(private o: RunnerOpts) {}
+
+  static async open(o: RunnerOpts): Promise<Runner> {
+    const r = new Runner(o);
+    r.seedKey = await o.sealer.deriveKey("slice-seed/v1");
+    if (o.persist !== false && (await o.sealer.has("masters/index"))) {
+      const all = JSON.parse(fromUtf8(await o.sealer.unseal("masters/index"))) as MasterState[];
+      for (const m of all) r.masters.set(m.masterId, m);
+    }
+    return r;
+  }
+
+  get killSwitch(): KillSwitch { return this.o.kill; }
+  get seedKeyForReplay(): Uint8Array { return this.seedKey!; }
+
+  async persist(): Promise<void> {
+    if (this.o.persist === false) return;
+    await this.o.sealer.seal("masters/index", utf8(JSON.stringify([...this.masters.values()])));
+  }
+
+  master(masterId: string): MasterState | undefined { return this.masters.get(masterId.toLowerCase()); }
+  ensureMaster(masterId: string): MasterState {
+    const id = masterId.toLowerCase();
+    let m = this.masters.get(id);
+    if (!m) {
+      m = { masterId: id, network: this.o.network, mandate: null, ruleState: {}, peakEquityUsd: 0, lastEquityUsd: 0, newRiskByDay: {},
+        week: "", weekSpentUsd: 0, userBrake: false, posByVenue: {}, pending: [], resting: [] };
+      this.masters.set(id, m);
+    }
+    return m;
+  }
+  /** A new mandate (signed by the user) also resets the drawdown peak: the user's reset for drawdown_kill. */
+  async setMandate(masterId: string, mandate: Mandate): Promise<void> {
+    const m = this.ensureMaster(masterId);
+    m.mandate = mandate; m.ruleState = {}; m.peakEquityUsd = m.lastEquityUsd;
+    await this.persist();
+  }
+  async setUserBrake(masterId: string, on: boolean): Promise<void> { this.ensureMaster(masterId).userBrake = on; await this.persist(); }
+  killed(masterId: string): boolean {
+    const m = this.master(masterId);
+    return this.o.kill.global || this.o.kill.masters.has(masterId.toLowerCase()) || !!m?.userBrake;
+  }
+
+  private ruleSet(m: MasterState): Rule[] {
+    if (!m.mandate) return [];
+    let r = this.rules.get(m.mandate.hash);
+    if (!r) { r = compile(m.mandate); this.rules.set(m.mandate.hash, r); }
+    return r;
+  }
+
+  private symbolOf(net: Network, venue: AgentVenue, market: string): string {
+    if (venue === "rhc-spot") return market;
+    const map = VENUE_MARKETS[net][venue as PerpVenue];
+    for (const [sym, id] of Object.entries(map)) if (id === market) return sym;
+    return market;
+  }
+  private marketId(net: Network, venue: AgentVenue, sym: string): string {
+    return venue === "rhc-spot" ? sym : (venueMarketId(net, venue as PerpVenue, sym) ?? sym);
+  }
+
+  private keyState(m: MasterState, venue: AgentVenue, nowMs: number): "ok" | "expired" {
+    const r = this.o.vault.record(m.masterId, venue);
+    return r && r.active && r.validUntilMs !== null && r.validUntilMs > nowMs ? "ok" : "expired";
+  }
+
+  private async adapter(m: MasterState, venue: AgentVenue, nowMs: number): Promise<VenueAdapter> {
+    const rec = this.o.vault.record(m.masterId, venue)!;
+    const k = `${m.masterId}|${venue}|${rec.seq}`;
+    let a = this.adapters.get(k);
+    if (!a) {
+      const s = await this.o.vault.signer(m.masterId, venue, nowMs);
+      assertVenueSigner(s, venue); // R8: the reporter key can never reach an adapter
+      a = this.o.adapters(m.masterId, venue, s, { accountIndex: rec.accountIndex });
+      this.adapters.set(k, a);
+    }
+    return a;
+  }
+
+  /** Conservative book view: a pending add counts, a pending reduction does not (it may fail). */
+  private bookPositions(m: MasterState): Record<string, number> {
+    const pos: Record<string, number> = {};
+    for (const byVenue of Object.values(m.posByVenue)) for (const [s, u] of Object.entries(byVenue)) pos[s] = (pos[s] ?? 0) + u;
+    for (const p of m.pending) {
+      const signed = (p.side === "long" ? 1 : -1) * p.usd;
+      const v = pos[p.market] ?? 0;
+      if (p.reduceOnly) continue;
+      if (v === 0 || Math.sign(v) === Math.sign(signed)) pos[p.market] = v + signed;
+    }
+    return pos;
+  }
+
+  private dayUsed(m: MasterState, nowMs: number): number {
+    const today = utcDay(nowMs), tomorrow = utcDay(nowMs + 86_400_000);
+    // children can land after midnight: a parent is checked against both days it can touch (invariant: per-day sent <= cap)
+    return Math.max(m.newRiskByDay[today] ?? 0, m.newRiskByDay[tomorrow] ?? 0);
+  }
+
+  private say(s: string) { this.o.logLine?.(s); }
+
+  async tick(nowMs: number): Promise<TickResult> {
+    const res: TickResult = { nowMs, masters: 0, intents: 0, allow: 0, clip: 0, reject: 0, sent: 0, failed: 0, cancelled: 0 };
+    const cfgHash = await (this.configHashP ??= this.o.log.putConfig(this.o.config));
+    for (const m of this.masters.values()) {
+      res.masters++;
+      try { await this.tickMaster(m, nowMs, cfgHash, res); } catch (e) {
+        this.say(`tick master=${m.masterId} error=${e instanceof Error ? e.name : "error"}`);
+      }
+    }
+    this.lastTickMs = nowMs;
+    await this.persist();
+    return res;
+  }
+
+  private async tickMaster(m: MasterState, nowMs: number, cfgHash: `0x${string}`, res: TickResult): Promise<void> {
+    const io = this.o.ioTimeoutMs ?? 10_000;
+    const recs = this.o.vault.records(m.masterId).filter((r) => r.active);
+    const venues = recs.map((r) => r.venue);
+    const readFailed: Partial<Record<AgentVenue, boolean>> = {};
+    const expired: Partial<Record<AgentVenue, boolean>> = {};
+    let equity = 0, allRead = venues.length > 0;
+    for (const v of venues) {
+      if (this.keyState(m, v, nowMs) === "expired") { expired[v] = true; allRead = false; continue; }
+      try {
+        const a = await this.adapter(m, v, nowMs);
+        const [pos, eq] = await withTimeout(Promise.all([a.positions(), a.equityUsd()]), io);
+        const byVenue: Record<string, number> = {};
+        for (const p of pos) { const s = this.symbolOf(m.network, v, p.market); byVenue[s] = (byVenue[s] ?? 0) + p.sizeUsd; }
+        m.posByVenue[v] = byVenue;
+        equity += eq;
+      } catch (e) {
+        readFailed[v] = true; allRead = false;
+        await this.o.log.append({ nowMs, masterId: m.masterId, kind: "event", inputs: null, decision: null, children: [], venueResults: [{ venue: v, read: errCode(e) }] });
+      }
+    }
+    if (allRead) { m.lastEquityUsd = equity; m.peakEquityUsd = Math.max(m.peakEquityUsd, equity); }
+
+    const feed = await (this.o.feeds ?? emptyFeeds).snapshot(m.masterId, nowMs).catch(() => null);
+    const skew = (v: AgentVenue) => { const t = feed?.venueTimeMs?.[v]; return t !== undefined && Math.abs(t - nowMs) > MAX_SKEW_MS; };
+    const week = weekOf(nyTime(nowMs).date);
+    if (m.week !== week) { m.week = week; m.weekSpentUsd = 0; }
+    const killed = this.killed(m.masterId);
+
+    // D17: kill on -> resting and queued non-reduce-only orders are cancelled; reduce-only stays
+    if (killed) await this.cancelNewRisk(m, nowMs, "kill_switch", res);
+    for (const v of venues) if (expired[v]) await this.dropVenue(m, v, nowMs, "key_expired", res);
+
+    if (m.mandate && feed) {
+      const pos = this.bookPositions(m);
+      const out = propose(this.ruleSet(m), { nowMs, prices: feed.prices, highs20d: feed.highs20d, stockExposureUsd: feed.stockExposureUsd, positions: pos, weekSpentUsd: m.weekSpentUsd }, m.ruleState);
+      m.ruleState = out.state;
+      const seed = sliceSeed(this.seedKey!, m.masterId, nowMs);
+      for (const intent of out.intents) await this.decideOne(m, intent, nowMs, cfgHash, seed, { killed, readFailed, expired, skew }, res);
+    }
+    await this.sendDue(m, nowMs, res);
+  }
+
+  private async decideOne(m: MasterState, intent: Intent, nowMs: number, cfgHash: `0x${string}`, seed: string,
+    g: { killed: boolean; readFailed: Partial<Record<AgentVenue, boolean>>; expired: Partial<Record<AgentVenue, boolean>>; skew: (v: AgentVenue) => boolean }, res: TickResult): Promise<void> {
+    res.intents++;
+    const v = intent.venue as AgentVenue;
+    const hasKey = this.keyState(m, v, nowMs) === "ok";
+    const gates: Gates = { kill: g.killed, keyExpired: !hasKey, readFailed: !!g.readFailed[v], clockSkew: g.skew(v) };
+    const book: BookState = { equityUsd: m.lastEquityUsd, peakEquityUsd: m.peakEquityUsd, dayUsedUsd: this.dayUsed(m, nowMs), positions: this.bookPositions(m) };
+    const d = decide(intent, book, this.o.config, nowMs, gates);
+    const children = childrenFor(d, intent, this.o.config, seed, m.masterId, nowMs);
+    const e = await this.o.log.append({ nowMs, masterId: m.masterId, kind: "decide", inputs: { intent, book, configHash: cfgHash, sliceSeedCommit: seedCommit(seed), gates },
+      decision: d, children, venueResults: [] });
+    res[d.action]++;
+    children.forEach((c, i) => {
+      m.pending.push({ id: `${e.hash}:${i}`, masterId: m.masterId, venue: v, market: intent.market, side: intent.side, reduceOnly: intent.reduceOnly,
+        leverage: d.leverage, usd: c.usd, atMs: c.atMs, clientId: `0x${sha256Hex(`${e.hash}|${i}`).slice(2, 34)}` });
+      if (!intent.reduceOnly) { const day = utcDay(c.atMs); m.newRiskByDay[day] = Math.round(((m.newRiskByDay[day] ?? 0) + c.usd) * 100) / 100; }
+    });
+    for (const k of Object.keys(m.newRiskByDay)) if (k < utcDay(nowMs - 2 * 86_400_000)) delete m.newRiskByDay[k];
+  }
+
+  private async cancelNewRisk(m: MasterState, nowMs: number, why: string, res: TickResult): Promise<void> {
+    const dropped = m.pending.filter((p) => !p.reduceOnly);
+    m.pending = m.pending.filter((p) => p.reduceOnly);
+    const results: unknown[] = dropped.map((p) => ({ clientId: p.clientId, dropped: why }));
+    const keep: Resting[] = [];
+    for (const r of m.resting) {
+      if (r.reduceOnly) { keep.push(r); continue; }
+      let ok = false;
+      try {
+        if (this.keyState(m, r.venue, nowMs) === "ok") ok = (await withTimeout((await this.adapter(m, r.venue, nowMs)).cancel(r.market, r.clientId), this.o.ioTimeoutMs ?? 10_000)).ok;
+      } catch { ok = false; }
+      results.push({ clientId: r.clientId, cancel: ok ? "ok" : "failed" });
+      if (!ok) keep.push(r); else res.cancelled++;
+    }
+    m.resting = keep;
+    res.cancelled += dropped.length;
+    if (results.length) await this.o.log.append({ nowMs, masterId: m.masterId, kind: "cancel", inputs: null, decision: null, children: [], venueResults: results });
+  }
+
+  private async dropVenue(m: MasterState, venue: AgentVenue, nowMs: number, why: string, res: TickResult): Promise<void> {
+    const dropped = m.pending.filter((p) => p.venue === venue);
+    if (!dropped.length) return;
+    m.pending = m.pending.filter((p) => p.venue !== venue);
+    res.cancelled += dropped.length;
+    await this.o.log.append({ nowMs, masterId: m.masterId, kind: "cancel", inputs: null, decision: null, children: [], venueResults: dropped.map((p) => ({ clientId: p.clientId, dropped: why })) });
+  }
+
+  /** R10: each due child is tried at most 1 + MAX_RETRIES times; a failure drops that child only and its USD is never re-sent. */
+  private async sendDue(m: MasterState, nowMs: number, res: TickResult): Promise<void> {
+    const due = m.pending.filter((p) => p.atMs <= nowMs);
+    if (!due.length) return;
+    m.pending = m.pending.filter((p) => p.atMs > nowMs);
+    const io = this.o.ioTimeoutMs ?? 10_000;
+    for (const p of due) {
+      let result: { clientId: string; ok: boolean; code?: string; attempts: number; usd: number; reduceOnly: boolean };
+      if (!p.reduceOnly && this.killed(m.masterId)) result = { clientId: p.clientId, ok: false, code: "kill_switch", attempts: 0, usd: p.usd, reduceOnly: false };
+      else if (this.keyState(m, p.venue, nowMs) !== "ok") result = { clientId: p.clientId, ok: false, code: "key_expired", attempts: 0, usd: p.usd, reduceOnly: p.reduceOnly };
+      else {
+        const order: VenueOrder = { market: this.marketId(m.network, p.venue, p.market), side: p.side === "long" ? "buy" : "sell", usd: p.usd,
+          leverage: p.leverage, reduceOnly: p.reduceOnly, tif: this.o.childTif ?? "Ioc", clientId: p.clientId };
+        let attempts = 0, code = "";
+        let ok = false;
+        while (attempts <= MAX_RETRIES && !ok) {
+          attempts++;
+          try {
+            const a = await this.adapter(m, p.venue, nowMs);
+            const r = await withTimeout(a.place({ ...order }), io);
+            if (r.ok) ok = true; else code = r.code;
+          } catch (e) { code = errCode(e); }
+        }
+        result = { clientId: p.clientId, ok, code: ok ? undefined : code, attempts, usd: p.usd, reduceOnly: p.reduceOnly };
+        if (ok && order.tif !== "Ioc") m.resting.push({ venue: p.venue, market: order.market, clientId: p.clientId, reduceOnly: p.reduceOnly });
+      }
+      if (result.ok) { res.sent++; if (!p.reduceOnly) m.weekSpentUsd += p.usd; } else res.failed++;
+      if (!result.ok) this.say(`child failed master=${m.masterId} venue=${p.venue} code=${result.code}`);
+      await this.o.log.append({ nowMs, masterId: m.masterId, kind: "send", inputs: null, decision: null, children: [], venueResults: [{ ...result, parent: p.id, venue: p.venue, market: p.market, side: p.side, atMs: p.atMs }] });
+    }
+  }
+
+  nextRunAt(): number { return (this.lastTickMs || Date.now()) + TICK_MS; }
+}
+
+let current: Runner | null = null;
+export function bindRunner(r: Runner): void { current = r; }
+/** Interface entry point: one pass for every master. */
+export function tick(nowMs: number): Promise<TickResult> {
+  if (!current) throw new Error("runner not bound");
+  return current.tick(nowMs);
+}

@@ -1,0 +1,65 @@
+// Enclave service entry point: `bun run enclave`. Config is validated before anything else (R11, R12).
+import { brand } from "../../../sdk/src/brands/active";
+import { HyperliquidAdapter } from "../venues/hyperliquid";
+import { ArcusAdapter } from "../venues/arcus";
+import { buildApi, httpPoster, sealTokenHashes } from "./api";
+import { ConfigError, loadConfig, type EnclaveConfig } from "./config";
+import type { EngineConfig } from "./engine";
+import { bindReplay, ReplayLog } from "./replay";
+import { bindRunner, Runner, type AdapterFactory, type KillSwitch } from "./runner";
+import { DstackClient, DstackSealer, fromUtf8, type Sealer } from "./sealer";
+import { KeyVault, type ArcusVenueSigner, type VenueSigner } from "./vault";
+
+export function engineConfig(): EngineConfig {
+  const { venues: _v, ...slice } = brand.exec as typeof brand.exec & { venues?: unknown };
+  return { policy: brand.policy, slice: slice as EngineConfig["slice"] };
+}
+
+async function makeSealer(c: EnclaveConfig): Promise<Sealer> {
+  if (c.ENCLAVE_SEALER === "dstack") return new DstackSealer(c.ENCLAVE_DATA_DIR);
+  // the production image deletes sealer-dev.ts, so this import fails there by construction (R13)
+  const { DevSealer } = await import("./sealer-dev");
+  return new DevSealer(c.ENCLAVE_DATA_DIR);
+}
+
+export async function start(env: Record<string, string | undefined> = process.env) {
+  const c = loadConfig(env);
+  const net = c.NET;
+  const sealer = await makeSealer(c);
+  await sealTokenHashes(sealer, { operator: c.ENCLAVE_OPERATOR_TOKEN_SHA256, bot: c.ENCLAVE_BOT_TOKEN_SHA256 });
+  const vault = await KeyVault.open(sealer);
+  const log = new ReplayLog(sealer, c.ENCLAVE_DATA_DIR);
+  const kill: KillSwitch = { global: false, masters: new Set() };
+  if (await sealer.has("config/kill")) { const k = JSON.parse(fromUtf8(await sealer.unseal("config/kill"))); kill.global = !!k.global; kill.masters = new Set(k.masters); }
+  const adapters: AdapterFactory = (masterId, venue, signer, rec) => {
+    if (venue === "hl-tradexyz") return new HyperliquidAdapter({ net, dex: c.ENCLAVE_HL_DEX, master: masterId as `0x${string}`, agent: signer as VenueSigner });
+    if (venue === "arcus") return new ArcusAdapter({ net, owner: masterId as `0x${string}`, accountIndex: rec.accountIndex ?? 1, key: signer as ArcusVenueSigner });
+    throw new Error(`no adapter for ${venue}`);
+  };
+  const runner = await Runner.open({ vault, log, sealer, kill, config: engineConfig(), adapters, network: net,
+    logLine: (s) => console.log(s) });
+  bindRunner(runner);
+  bindReplay(log, runner.seedKeyForReplay);
+  const dstack = c.ENCLAVE_SEALER === "dstack" ? new DstackClient() : null;
+  const composeHash = async () => (dstack ? (await dstack.info()).composeHash : "dev-unmeasured");
+  const app = buildApi({ vault, runner, sealer, network: net, version: c.ENCLAVE_VERSION, composeHash, poster: httpPoster(net), allowedVenues: c.ENCLAVE_VENUES });
+  const server = c.ENCLAVE_JOBS.includes("api") ? Bun.serve({ port: c.ENCLAVE_PORT, hostname: c.ENCLAVE_HOST, fetch: app.fetch }) : null;
+  let timer: ReturnType<typeof setInterval> | null = null;
+  if (c.ENCLAVE_JOBS.includes("runner")) {
+    let busy = false;
+    timer = setInterval(async () => {
+      if (busy) return;
+      busy = true;
+      try { await runner.tick(Date.now()); } catch { console.log("tick failed"); } finally { busy = false; }
+    }, c.ENCLAVE_TICK_MS);
+  }
+  console.log(`enclave up net=${net} sealer=${sealer.kind} port=${server?.port ?? "-"} jobs=${c.ENCLAVE_JOBS.join(",")}`);
+  return { app, runner, server, stop: () => { if (timer) clearInterval(timer); server?.stop(true); } };
+}
+
+if (import.meta.main) {
+  start().catch((e) => {
+    console.error(e instanceof ConfigError ? `refusing to start: ${e.message}` : "refusing to start: startup error");
+    process.exit(1);
+  });
+}

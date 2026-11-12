@@ -1,0 +1,73 @@
+// Start-up config (R12) and the mainnet guard (R11). Every ENCLAVE_* key must be known; venue ids and job names are
+// checked; a refusal names the offending key or value. No secret ever lives in the env: operator and bot tokens are
+// given as sha256 hashes and sealed on first boot.
+import { existsSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { z } from "zod";
+import { AGENT_VENUES, type AgentVenue } from "./vault";
+
+export const JOBS = ["api", "runner"] as const;
+export type Job = (typeof JOBS)[number];
+
+const KNOWN = [
+  "ENCLAVE_PORT", "ENCLAVE_HOST", "ENCLAVE_DATA_DIR", "ENCLAVE_SEALER", "ENCLAVE_VENUES", "ENCLAVE_JOBS", "ENCLAVE_MAINNET_PROOFS",
+  "ENCLAVE_OPERATOR_TOKEN_SHA256", "ENCLAVE_BOT_TOKEN_SHA256", "ENCLAVE_TICK_MS", "ENCLAVE_VERSION", "ENCLAVE_HL_DEX",
+] as const;
+
+export class ConfigError extends Error {}
+
+const hash = z.string().regex(/^[0-9a-f]{64}$/, "must be 64 lowercase hex chars (sha256 of the token)");
+const list = <T extends string>(allowed: readonly T[], what: string) => z.string().transform((s, ctx) => {
+  const out = s.split(",").map((x) => x.trim()).filter(Boolean);
+  for (const x of out) if (!allowed.includes(x as T)) { ctx.addIssue({ code: "custom", message: `unknown ${what} "${x}"` }); return z.NEVER; }
+  if (!out.length) { ctx.addIssue({ code: "custom", message: `no ${what}` }); return z.NEVER; }
+  return out as T[];
+});
+
+const Schema = z.object({
+  NET: z.enum(["testnet", "mainnet"]),
+  ENCLAVE_PORT: z.coerce.number().int().min(1).max(65535).default(8787),
+  ENCLAVE_HOST: z.string().default("127.0.0.1"),
+  ENCLAVE_DATA_DIR: z.string().min(1).transform((s) => (s.startsWith("~/") ? join(homedir(), s.slice(2)) : s)),
+  ENCLAVE_SEALER: z.enum(["dstack", "dev"]),
+  ENCLAVE_VENUES: list(AGENT_VENUES, "venue id"),
+  ENCLAVE_JOBS: list(JOBS, "job name").default(["api", "runner"]),
+  ENCLAVE_MAINNET_PROOFS: z.string().optional(),
+  ENCLAVE_OPERATOR_TOKEN_SHA256: hash.optional(),
+  ENCLAVE_BOT_TOKEN_SHA256: hash.optional(),
+  ENCLAVE_TICK_MS: z.coerce.number().int().min(1000).max(3_600_000).default(60_000),
+  ENCLAVE_VERSION: z.string().default("0.1.0"),
+  ENCLAVE_HL_DEX: z.string().default("xyz"),
+  NODE_ENV: z.string().optional(),
+});
+export type EnclaveConfig = z.infer<typeof Schema>;
+
+export function loadConfig(raw: Record<string, string | undefined>): EnclaveConfig {
+  // compose passes unset optional keys as "": treat them as absent
+  const env = Object.fromEntries(Object.entries(raw).filter(([, v]) => v !== ""));
+  for (const k of Object.keys(env)) {
+    if (k.startsWith("ENCLAVE_") && !(KNOWN as readonly string[]).includes(k)) throw new ConfigError(`unknown env key ${k}`);
+  }
+  const r = Schema.safeParse(env);
+  if (!r.success) {
+    const i = r.error.issues[0];
+    throw new ConfigError(`bad config ${i.path.join(".") || "(root)"}: ${i.message}`);
+  }
+  const c = r.data;
+  if (c.NODE_ENV === "production" && c.ENCLAVE_SEALER === "dev") throw new ConfigError("ENCLAVE_SEALER=dev refused with NODE_ENV=production");
+  if (c.NET === "mainnet") mainnetGuard(c.ENCLAVE_VENUES, c.ENCLAVE_MAINNET_PROOFS);
+  return c;
+}
+
+/**
+ * R11: mainnet starts only when every enabled venue's agent-cannot-withdraw proof (07 R11, 08 R11) is recorded as
+ * VERIFIED in the integrator's flag file: {"hl-tradexyz": "VERIFIED", "arcus": "VERIFIED", ...}.
+ */
+export function mainnetGuard(venues: AgentVenue[], file: string | undefined): void {
+  if (!file) throw new ConfigError("NET=mainnet needs ENCLAVE_MAINNET_PROOFS (agent-cannot-withdraw flag file)");
+  if (!existsSync(file)) throw new ConfigError(`mainnet proofs file not found: ENCLAVE_MAINNET_PROOFS`);
+  let flags: Record<string, unknown>;
+  try { flags = JSON.parse(readFileSync(file, "utf8")); } catch { throw new ConfigError("mainnet proofs file is not JSON"); }
+  for (const v of venues) if (flags?.[v] !== "VERIFIED") throw new ConfigError(`mainnet refused: venue ${v} has no VERIFIED agent-cannot-withdraw proof`);
+}

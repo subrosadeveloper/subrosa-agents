@@ -1,0 +1,240 @@
+// HTTP API (hono). Every /v1/masters/* request is signed by the user's master: EIP-191 over
+// `${method}\n${path}\n${sha256(body)}\n${tsMs}` (sha256 as 0x-hex of the raw body), headers x-subrosa-ts and
+// x-subrosa-sig, 60 s window, each signature accepted once (R9). No route returns key bytes (R1); errors are generic.
+// The enclave has no withdraw, transfer or revoke route: exits go wallet -> relayer or chain directly (R7).
+import { randomBytes, timingSafeEqual } from "node:crypto";
+import { Hono, type Context } from "hono";
+import { isAddress, recoverMessageAddress } from "viem";
+import { splitSig } from "../../../sdk/src/venues/arcus";
+import { ParseError, parseMandate, TEMPLATE_IDS, type TemplateId } from "../mandate/parse";
+import type { Network } from "../mandate/markets";
+import { buildApproval, MAX_AGENT_DAYS } from "../venues/hyperliquid";
+import { keyRequest } from "../venues/arcus";
+import { sha256Hex } from "./canon";
+import { EXPIRY_WARN_MS, type Runner } from "./runner";
+import { fromUtf8, utf8, type Sealer } from "./sealer";
+import { AGENT_VENUES, type AgentVenue, type KeyVault } from "./vault";
+
+export const AUTH_WINDOW_MS = 60_000;
+export const LINK_CODE_MS = 10 * 60_000;
+
+/** Posts the user's signed approval to the venue (09 posts it; never the enclave's own signature). */
+export interface VenuePoster {
+  post(venue: AgentVenue, master: `0x${string}`, pending: unknown, signature: `0x${string}`): Promise<{ ok: boolean; code?: string }>;
+}
+
+export interface ApiDeps {
+  vault: KeyVault; runner: Runner; sealer: Sealer; network: Network; version: string;
+  composeHash: () => Promise<string>; poster: VenuePoster; now?: () => number;
+  allowedVenues?: AgentVenue[];
+}
+
+interface Links { codes: Record<string, { master: string; expMs: number }>; links: Record<string, string> }
+
+const json = (o: unknown) => JSON.parse(JSON.stringify(o, (_k, v) => (typeof v === "bigint" ? v.toString() : v)));
+const hashOk = (token: string | undefined, sealedHex: string | null): boolean => {
+  if (!token || !sealedHex) return false;
+  const a = Buffer.from(sha256Hex(token).slice(2), "hex"), b = Buffer.from(sealedHex, "hex");
+  return a.length === b.length && timingSafeEqual(a, b);
+};
+
+export async function sealTokenHashes(sealer: Sealer, env: { operator?: string; bot?: string }): Promise<void> {
+  if (env.operator && !(await sealer.has("config/operator-token"))) await sealer.seal("config/operator-token", utf8(env.operator));
+  if (env.bot && !(await sealer.has("config/bot-token"))) await sealer.seal("config/bot-token", utf8(env.bot));
+}
+
+export function buildApi(d: ApiDeps): Hono {
+  const now = d.now ?? Date.now;
+  const seen = new Map<string, number>(); // signature -> expiry
+  const pending = new Map<string, { venue: AgentVenue; body: unknown; validUntilMs: number }>();
+  let links: Links | null = null;
+  const loadLinks = async (): Promise<Links> => (links ??= (await d.sealer.has("links/index")) ? JSON.parse(fromUtf8(await d.sealer.unseal("links/index"))) : { codes: {}, links: {} });
+  const saveLinks = async () => d.sealer.seal("links/index", utf8(JSON.stringify(links)));
+  const sealedHash = async (name: string) => ((await d.sealer.has(name)) ? fromUtf8(await d.sealer.unseal(name)) : null);
+  const bearer = (c: Context) => c.req.header("authorization")?.replace(/^Bearer\s+/i, "");
+
+  const app = new Hono();
+  app.onError((_e, c) => c.json({ error: "internal" }, 500));
+  app.notFound((c) => c.json({ error: "not_found" }, 404));
+
+  app.get("/v1/health", async (c) => c.json({ ok: true, version: d.version, composeHash: await d.composeHash().catch(() => "") }));
+
+  // ---- master auth (R9) ----
+  app.use("/v1/masters/:master/*", async (c, next) => {
+    const master = c.req.param("master") ?? "";
+    if (!isAddress(master)) return c.json({ error: "unauthorized" }, 401);
+    const ts = Number(c.req.header("x-subrosa-ts")), sig = c.req.header("x-subrosa-sig") ?? "";
+    const t = now();
+    if (!Number.isSafeInteger(ts) || Math.abs(t - ts) > AUTH_WINDOW_MS || !/^0x[0-9a-fA-F]{130}$/.test(sig)) return c.json({ error: "unauthorized" }, 401);
+    for (const [s, exp] of seen) if (exp < t) seen.delete(s);
+    if (seen.has(sig.toLowerCase())) return c.json({ error: "unauthorized" }, 401);
+    const body = c.req.method === "GET" ? "" : await c.req.text();
+    const msg = `${c.req.method}\n${new URL(c.req.url).pathname}\n${sha256Hex(body)}\n${ts}`;
+    let who: string;
+    try { who = await recoverMessageAddress({ message: msg, signature: sig as `0x${string}` }); } catch { return c.json({ error: "unauthorized" }, 401); }
+    if (who.toLowerCase() !== master.toLowerCase()) return c.json({ error: "unauthorized" }, 401);
+    seen.set(sig.toLowerCase(), ts + 2 * AUTH_WINDOW_MS);
+    c.set("body" as never, body as never);
+    await next();
+  });
+  const bodyOf = (c: Context): any => { try { return JSON.parse((c.get("body" as never) as string) || "{}"); } catch { return null; } };
+  const venueOf = (v: unknown): AgentVenue | null =>
+    typeof v === "string" && (AGENT_VENUES as readonly string[]).includes(v) && (!d.allowedVenues || d.allowedVenues.includes(v as AgentVenue)) ? (v as AgentVenue) : null;
+
+  app.post("/v1/masters/:master/agents", async (c) => {
+    const master = c.req.param("master").toLowerCase() as `0x${string}`;
+    const b = bodyOf(c);
+    const venue = venueOf(b?.venue);
+    if (!venue) return c.json({ error: "bad_venue" }, 400);
+    const t = now();
+    if (venue === "arcus") {
+      const accountIndex = b.accountIndex === undefined ? 1 : b.accountIndex;
+      const { publicKeyHex } = await d.vault.newEd25519Agent(master, "arcus", t, accountIndex);
+      const req = keyRequest(master, publicKeyHex, accountIndex, t, MAX_AGENT_DAYS, d.network);
+      pending.set(`${master}|arcus`, { venue, body: req.body, validUntilMs: req.body.validUntil as number });
+      await d.vault.setPendingExpiry(master, "arcus", req.body.validUntil as number);
+      return c.json(json({ publicKeyHex, typedData: req.typedData }));
+    }
+    const { address } = await d.vault.newEvmAgent(master, venue, t);
+    if (venue === "rhc-spot") {
+      // the vault policy that names this agent is opened by the user's own wallet on chain (sdk openTypedData)
+      pending.set(`${master}|rhc-spot`, { venue, body: null, validUntilMs: t + MAX_AGENT_DAYS * 86_400_000 });
+      return c.json({ agentAddress: address, typedData: null });
+    }
+    // the vault already guaranteed freshness against its sealed used set; buildApproval records into it
+    const ap = buildApproval(master, address, t, MAX_AGENT_DAYS, { net: d.network, used: { has: () => false, add: (a) => void d.vault.markUsed(a) } });
+    pending.set(`${master}|${venue}`, { venue, body: ap.action, validUntilMs: ap.validUntilMs });
+    await d.vault.setPendingExpiry(master, venue, ap.validUntilMs);
+    return c.json(json({ agentAddress: address, typedData: ap.typedData }));
+  });
+
+  app.post("/v1/masters/:master/agents/active", async (c) => {
+    const master = c.req.param("master").toLowerCase() as `0x${string}`;
+    const b = bodyOf(c);
+    const venue = venueOf(b?.venue);
+    const p = venue ? pending.get(`${master}|${venue}`) : undefined;
+    if (!venue || !p) return c.json({ error: "no_pending_agent" }, 400);
+    if (typeof b.signature !== "string" || !/^0x[0-9a-fA-F]{130}$/.test(b.signature)) return c.json({ error: "bad_signature" }, 400);
+    const r = await d.poster.post(venue, master, p.body, b.signature);
+    if (!r.ok) return c.json({ error: "venue_rejected", code: r.code ?? "venue_error" }, 502);
+    await d.vault.activate(master, venue, p.validUntilMs);
+    pending.delete(`${master}|${venue}`);
+    d.runner.ensureMaster(master);
+    await d.runner.persist();
+    return c.json({ ok: true });
+  });
+
+  app.post("/v1/masters/:master/mandate", async (c) => {
+    const master = c.req.param("master").toLowerCase();
+    const b = bodyOf(c);
+    if (!b || !TEMPLATE_IDS.includes(b.template)) return c.json({ error: "bad_template" }, 400);
+    try {
+      const m = parseMandate(b.template as TemplateId, b.params, now(), d.network);
+      await d.runner.setMandate(master, m);
+      return c.json({ mandateHash: m.hash });
+    } catch (e) {
+      if (e instanceof ParseError) return c.json({ error: "bad_params", message: e.message }, 400);
+      throw e;
+    }
+  });
+
+  // The user's own brake: on by default; {on:false} lifts it, and only this signed route (same master) can.
+  app.post("/v1/masters/:master/reduce-only", async (c) => {
+    const b = bodyOf(c) ?? {};
+    await d.runner.setUserBrake(c.req.param("master"), b.on === undefined ? true : b.on === true);
+    return c.json({ ok: true });
+  });
+
+  const expiries = (master: string, t: number) => d.vault.records(master).filter((r) => r.validUntilMs !== null).map((r) => ({
+    venue: r.venue, validUntilMs: r.validUntilMs!, expired: r.validUntilMs! <= t, expiresSoon: r.validUntilMs! - t <= EXPIRY_WARN_MS,
+  }));
+  const positionsOf = (master: string) => {
+    const m = d.runner.master(master);
+    const out: Record<string, number> = {};
+    for (const byV of Object.values(m?.posByVenue ?? {})) for (const [s, u] of Object.entries(byV)) out[s] = (out[s] ?? 0) + u;
+    return out;
+  };
+
+  app.get("/v1/masters/:master/status", (c) => {
+    const master = c.req.param("master").toLowerCase(), t = now();
+    const m = d.runner.master(master);
+    return c.json({ mandateHash: m?.mandate?.hash ?? null, positions: positionsOf(master), killed: d.runner.killed(master),
+      nextRunAt: d.runner.nextRunAt(), keyExpiries: expiries(master, t).filter((k) => k.expiresSoon) });
+  });
+
+  app.post("/v1/masters/:master/tg-link", async (c) => {
+    const l = await loadLinks(), t = now();
+    for (const [k, v] of Object.entries(l.codes)) if (v.expMs < t) delete l.codes[k];
+    const code = randomBytes(6).toString("base64url");
+    l.codes[code] = { master: c.req.param("master").toLowerCase(), expMs: t + LINK_CODE_MS };
+    await saveLinks();
+    return c.json({ code });
+  });
+
+  // ---- bot routes (bot token, sha256 sealed) ----
+  app.use("/v1/links/*", async (c, next) => {
+    if (!hashOk(bearer(c), await sealedHash("config/bot-token"))) return c.json({ error: "unauthorized" }, 401);
+    await next();
+  });
+  app.post("/v1/links/redeem", async (c) => {
+    const l = await loadLinks(), t = now();
+    const code = (await c.req.json().catch(() => ({})))?.code;
+    const e = typeof code === "string" ? l.codes[code] : undefined;
+    if (!e || e.expMs < t) return c.json({ error: "bad_code" }, 400);
+    delete l.codes[code];
+    const linkId = randomBytes(16).toString("hex");
+    l.links[linkId] = e.master;
+    await saveLinks();
+    return c.json({ linkId });
+  });
+  app.get("/v1/links/:linkId/status", async (c) => {
+    const master = (await loadLinks()).links[c.req.param("linkId")];
+    if (!master) return c.json({ error: "not_found" }, 404);
+    const m = d.runner.master(master), t = now();
+    const pos = Object.fromEntries(Object.entries(positionsOf(master)).map(([s, u]) => [s, Math.round(u / 10) * 10]));
+    const pnl = m && m.peakEquityUsd > 0 ? Math.round((m.lastEquityUsd - m.peakEquityUsd) / 10) * 10 : 0;
+    return c.json({ mandate: m?.mandate?.template ?? null, positions: pos, pnlRounded: pnl, killed: d.runner.killed(master),
+      keyExpiries: expiries(master, t).map((k) => ({ venue: k.venue, daysLeft: Math.max(0, Math.floor((k.validUntilMs - t) / 86_400_000)) })) });
+  });
+  app.delete("/v1/links/:linkId", async (c) => {
+    const l = await loadLinks();
+    delete l.links[c.req.param("linkId")];
+    await saveLinks();
+    return c.json({ ok: true });
+  });
+
+  // ---- operator (D17): reduce-only switch only; it can never touch exits ----
+  app.post("/v1/admin/kill", async (c) => {
+    if (!hashOk(bearer(c), await sealedHash("config/operator-token"))) return c.json({ error: "unauthorized" }, 401);
+    const b = await c.req.json().catch(() => null);
+    if (!b || typeof b.on !== "boolean" || typeof b.scope !== "string") return c.json({ error: "bad_request" }, 400);
+    const k = d.runner.killSwitch;
+    if (b.scope === "global") k.global = b.on;
+    else if (isAddress(b.scope)) { if (b.on) k.masters.add(b.scope.toLowerCase()); else k.masters.delete(b.scope.toLowerCase()); }
+    else return c.json({ error: "bad_scope" }, 400);
+    await d.sealer.seal("config/kill", utf8(JSON.stringify({ global: k.global, masters: [...k.masters] })));
+    return c.json({ ok: true });
+  });
+
+  return app;
+}
+
+/** Real poster: HL approveAgent via /exchange and Arcus /v1/createApiKey. Never exercised against a live venue in tests. */
+export function httpPoster(net: Network, f: typeof fetch = fetch): VenuePoster {
+  const hl = net === "mainnet" ? "https://api.hyperliquid.xyz" : "https://api.hyperliquid-testnet.xyz";
+  const arcus = net === "mainnet" ? "https://api.arcus.xyz" : "https://api.testnet.arcus.xyz";
+  return {
+    async post(venue, _master, body, signature) {
+      if (venue === "rhc-spot") return { ok: true };
+      const sig = splitSig(signature);
+      const req = venue === "hl-tradexyz"
+        ? { url: `${hl}/exchange`, body: { action: body, nonce: (body as { nonce: number }).nonce, signature: { r: sig.r, s: sig.s, v: parseInt(sig.v, 16) } } }
+        : { url: `${arcus}/v1/createApiKey`, body: { ...(body as object), signature: sig } };
+      try {
+        const r = await f(req.url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(req.body), signal: AbortSignal.timeout(10_000) });
+        const j: any = await r.json().catch(() => null);
+        return r.ok && (j?.status === "ok" || j?.success === true || venue === "arcus") ? { ok: true } : { ok: false, code: `http_${r.status}` };
+      } catch { return { ok: false, code: "network" }; }
+    },
+  };
+}

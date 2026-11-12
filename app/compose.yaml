@@ -1,0 +1,34 @@
+# dstack-compatible compose app (D2: built and tested locally and on the free dstack simulator; Phala hosting is the
+# owner's spend decision). dstack measures this file (compose hash); /v1/health reports it.
+name: subrosa-enclave
+services:
+  enclave:
+    build:
+      context: ..
+      dockerfile: app/Dockerfile
+      args:
+        SEALER: dstack
+    image: subrosa-enclave:local
+    read_only: true
+    user: "1000:1000"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      NET: ${NET:-testnet}
+      ENCLAVE_PORT: "8787"
+      ENCLAVE_VENUES: ${ENCLAVE_VENUES:-hl-tradexyz,arcus}
+      ENCLAVE_JOBS: api,runner
+      ENCLAVE_OPERATOR_TOKEN_SHA256: ${ENCLAVE_OPERATOR_TOKEN_SHA256:-}
+      ENCLAVE_BOT_TOKEN_SHA256: ${ENCLAVE_BOT_TOKEN_SHA256:-}
+    ports:
+      - "8787:8787"
+    volumes:
+      - type: volume
+        source: sealed-data
+        target: /data
+      - type: bind
+        source: /var/run/dstack.sock
+        target: /var/run/dstack.sock
+    restart: unless-stopped
+volumes:
+  sealed-data: {}
