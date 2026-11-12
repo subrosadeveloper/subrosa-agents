@@ -98,6 +98,10 @@ Nothing is deployed to mainnet. These steps are what the owner scripts do; run t
 3. Arm. Off 31337 nothing is broadcast unless `SUBROSA_ARM=<chainId>` is set. On 4663 the chain id is typed again at a
    prompt. A mismatched value stops with nothing sent. The signer is the Foundry keystore account `subrosa-deployer`;
    forge asks for its password at a hidden prompt.
+   On testnet 46630 use `SUBROSA_ACCOUNT=subrosa-testnet-deployer` (keystore linked into `~/.foundry/keystores`).
+   Before arming, `/bin/bash scripts/deploy/doctor.sh` checks the testnet wallets read-only: each keystore and its
+   password file exist with mode 600, each opens to the address in the private wallet runbook (or `SUBROSA_WALLETS_ENV`,
+   lines `<role>=0x<address>`), and each balance on 46630. It never signs or sends.
 4. Deploy. With the arm set, the same command deploys every contract that is not already live and writes
    `contracts/deployments/<chainId>.json`. Re-running skips a stage only when its recorded address still holds code and its recorded init-code digest equals this build's creation code plus constructor arguments, so a code or config change deploys that stage again. It then
    checks that the registry and router are owned by the Safe, with no pending owner, and that the delay matches the config.
@@ -114,7 +118,7 @@ Nothing is deployed to mainnet. These steps are what the owner scripts do; run t
    It is armed the same way as step 3.
 
 Checks that run in the test suite: `scripts/deploy/test/` (owners are the Safe, unarmed is a dry run, a re-run skips,
-the batch holds only queue calls, apply waits for the eta). Local public CI steps: `bash scripts/ci-local.sh`.
+the batch holds only queue calls, apply waits for the eta, the wallet doctor). Local public CI steps: `bash scripts/ci-local.sh`.
 
 ## Publishing the public copy
 
