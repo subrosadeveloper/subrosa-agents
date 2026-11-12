@@ -37,3 +37,10 @@ export const revokeTypedData = (factory: Address, chainId: number, vault: Addres
   primaryType: "Revoke" as const,
   message: { vault, nonce, deadline },
 });
+
+export const venueAccountTypedData = (factory: Address, chainId: number, vault: Address, venue: Address, account: Hex, nonce: bigint, deadline: bigint) => ({
+  domain: domain(factory, chainId),
+  types: { VenueAccount: [{ name: "vault", type: "address" }, { name: "venue", type: "address" }, { name: "account", type: "bytes32" }, { name: "nonce", type: "uint256" }, { name: "deadline", type: "uint256" }] },
+  primaryType: "VenueAccount" as const,
+  message: { vault, venue, account, nonce, deadline },
+});

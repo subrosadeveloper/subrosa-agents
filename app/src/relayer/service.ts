@@ -1,0 +1,304 @@
+// Relayer service: checks a signed owner action, then pays gas to submit exactly those bytes to the factory.
+// Exits (withdraw, revoke) have their own lane that is always drained first and has no gate of any kind: no region
+// check, no rate limit, no queue cap, no fee ceiling, no runway refusal. If this service is down the owner submits the
+// same signature from any address (docs/EXIT.md).
+import { Hono } from "hono";
+import {
+  createPublicClient, createWalletClient, decodeErrorResult, defineChain, http,
+  type Address, type Hex, type LocalAccount, type PublicClient,
+} from "viem";
+import { regionMiddleware, type RegionConfig } from "../region/index";
+import { encodeCall, FACTORY_ABI, isExit, parseRequest, recoverSigner, requestId, type AnyArgs, type Kind } from "./calls";
+import { NonceManager, REPLACE_AFTER_MS, bumpFee } from "./nonce";
+import { makeLogger, type Logger } from "./log";
+import { promNum, runwayFrom, type Mined } from "./runway";
+
+export type State = "queued" | "sent" | "mined" | "failed";
+export type Lane = "exit" | "open";
+export type Code = "bad_sig" | "expired" | "nonce_used" | "sim_revert" | "bad_args";
+
+export interface Item {
+  id: Hex; kind: Kind; lane: Lane; data: Hex; gas: bigint;
+  owner: Address; ownerNonce: bigint; deferred: boolean;
+  state: State; nonce?: number; hashes: Hex[]; txHash?: Hex; block?: bigint; code?: string;
+  fees?: { maxFeePerGas: bigint; maxPriorityFeePerGas: bigint }; sentAt?: number;
+}
+
+export interface RelayerConfig {
+  rpcUrl: string;
+  chainId: number;
+  factory: Address;
+  account?: LocalAccount; // undefined: no signer mounted (requests still checked and queued)
+  maxFeeWei: bigint; // opens wait above this; exits never do
+  region: RegionConfig; // applies to open and venueAccount only
+  openQueueMax?: number; // cap on the OPEN lane only
+  guideUrl?: string; // self-submit guide (todo 18)
+  alert?: (text: string) => unknown; // ops alert hook (runway low)
+  log?: Logger;
+  now?: () => number; // ms clock, injectable for tests
+  pollMs?: number;
+  autoStart?: boolean;
+}
+
+const GATED: ReadonlySet<Kind> = new Set<Kind>(["open", "venueAccount"]);
+const DEFERRED_GAS: Record<Kind, bigint> = { open: 800_000n, withdraw: 300_000n, revoke: 300_000n, venueAccount: 300_000n };
+const NONCE_LOOKBACK = 16n;
+export const DEFAULT_GUIDE = "docs/EXIT.md"; // the public self-submit guide that ships in the repo (todo 18)
+
+export function createRelayer(cfg: RelayerConfig) {
+  const now = cfg.now ?? Date.now;
+  const log = cfg.log ?? makeLogger();
+  const guide = cfg.guideUrl ?? DEFAULT_GUIDE;
+  const chain = defineChain({ id: cfg.chainId, name: `chain-${cfg.chainId}`, nativeCurrency: { name: "ETH", symbol: "ETH", decimals: 18 }, rpcUrls: { default: { http: [cfg.rpcUrl] } } });
+  const pub = createPublicClient({ chain, transport: http(cfg.rpcUrl), pollingInterval: 50 }) as PublicClient;
+  const wallet = cfg.account ? createWalletClient({ chain, transport: http(cfg.rpcUrl), account: cfg.account }) : undefined;
+  const nm = new NonceManager(async () => (cfg.account ? pub.getTransactionCount({ address: cfg.account.address, blockTag: "pending" }) : 0));
+  const items = new Map<string, Item>();
+  const lanes: Record<Lane, Item[]> = { exit: [], open: [] };
+  const mined: Mined[] = [];
+  let lastMinedTs = 0;
+  let wasLow = false;
+  let pumping: Promise<void> | undefined;
+  let timer: ReturnType<typeof setInterval> | undefined;
+  const gate = regionMiddleware("open", cfg.region);
+
+  const read = (functionName: "nonces" | "ownerOf", a: Address) =>
+    pub.readContract({ address: cfg.factory, abi: FACTORY_ABI, functionName, args: [a] }) as Promise<any>;
+
+  async function balance(): Promise<bigint> {
+    return cfg.account ? pub.getBalance({ address: cfg.account.address }) : 0n;
+  }
+
+  async function runway() {
+    const r = runwayFrom(await balance().catch(() => 0n), mined, now());
+    if (r.low && !wasLow) {
+      try { await cfg.alert?.(`relayer runway low: ${promNum(r.days)} days left on chain ${cfg.chainId}; top up the hot wallet (runbook relayer.md)`); } catch {}
+    }
+    wasLow = r.low;
+    return r;
+  }
+
+  const pendingFor = (owner: Address) =>
+    [...items.values()].filter((i) => i.owner === owner && (i.state === "queued" || i.state === "sent")).length;
+
+  function revertName(e: any): string {
+    let x = e;
+    for (let d = 0; x && d < 6; d++, x = x.cause) {
+      const data = x.data?.data ?? x.data;
+      if (typeof data === "string" && data.startsWith("0x") && data.length >= 10) {
+        try { return decodeErrorResult({ abi: FACTORY_ABI, data: data as Hex }).errorName; } catch { return "revert"; }
+      }
+    }
+    return "revert";
+  }
+
+  /** R2: signer, deadline, nonce, simulation. Returns an item ready to queue or the refusal code. */
+  async function precheck(kind: Kind, args: AnyArgs, sig: Hex, data: Hex, id: Hex): Promise<Item | { code: Code; detail: string }> {
+    const ts = (await pub.getBlock()).timestamp;
+    if ((args as any).deadline <= ts) return { code: "expired", detail: "deadline has passed" };
+    let owner: Address;
+    if (kind === "open") owner = (args as any).owner;
+    else {
+      owner = await read("ownerOf", (args as any).vault);
+      if (/^0x0{40}$/i.test(owner)) return { code: "bad_args", detail: "not a vault of this factory" };
+    }
+    const n: bigint = await read("nonces", owner);
+    const ahead = BigInt(pendingFor(owner));
+    let k = -1n;
+    for (let j = 0n; j <= ahead; j++) {
+      const s = await recoverSigner(kind, args, sig, cfg.chainId, cfg.factory, n + j).catch(() => undefined);
+      if (s && s.toLowerCase() === owner.toLowerCase()) { k = j; break; }
+    }
+    if (k < 0n) {
+      for (let j = 1n; j <= NONCE_LOOKBACK && j <= n; j++) {
+        const s = await recoverSigner(kind, args, sig, cfg.chainId, cfg.factory, n - j).catch(() => undefined);
+        if (s && s.toLowerCase() === owner.toLowerCase()) return { code: "nonce_used", detail: "this signature's nonce is already used" };
+      }
+      return { code: "bad_sig", detail: "signature does not match these fields and the owner" };
+    }
+    let gas = DEFERRED_GAS[kind];
+    const deferred = k > 0n; // queued behind this owner's earlier pending action; cannot be simulated until it lands
+    if (!deferred) {
+      const from = cfg.account?.address;
+      try {
+        await pub.call({ account: from, to: cfg.factory, data });
+        gas = ((await pub.estimateGas({ account: from, to: cfg.factory, data })) * 12n) / 10n;
+      } catch (e) {
+        return { code: "sim_revert", detail: revertName(e) };
+      }
+    }
+    return { id, kind, lane: isExit(kind) ? "exit" : "open", data, gas, owner, ownerNonce: n + k, deferred, state: "queued", hashes: [] };
+  }
+
+  /** Next item to send. Exit lane first, always; an exit's earlier same-owner open-lane action is pulled forward. */
+  function pick(feeOk: boolean): Item | undefined {
+    const ex = lanes.exit[0];
+    if (ex) {
+      const dep = lanes.open.findIndex((o) => o.owner === ex.owner && o.ownerNonce < ex.ownerNonce);
+      if (dep >= 0) return lanes.open.splice(dep, 1)[0];
+      return lanes.exit.shift();
+    }
+    return feeOk ? lanes.open.shift() : undefined;
+  }
+
+  async function send(it: Item): Promise<"ok" | "stop"> {
+    if (!wallet || !cfg.account) { lanes[it.lane].unshift(it); return "stop"; }
+    if (!it.deferred) {
+      try { await pub.call({ account: cfg.account.address, to: cfg.factory, data: it.data }); }
+      catch (e) { it.state = "failed"; it.code = "sim_revert"; log({ event: "failed", kind: it.kind, id: it.id, code: "sim_revert" }); return "ok"; }
+    }
+    const fees = await pub.estimateFeesPerGas();
+    const nonce = await nm.take(it.id);
+    try {
+      const hash = await wallet.sendTransaction({ account: cfg.account, chain, to: cfg.factory, data: it.data, gas: it.gas, nonce, maxFeePerGas: fees.maxFeePerGas!, maxPriorityFeePerGas: fees.maxPriorityFeePerGas! });
+      Object.assign(it, { state: "sent", nonce, fees: { maxFeePerGas: fees.maxFeePerGas!, maxPriorityFeePerGas: fees.maxPriorityFeePerGas! }, sentAt: now(), txHash: hash });
+      it.hashes.push(hash);
+      log({ event: "sent", kind: it.kind, id: it.id, txHash: hash });
+      return "ok";
+    } catch (e: any) {
+      nm.release(nonce, it.id);
+      if (/insufficient funds|exceeds balance|funds/i.test(String(e?.message ?? e))) {
+        lanes[it.lane].unshift(it);
+        log({ event: "no_funds", kind: it.kind, id: it.id, code: "no_funds" });
+        return "stop";
+      }
+      it.state = "failed"; it.code = "send_error";
+      log({ event: "failed", kind: it.kind, id: it.id, code: "send_error" });
+      return "ok";
+    }
+  }
+
+  async function feeOk(): Promise<boolean> {
+    try { return (await pub.estimateFeesPerGas()).maxFeePerGas! <= cfg.maxFeeWei; } catch { return false; }
+  }
+
+  async function pumpOnce(): Promise<void> {
+    for (;;) {
+      const it = pick(lanes.exit.length ? true : await feeOk());
+      if (!it) return;
+      if ((await send(it)) === "stop") return;
+    }
+  }
+
+  /** Serialised: one sender at a time, so nonces stay sequential. */
+  function pump(): Promise<void> {
+    const p = (pumping ?? Promise.resolve()).then(pumpOnce, pumpOnce);
+    pumping = p.catch(() => {});
+    return p;
+  }
+
+  async function track(): Promise<void> {
+    for (const it of items.values()) {
+      if (it.state !== "sent") continue;
+      let done = false;
+      for (const h of it.hashes) {
+        const r = await pub.getTransactionReceipt({ hash: h }).catch(() => undefined);
+        if (!r) continue;
+        it.state = r.status === "success" ? "mined" : "failed";
+        if (r.status !== "success") it.code = "reverted";
+        it.txHash = h; it.block = r.blockNumber;
+        mined.push({ ts: now(), costWei: r.gasUsed * r.effectiveGasPrice });
+        if (mined.length > 1000) mined.splice(0, mined.length - 1000);
+        lastMinedTs = Math.floor(now() / 1000);
+        log({ event: it.state, kind: it.kind, id: it.id, txHash: h });
+        done = true;
+        break;
+      }
+      if (done || !wallet || !cfg.account || it.sentAt === undefined) continue;
+      if (now() - it.sentAt >= REPLACE_AFTER_MS) {
+        const f = { maxFeePerGas: bumpFee(it.fees!.maxFeePerGas), maxPriorityFeePerGas: bumpFee(it.fees!.maxPriorityFeePerGas) };
+        nm.bind(it.nonce!, it.id); // same call only
+        try {
+          const h = await wallet.sendTransaction({ account: cfg.account, chain, to: cfg.factory, data: it.data, gas: it.gas, nonce: it.nonce!, ...f });
+          it.hashes.push(h); it.fees = f; it.sentAt = now(); it.txHash = h;
+          log({ event: "replaced", kind: it.kind, id: it.id, txHash: h });
+        } catch {
+          it.sentAt = now(); // node refused (mined meanwhile, or underpriced); look again next round
+        }
+      }
+    }
+  }
+
+  async function tick(): Promise<void> {
+    await track();
+    await pump();
+    await runway();
+  }
+
+  async function metrics(): Promise<string> {
+    const bal = await balance().catch(() => 0n);
+    const r = await runway();
+    return [
+      "# HELP relayer_balance_wei Hot wallet balance in wei.", "# TYPE relayer_balance_wei gauge", `relayer_balance_wei ${bal}`,
+      "# HELP relayer_runway_days Balance / (median cost of last 50 mined txs x txs per day over 7 days).", "# TYPE relayer_runway_days gauge", `relayer_runway_days ${promNum(r.days)}`,
+      "# HELP relayer_runway_low 1 when runway is under 7 days.", "# TYPE relayer_runway_low gauge", `relayer_runway_low ${r.low ? 1 : 0}`,
+      "# HELP relayer_queue_depth Items waiting to be sent, per lane.", "# TYPE relayer_queue_depth gauge",
+      `relayer_queue_depth{lane="exit"} ${lanes.exit.length}`, `relayer_queue_depth{lane="open"} ${lanes.open.length}`,
+      "# HELP relayer_last_mined_ts Unix time of the last mined relay.", "# TYPE relayer_last_mined_ts gauge", `relayer_last_mined_ts ${lastMinedTs}`,
+      "",
+    ].join("\n");
+  }
+
+  const app = new Hono();
+  // Only the JSON body is read. No header (X-Forwarded-For included) is read or stored by the relay routes; the
+  // region gate reads its own country source for open and venueAccount and keeps nothing.
+  app.post("/v1/relay", async (c) => {
+    let body: unknown;
+    try { body = await c.req.json(); } catch { return c.json({ code: "bad_args", detail: "body is not JSON" }, 400); }
+    const p = parseRequest(body);
+    if (!p.ok) { log({ event: "refused", code: "bad_args" }); return c.json({ code: "bad_args", detail: p.detail }, 400); }
+    const { kind, args, sig } = p.value;
+    const data = encodeCall(kind, args, sig);
+    const id = requestId(cfg.chainId, cfg.factory, data);
+    const seen = items.get(id);
+    if (seen) return c.json({ id, state: seen.state, ...(seen.txHash ? { txHash: seen.txHash } : {}) }, 202);
+
+    if (GATED.has(kind)) {
+      let passed = false;
+      const res = await gate(c as any, async () => { passed = true; });
+      if (!passed) { log({ event: "refused", kind, code: "region" }); return (res as Response) ?? c.json({ allowed: false }, 403); }
+      if (cfg.openQueueMax !== undefined && lanes.open.length >= cfg.openQueueMax) {
+        log({ event: "refused", kind, code: "busy" });
+        return c.json({ code: "busy", detail: "open queue is full; try again shortly" }, 503);
+      }
+    }
+    let r: Item | { code: Code; detail: string };
+    try { r = await precheck(kind, args, sig, data, id); }
+    catch { return c.json({ code: "rpc_down", detail: "chain unreachable; you can submit the same signature yourself", hint: "self-submit", guide }, 503); }
+    if ("detail" in r) { log({ event: "refused", kind, id, code: r.code }); return c.json({ code: r.code, detail: r.detail }, 400); }
+
+    const days = (await runway()).days;
+    if (!isExit(kind) && days === 0) {
+      log({ event: "refused", kind, id, code: "runway_empty" });
+      return c.json({ code: "runway_empty", detail: "relayer has no gas; opens resume after a top-up" }, 503);
+    }
+    if (items.has(id)) { const s = items.get(id)!; return c.json({ id, state: s.state }, 202); } // raced duplicate
+    items.set(id, r);
+    lanes[r.lane].push(r);
+    log({ event: "queued", kind, id });
+    if (cfg.autoStart !== false) void pump().catch(() => {});
+    const exitHint = isExit(kind) && (days === 0 || !cfg.account) ? { hint: "self-submit", guide } : {};
+    return c.json({ id, state: "queued", ...exitHint }, 202);
+  });
+
+  app.get("/v1/relay/:id", (c) => {
+    const it = items.get(c.req.param("id").toLowerCase() as Hex) ?? items.get(c.req.param("id") as Hex);
+    if (!it) return c.json({ code: "not_found" }, 404);
+    return c.json({ state: it.state, ...(it.txHash ? { txHash: it.txHash } : {}), ...(it.block !== undefined ? { block: Number(it.block) } : {}), ...(it.code ? { code: it.code } : {}) });
+  });
+
+  app.get("/metrics", async (c) => c.text(await metrics(), 200, { "Content-Type": "text/plain; version=0.0.4" }));
+  app.get("/v1/health", (c) => c.json({ ok: true, chainId: cfg.chainId, signer: !!cfg.account }));
+
+  function start() {
+    if (!timer) timer = setInterval(() => { void tick().catch(() => {}); }, cfg.pollMs ?? 1000);
+  }
+  function stop() {
+    if (timer) clearInterval(timer);
+    timer = undefined;
+  }
+  if (cfg.autoStart !== false) start();
+
+  return { app, pump, tick, track, metrics, runway, start, stop, items, lanes, nonces: nm, pub };
+}
+export type Relayer = ReturnType<typeof createRelayer>;
