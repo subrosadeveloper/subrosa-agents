@@ -1,0 +1,107 @@
+// The price book: accepts quotes (R5), answers for new risk (R1-R3) and for reduce-only sizing (R4).
+// No clock of its own: every answer takes nowMs from the caller (R7).
+import { DEFAULT_LIMITS, type Limits, type OrderVenue, type PriceBook, type PriceSource, type Quote } from "./types";
+
+export const VENUE_SOURCE: Record<OrderVenue, PriceSource> = { "hl-tradexyz": "hl", arcus: "arcus" };
+
+const instr = (q: Quote): string => q.instrument ?? q.symbol;
+const keyOf = (q: Quote): string => `${q.source}|${instr(q)}`;
+const bps = (a: number, b: number): number => (Math.abs(a - b) / Math.min(a, b)) * 10_000;
+
+export type Verdict = { ok: true; quote: Quote } | { ok: false; reason: string };
+
+export class QuoteBook implements PriceBook {
+  readonly limits: Limits;
+  private last = new Map<string, Map<string, Quote>>(); // symbol -> source|instrument -> last accepted
+  readonly dropped: { quote: Quote; reason: string }[] = [];
+
+  constructor(limits: Partial<Limits> = {}) { this.limits = { ...DEFAULT_LIMITS, ...limits }; }
+
+  private quotes(symbol: string): Quote[] { return [...(this.last.get(symbol)?.values() ?? [])]; }
+
+  /** R5: drops px <= 0, NaN, future timestamps beyond the skew allowance, and an unconfirmed jump. */
+  ingest(q: Quote, nowMs: number): { accepted: boolean; reason?: string } {
+    const drop = (reason: string) => { this.dropped.push({ quote: q, reason }); if (this.dropped.length > 200) this.dropped.shift(); return { accepted: false, reason }; };
+    if (typeof q.px !== "number" || !Number.isFinite(q.px) || q.px <= 0) return drop("bad_px");
+    if (typeof q.tsMs !== "number" || !Number.isFinite(q.tsMs)) return drop("bad_ts");
+    if (q.tsMs > nowMs + this.limits.maxSkewMs) return drop("future_ts");
+    const bySym = this.last.get(q.symbol) ?? new Map<string, Quote>();
+    const prev = bySym.get(keyOf(q));
+    if (prev && q.tsMs < prev.tsMs) return drop("older_than_last");
+    if (prev && Math.abs(q.px / prev.px - 1) * 100 > this.limits.maxJumpPct) {
+      // a jump stands only when another source, on the same instrument and fresh, already agrees with it
+      const confirmed = [...bySym.values()].some((o) => o.source !== q.source && instr(o) === instr(q) && this.fresh(o, nowMs)
+        && bps(o.px, q.px) <= this.limits.maxSpreadBps);
+      if (!confirmed) return drop("jump");
+    }
+    bySym.set(keyOf(q), { ...q });
+    this.last.set(q.symbol, bySym);
+    return { accepted: true };
+  }
+
+  /** R1: open market and young enough for its source. A closed market is never fresh for new risk. */
+  fresh(q: Quote, nowMs: number): boolean {
+    if (q.open === false) return false;
+    const age = nowMs - q.tsMs;
+    const max = q.source === "chainlink" ? this.limits.chainlinkMaxAgeMs : this.limits.maxAgeMs;
+    return age <= max && age >= -this.limits.maxSkewMs;
+  }
+
+  /** Largest spread between fresh quotes of one instrument (null when no instrument has two). */
+  private spread(fresh: Quote[]): { bps: number; instrument: string } | null {
+    let worst: { bps: number; instrument: string } | null = null;
+    for (let i = 0; i < fresh.length; i++) for (let j = i + 1; j < fresh.length; j++) {
+      if (instr(fresh[i]) !== instr(fresh[j])) continue;
+      const s = bps(fresh[i].px, fresh[j].px);
+      if (!worst || s > worst.bps) worst = { bps: s, instrument: instr(fresh[i]) };
+    }
+    return worst;
+  }
+
+  /** R1-R3 with the reason when refused. */
+  check(symbol: string, nowMs: number, venue?: OrderVenue): Verdict {
+    const all = this.quotes(symbol);
+    if (!all.length) return { ok: false, reason: `no_quote ${symbol}` };
+    const fresh = all.filter((q) => this.fresh(q, nowMs));
+    if (!fresh.length) return { ok: false, reason: `stale ${symbol}` };
+    const s = this.spread(fresh);
+    if (s && s.bps > this.limits.maxSpreadBps) return { ok: false, reason: `spread ${symbol} ${s.bps.toFixed(1)}bps` };
+    if (venue) {
+      // the venue's own quote must be fresh; a quote from another venue alone never prices an order (R3)
+      const own = fresh.find((q) => q.source === VENUE_SOURCE[venue]);
+      if (!own) return { ok: false, reason: `no_venue_quote ${symbol} ${venue}` };
+      return { ok: true, quote: own };
+    }
+    // no venue named: one source alone cannot pass R3, so a second agreeing source on the same instrument is required
+    if (!s) return { ok: false, reason: `single_source ${symbol}` };
+    const best = fresh.filter((q) => instr(q) === s.instrument).sort((a, b) => b.tsMs - a.tsMs)[0];
+    return { ok: true, quote: best };
+  }
+
+  forNewRisk(symbol: string, nowMs: number, venue?: OrderVenue): Quote | null {
+    const v = this.check(symbol, nowMs, venue);
+    return v.ok ? v.quote : null;
+  }
+
+  /** R4: the last known quote whatever its age; the venue's own when it has one, else the newest. */
+  forReduce(symbol: string, _nowMs: number, venue?: OrderVenue): Quote | null {
+    const all = this.quotes(symbol);
+    if (!all.length) return null;
+    const own = venue ? all.filter((q) => q.source === VENUE_SOURCE[venue]) : [];
+    return (own.length ? own : all).sort((a, b) => b.tsMs - a.tsMs)[0];
+  }
+
+  health(nowMs: number): Record<string, { fresh: boolean; sources: PriceSource[]; spreadBps: number | null }> {
+    const out: Record<string, { fresh: boolean; sources: PriceSource[]; spreadBps: number | null }> = {};
+    for (const symbol of [...this.last.keys()].sort()) {
+      const fresh = this.quotes(symbol).filter((q) => this.fresh(q, nowMs));
+      const s = this.spread(fresh);
+      const ok = (["hl-tradexyz", "arcus"] as OrderVenue[]).some((v) => this.check(symbol, nowMs, v).ok);
+      out[symbol] = { fresh: ok, sources: [...new Set(fresh.map((q) => q.source))].sort(), spreadBps: s ? Math.round(s.bps * 10) / 10 : null };
+    }
+    return out;
+  }
+
+  /** Every last accepted quote (for logs and fixtures). */
+  snapshot(): Quote[] { return [...this.last.values()].flatMap((m) => [...m.values()]); }
+}

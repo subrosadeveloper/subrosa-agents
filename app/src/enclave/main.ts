@@ -9,6 +9,7 @@ import { bindReplay, ReplayLog } from "./replay";
 import { bindRunner, Runner, type AdapterFactory, type KillSwitch } from "./runner";
 import { DstackClient, DstackSealer, fromUtf8, type Sealer } from "./sealer";
 import { KeyVault, type ArcusVenueSigner, type VenueSigner } from "./vault";
+import { enclaveFeeds } from "../prices";
 
 export function engineConfig(): EngineConfig {
   const { venues: _v, ...slice } = brand.exec as typeof brand.exec & { venues?: unknown };
@@ -37,7 +38,8 @@ export async function start(env: Record<string, string | undefined> = process.en
     if (venue === "arcus") return new ArcusAdapter({ net, owner: masterId as `0x${string}`, accountIndex: rec.accountIndex ?? 1, key: signer as ArcusVenueSigner });
     throw new Error(`no adapter for ${venue}`);
   };
-  const runner = await Runner.open({ vault, log, sealer, kill, config: engineConfig(), adapters, network: net,
+  const prices = enclaveFeeds(env, net, log, clock); // todo 19: the runner's only price input
+  const runner = await Runner.open({ vault, log, sealer, kill, config: engineConfig(), adapters, network: net, feeds: prices.feeds,
     logLine: (s) => console.log(s) });
   bindRunner(runner);
   bindReplay(log, runner.seedKeyForReplay);
@@ -55,7 +57,7 @@ export async function start(env: Record<string, string | undefined> = process.en
     }, c.ENCLAVE_TICK_MS);
   }
   console.log(`enclave up net=${net} sealer=${sealer.kind} port=${server?.port ?? "-"} jobs=${c.ENCLAVE_JOBS.join(",")}`);
-  return { app, runner, server, stop: () => { if (timer) clearInterval(timer); server?.stop(true); } };
+  return { app, runner, server, stop: () => { if (timer) clearInterval(timer); prices.stop(); server?.stop(true); } };
 }
 
 if (import.meta.main) {

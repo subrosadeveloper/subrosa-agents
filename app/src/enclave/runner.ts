@@ -44,6 +44,9 @@ export interface MasterState {
 export interface FeedSnapshot {
   prices: Record<string, number>; highs20d: Record<string, number>; stockExposureUsd: Record<string, number>;
   venueTimeMs?: Partial<Record<AgentVenue, number>>;
+  /** Price feed (todo 19): a reason when `symbol` has no fresh, venue-matched quote for new risk; null to allow.
+   *  Never consulted for reduce-only intents, so a stale price never holds back a close. */
+  refuseNewRisk?: (venue: AgentVenue, symbol: string) => string | null;
 }
 export interface Feeds { snapshot(masterId: string, nowMs: number): Promise<FeedSnapshot> }
 /** Production default until the price feed lands: no data, so rules open nothing (closes still run on positions). */
@@ -245,7 +248,16 @@ export class Runner {
       const out = propose(this.ruleSet(m), { nowMs, prices: feed.prices, highs20d: feed.highs20d, stockExposureUsd: feed.stockExposureUsd, positions: pos, weekSpentUsd: m.weekSpentUsd }, m.ruleState);
       m.ruleState = out.state;
       const seed = sliceSeed(this.seedKey!, m.masterId, nowMs);
-      for (const intent of out.intents) await this.decideOne(m, intent, nowMs, cfgHash, seed, { killed, readFailed, expired, skew }, res);
+      for (const intent of out.intents) {
+        const refused = intent.reduceOnly ? null : (feed.refuseNewRisk?.(intent.venue as AgentVenue, intent.market) ?? null);
+        if (refused) {
+          res.intents++; res.reject++;
+          await this.o.log.append({ nowMs, masterId: m.masterId, kind: "event", inputs: null, decision: null, children: [],
+            venueResults: [{ venue: intent.venue, market: intent.market, side: intent.side, refused: `price: ${refused}` }] });
+          continue;
+        }
+        await this.decideOne(m, intent, nowMs, cfgHash, seed, { killed, readFailed, expired, skew }, res);
+      }
     }
     await this.sendDue(m, nowMs, res);
   }
