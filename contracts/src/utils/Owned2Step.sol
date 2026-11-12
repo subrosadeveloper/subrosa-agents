@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MIT
+// Provenance: part of this repository (MIT); no upstream source or version is recorded for it.
+// Follows the well-known two-step ownership transfer pattern. See THIRD_PARTY.md.
 pragma solidity 0.8.28;
 
 /// @notice Two-step ownership (owner = brand Safe). Owner powers never reach vault funds.

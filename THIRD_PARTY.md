@@ -1,0 +1,32 @@
+# Third-party and vendored code
+
+What the repository carries that looks like library code, where it comes from, and what is and is not known.
+
+## Solidity helpers
+
+These five files are small, self-contained and live in the repository. For none of them is an upstream project, commit
+or version recorded, and none carries a third-party copyright notice. They are treated as part of this repository
+(MIT, see `LICENSE`). Each file header says the same, and names the specification it follows.
+
+| File | What it does | Specification it follows |
+|---|---|---|
+| `contracts/src/libraries/ECDSA.sol` | `ecrecover` wrapper for 65-byte signatures | EIP-2 low-s rule; v in {27, 28}; rejects the zero address |
+| `contracts/src/libraries/SafeTransferLib.sol` | ERC-20 `safeTransfer`, `safeTransferFrom` and `safeTransferETH`; tolerate tokens returning nothing and reject false | ERC-20 |
+| `contracts/src/utils/EIP712.sol` | Domain separator with a chain-id check | EIP-712 |
+| `contracts/src/utils/Owned2Step.sol` | Two-step ownership transfer | Common two-step ownership pattern |
+| `contracts/test/utils/TestBase.sol` | Subset of the Foundry cheatcode interface, so tests compile without `forge install` | Foundry `Vm` interface (tested with Foundry 1.8.x) |
+
+`contracts/test/utils/VmExt.sol` adds a few more cheatcode declarations in the same way.
+
+If one of these is later found to derive from a published library, this table gets the project, version and licence in
+the same change that names it.
+
+## Dependencies installed from registries
+
+Declared in `app/package.json`, `sdk/package.json` and `web/package.json`; resolved versions are in each `bun.lock`.
+`viem`, `hono`, `zod` and `postgres` are pinned to exact versions. Installs use `--frozen-lockfile`, and every `bunfig.toml`
+sets `minimumReleaseAge` to 7 days. There are no git submodules and no vendored npm packages.
+
+## Toolchain
+
+Foundry (solc 0.8.28, evm_version cancun), Bun 1.4.4 (`packageManager` and `engines`), Node for the SDK compile step.

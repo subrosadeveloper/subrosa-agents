@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MIT
+// Provenance: part of this repository (MIT); no upstream source or version is recorded for it.
+// Follows the common safe-ERC-20 pattern (tolerate tokens that return nothing, reject false and non-contracts). See THIRD_PARTY.md.
 pragma solidity 0.8.28;
 
 /// @notice Minimal safe ERC-20 transfer helpers (handles tokens that return nothing or false).

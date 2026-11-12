@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MIT
+// Provenance: part of this repository (MIT); no upstream source or version is recorded for it.
+// Implements the domain separator of EIP-712 (final, 2018) with a chain-id check. See THIRD_PARTY.md.
 pragma solidity 0.8.28;
 
 /// @notice Minimal EIP-712 domain with chain-id fork protection.

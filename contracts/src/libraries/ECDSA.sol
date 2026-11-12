@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MIT
+// Provenance: part of this repository (MIT); no upstream source or version is recorded for it.
+// Behaviour follows Ethereum's ecrecover precompile with the EIP-2 low-s rule and v in {27, 28}. See THIRD_PARTY.md.
 pragma solidity 0.8.28;
 
 /// @notice Minimal ECDSA recovery for 65-byte (r,s,v) signatures with malleability checks.

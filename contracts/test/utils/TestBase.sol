@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MIT
+// Provenance: a minimal subset written for this project (MIT). It declares the Foundry cheatcode interface at the
+// standard cheatcode address; the signatures match Foundry's published Vm interface (Foundry 1.8.x). See THIRD_PARTY.md.
 pragma solidity 0.8.28;
 
 /// @notice Subset of the Foundry cheatcode interface (same address/signatures as forge-std's Vm), vendored
