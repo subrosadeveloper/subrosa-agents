@@ -4,13 +4,14 @@
 // The enclave has no withdraw, transfer or revoke route: exits go wallet -> relayer or chain directly (R7).
 import { randomBytes, randomInt, timingSafeEqual } from "node:crypto";
 import { Hono, type Context } from "hono";
-import { isAddress, recoverMessageAddress } from "viem";
+import { isAddress, recoverMessageAddress, verifyTypedData } from "viem";
 import { splitSig } from "../../../sdk/src/venues/arcus";
 import { ParseError, parseMandate, TEMPLATE_IDS, type TemplateId } from "../mandate/parse";
 import type { Network } from "../mandate/markets";
 import { buildApproval, MAX_AGENT_DAYS } from "../venues/hyperliquid";
 import { keyRequest } from "../venues/arcus";
 import { sha256Hex } from "./canon";
+import { clientIp, DEFAULT_LIMITS, Windows, type ApiLimits } from "./limits";
 import { EXPIRY_WARN_MS, type Runner } from "./runner";
 import { fromUtf8, utf8, type Sealer } from "./sealer";
 import { AGENT_VENUES, type AgentVenue, type KeyVault } from "./vault";
@@ -33,6 +34,9 @@ export interface ApiDeps {
   /** The only clock the API reads (main.ts injects the process clock; tests inject a fixed one). */
   now: () => number;
   allowedVenues?: AgentVenue[];
+  /** RC3: request bounds (defaults in limits.ts) and the proxies allowed to name the client in X-Forwarded-For. */
+  limits?: Partial<ApiLimits>;
+  trustedProxies?: string[];
 }
 
 interface Links { codes: Record<string, { master: string; expMs: number }>; links: Record<string, string> }
@@ -52,7 +56,16 @@ export async function sealTokenHashes(sealer: Sealer, env: { operator?: string; 
 export function buildApi(d: ApiDeps): Hono {
   const now = d.now;
   const seen = new Map<string, number>(); // signature -> expiry
-  const pending = new Map<string, { venue: AgentVenue; body: unknown; validUntilMs: number }>();
+  const pending = new Map<string, { venue: AgentVenue; body: unknown; validUntilMs: number; typedData: unknown; atMs: number }>();
+  const lim: ApiLimits = { ...DEFAULT_LIMITS, ...d.limits };
+  const win = new Windows();
+  const ipOf = (c: Context): string => {
+    let peer: string | undefined;
+    try { peer = (c.env as any)?.requestIP?.(c.req.raw)?.address; } catch { peer = undefined; }
+    return clientIp(c.req.raw, peer, d.trustedProxies ?? []);
+  };
+  const HOUR = 3_600_000;
+  const limited = (c: Context) => c.json({ error: "rate_limited" }, 429);
   let links: Links | null = null;
   const loadLinks = async (): Promise<Links> => (links ??= (await d.sealer.has("links/index")) ? JSON.parse(fromUtf8(await d.sealer.unseal("links/index"))) : { codes: {}, links: {} });
   const saveLinks = async () => d.sealer.seal("links/index", utf8(JSON.stringify(links)));
@@ -64,6 +77,20 @@ export function buildApi(d: ApiDeps): Hono {
   app.notFound((c) => c.json({ error: "not_found" }, 404));
 
   app.get("/v1/health", async (c) => c.json({ ok: true, version: d.version, composeHash: await d.composeHash().catch(() => "") }));
+
+  // ---- RC3: size and per-IP bounds, before the signature is even recovered. The user's own brake (reduce-only, part
+  // of every exit) is never rate limited. ----
+  app.use("/v1/masters/:master/*", async (c, next) => {
+    const len = Number(c.req.header("content-length") ?? "0");
+    if (!Number.isFinite(len) || len > lim.bodyMaxBytes) return c.json({ error: "body_too_large" }, 413);
+    if (c.req.method !== "GET") {
+      const raw = await c.req.text();
+      if (Buffer.byteLength(raw) > lim.bodyMaxBytes) return c.json({ error: "body_too_large" }, 413);
+    }
+    const exempt = new URL(c.req.url).pathname.endsWith("/reduce-only");
+    if (!exempt && !win.take(`ip|${ipOf(c)}`, lim.perIpPerMin, 60_000, now())) return limited(c);
+    await next();
+  });
 
   // ---- master auth (R9) ----
   app.use("/v1/masters/:master/*", async (c, next) => {
@@ -92,24 +119,32 @@ export function buildApi(d: ApiDeps): Hono {
     const b = bodyOf(c);
     const venue = venueOf(b?.venue);
     if (!venue) return c.json({ error: "bad_venue" }, 400);
-    const t = now();
+    const t = now(), ip = ipOf(c);
+    for (const [k, v] of pending) if (t - v.atMs > lim.pendingTtlMs) pending.delete(k);
+    // RC3: a few agent requests per master and per IP, and a bounded number of brand-new masters per IP and overall
+    if (win.full(`agents-m|${master}`, lim.agentsPerMasterPerHour, t) || win.full(`agents-ip|${ip}`, lim.agentsPerIpPerHour, t)) return limited(c);
+    if (d.vault.records(master).length === 0) {
+      if (win.full(`new-ip|${ip}`, lim.newMastersPerIpPerDay, t) || win.full("new-all", lim.newMastersPerHour, t)) return limited(c);
+      win.take(`new-ip|${ip}`, lim.newMastersPerIpPerDay, 86_400_000, t); win.take("new-all", lim.newMastersPerHour, HOUR, t);
+    }
+    win.take(`agents-m|${master}`, lim.agentsPerMasterPerHour, HOUR, t); win.take(`agents-ip|${ip}`, lim.agentsPerIpPerHour, HOUR, t);
     if (venue === "arcus") {
       const accountIndex = b.accountIndex === undefined ? 1 : b.accountIndex;
       const { publicKeyHex } = await d.vault.newEd25519Agent(master, "arcus", t, accountIndex);
       const req = keyRequest(master, publicKeyHex, accountIndex, t, MAX_AGENT_DAYS, d.network);
-      pending.set(`${master}|arcus`, { venue, body: req.body, validUntilMs: req.body.validUntil as number });
+      pending.set(`${master}|arcus`, { venue, body: req.body, validUntilMs: req.body.validUntil as number, typedData: req.typedData, atMs: t });
       await d.vault.setPendingExpiry(master, "arcus", req.body.validUntil as number);
       return c.json(json({ publicKeyHex, typedData: req.typedData }));
     }
     const { address } = await d.vault.newEvmAgent(master, venue, t);
     if (venue === "rhc-spot") {
       // the vault policy that names this agent is opened by the user's own wallet on chain (sdk openTypedData)
-      pending.set(`${master}|rhc-spot`, { venue, body: null, validUntilMs: t + MAX_AGENT_DAYS * 86_400_000 });
+      pending.set(`${master}|rhc-spot`, { venue, body: null, validUntilMs: t + MAX_AGENT_DAYS * 86_400_000, typedData: null, atMs: t });
       return c.json({ agentAddress: address, typedData: null });
     }
     // the vault already guaranteed freshness against its sealed used set; buildApproval records into it
     const ap = buildApproval(master, address, t, MAX_AGENT_DAYS, { net: d.network, used: { has: () => false, add: (a) => void d.vault.markUsed(a) } });
-    pending.set(`${master}|${venue}`, { venue, body: ap.action, validUntilMs: ap.validUntilMs });
+    pending.set(`${master}|${venue}`, { venue, body: ap.action, validUntilMs: ap.validUntilMs, typedData: ap.typedData, atMs: t });
     await d.vault.setPendingExpiry(master, venue, ap.validUntilMs);
     return c.json(json({ agentAddress: address, typedData: ap.typedData }));
   });
@@ -118,11 +153,21 @@ export function buildApi(d: ApiDeps): Hono {
     const master = c.req.param("master").toLowerCase() as `0x${string}`;
     const b = bodyOf(c);
     const venue = venueOf(b?.venue);
-    const p = venue ? pending.get(`${master}|${venue}`) : undefined;
-    if (!venue || !p) return c.json({ error: "no_pending_agent" }, 400);
+    const t = now(), ip = ipOf(c);
+    const key = `${master}|${venue}`;
+    const p = venue ? pending.get(key) : undefined;
+    if (p && t - p.atMs > lim.pendingTtlMs) pending.delete(key);
+    if (!venue || !p || t - p.atMs > lim.pendingTtlMs) return c.json({ error: "no_pending_agent" }, 400);
+    if (!win.take(`agents-m|${master}`, lim.agentsPerMasterPerHour, HOUR, t) || !win.take(`agents-ip|${ip}`, lim.agentsPerIpPerHour, HOUR, t)) return limited(c);
     if (typeof b.signature !== "string" || !/^0x[0-9a-fA-F]{130}$/.test(b.signature)) return c.json({ error: "bad_signature" }, 400);
+    // RC3: a signature that does not recover to this master over the pending typed data never reaches a venue
+    if (p.typedData) {
+      const ok = await verifyTypedData({ ...(p.typedData as Parameters<typeof verifyTypedData>[0]), address: master, signature: b.signature as `0x${string}` }).catch(() => false);
+      if (!ok) return c.json({ error: "bad_signature" }, 400);
+    }
+    if (venue !== "rhc-spot" && !win.take("relay", lim.relaysPerMin, 60_000, t)) return limited(c);
     const r = await d.poster.post(venue, master, p.body, b.signature);
-    if (!r.ok) return c.json({ error: "venue_rejected", code: r.code ?? "venue_error" }, 502);
+    if (!r.ok) { pending.delete(key); return c.json({ error: "venue_rejected", code: r.code ?? "venue_error" }, 502); }
     await d.vault.activate(master, venue, p.validUntilMs);
     pending.delete(`${master}|${venue}`);
     d.runner.ensureMaster(master);
@@ -134,6 +179,8 @@ export function buildApi(d: ApiDeps): Hono {
     const master = c.req.param("master").toLowerCase();
     const b = bodyOf(c);
     if (!b || !TEMPLATE_IDS.includes(b.template)) return c.json({ error: "bad_template" }, 400);
+    // RC3: runner state is kept only for a master with an activated agent (a throwaway key gets nothing iterated)
+    if (!d.vault.records(master).some((r) => r.active)) return c.json({ error: "no_active_agent" }, 409);
     try {
       const m = parseMandate(b.template as TemplateId, b.params, now(), d.network);
       await d.runner.setMandate(master, m);
@@ -147,7 +194,8 @@ export function buildApi(d: ApiDeps): Hono {
   // The user's own brake: on by default; {on:false} lifts it, and only this signed route (same master) can.
   app.post("/v1/masters/:master/reduce-only", async (c) => {
     const b = bodyOf(c) ?? {};
-    await d.runner.setUserBrake(c.req.param("master"), b.on === undefined ? true : b.on === true);
+    const master = c.req.param("master");
+    await d.runner.setUserBrake(master, b.on === undefined ? true : b.on === true);
     return c.json({ ok: true });
   });
 

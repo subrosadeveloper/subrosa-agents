@@ -9,11 +9,14 @@ async function setup() {
   const env = await makeEnv();
   const app = api(env, () => T0);
   const u = newUser();
+  // RC3: a mandate is kept only for a master with an activated agent
+  await env.vault.newEvmAgent(u.address.toLowerCase(), "hl-tradexyz", T0 - 1000);
+  await env.vault.activate(u.address.toLowerCase(), "hl-tradexyz", T0 + 30 * 86_400_000);
   return { env, app, u, path: `/v1/masters/${u.address}/mandate` };
 }
 const untouched = (env: Awaited<ReturnType<typeof makeEnv>>, addr: string) => {
   expect(env.runner.master(addr)?.mandate ?? null).toBeNull();
-  expect(env.vault.records(addr)).toEqual([]);
+  expect(env.vault.records(addr).length).toBe(1); // only the agent set up above
 };
 
 describe("R9 auth", () => {

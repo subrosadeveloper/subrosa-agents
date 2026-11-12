@@ -45,8 +45,9 @@ export async function start(env: Record<string, string | undefined> = process.en
   bindReplay(log, runner.seedKeyForReplay);
   const dstack = c.ENCLAVE_SEALER === "dstack" ? new DstackClient() : null;
   const composeHash = async () => (dstack ? (await dstack.info()).composeHash : "dev-unmeasured");
-  const app = buildApi({ vault, runner, sealer, network: net, version: c.ENCLAVE_VERSION, composeHash, poster: httpPoster(net), allowedVenues: c.ENCLAVE_VENUES, now: clock });
-  const server = c.ENCLAVE_JOBS.includes("api") ? Bun.serve({ port: c.ENCLAVE_PORT, hostname: c.ENCLAVE_HOST, fetch: app.fetch }) : null;
+  const app = buildApi({ vault, runner, sealer, network: net, version: c.ENCLAVE_VERSION, composeHash, poster: httpPoster(net), allowedVenues: c.ENCLAVE_VENUES, now: clock,
+    trustedProxies: c.REGION_TRUSTED_PROXIES });
+  const server = c.ENCLAVE_JOBS.includes("api") ? Bun.serve({ port: c.ENCLAVE_PORT, hostname: c.ENCLAVE_HOST, fetch: app.fetch, maxRequestBodySize: 64 * 1024 }) : null;
   let timer: ReturnType<typeof setInterval> | null = null;
   if (c.ENCLAVE_JOBS.includes("runner")) {
     let busy = false;

@@ -40,6 +40,11 @@ const Schema = z.object({
   ENCLAVE_VERSION: z.string().default("0.1.0"),
   ENCLAVE_HL_DEX: z.string().default("xyz"),
   NODE_ENV: z.string().optional(),
+  // shared with the relayer and region service: the proxies allowed to name the client (rate limits, region gate)
+  REGION_MODE: z.enum(["header", "db"]).default("header"),
+  REGION_TRUSTED_PROXIES: z.string().default("").transform((s) => s.split(",").map((x) => x.trim()).filter(Boolean)),
+  REGION_COUNTRY_HEADER: z.string().optional(),
+  REGION_DBIP_CSV: z.string().optional(),
 });
 export type EnclaveConfig = z.infer<typeof Schema>;
 

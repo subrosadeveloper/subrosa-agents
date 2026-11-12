@@ -1,0 +1,74 @@
+// RC3 (r1-enclave-01, r1-arcus-03): request bounds for the enclave API. Fixed-window counters keyed by client IP
+// (an IPv6 client by its /64) and by master. Exits are never limited here: the reduce-only route and the status
+// route are exempt from the write buckets, and the enclave has no withdraw or revoke route at all.
+import { inRange } from "../region";
+
+export interface ApiLimits {
+  bodyMaxBytes: number; //            any /v1/masters body, checked before it is read
+  perIpPerMin: number; //             every signed route except reduce-only
+  agentsPerMasterPerHour: number; //  POST /agents and /agents/active, per master
+  agentsPerIpPerHour: number; //      the same routes, per client IP
+  newMastersPerIpPerDay: number; //   first /agents for a master the vault has never seen
+  newMastersPerHour: number; //       the same, across every client
+  relaysPerMin: number; //            outbound approval posts to venues (createApiKey, approveAgent), global
+  pendingTtlMs: number; //            an unactivated agent request expires after this
+}
+
+export const DEFAULT_LIMITS: ApiLimits = {
+  bodyMaxBytes: 8 * 1024,
+  perIpPerMin: 120,
+  agentsPerMasterPerHour: 12,
+  agentsPerIpPerHour: 60,
+  newMastersPerIpPerDay: 10,
+  newMastersPerHour: 500,
+  relaysPerMin: 30,
+  pendingTtlMs: 10 * 60_000,
+};
+
+const MAX_KEYS = 200_000;
+
+export class Windows {
+  private m = new Map<string, { n: number; resetAt: number }>();
+  /** Counts one hit; false (and not counted) when `key` already used `max` in its window. */
+  take(key: string, max: number, windowMs: number, now: number): boolean {
+    let w = this.m.get(key);
+    if (!w || w.resetAt <= now) {
+      if (this.m.size >= MAX_KEYS) this.prune(now);
+      w = { n: 0, resetAt: now + windowMs };
+      this.m.set(key, w);
+    }
+    if (w.n >= max) return false;
+    w.n++;
+    return true;
+  }
+  /** Peek without counting. */
+  full(key: string, max: number, now: number): boolean {
+    const w = this.m.get(key);
+    return !!w && w.resetAt > now && w.n >= max;
+  }
+  private prune(now: number): void {
+    for (const [k, w] of this.m) if (w.resetAt <= now) this.m.delete(k);
+    // still full of live windows: drop the oldest half rather than grow without bound
+    if (this.m.size >= MAX_KEYS) { let i = 0; for (const k of this.m.keys()) { if (i++ > MAX_KEYS / 2) break; this.m.delete(k); } }
+  }
+  get size(): number { return this.m.size; }
+}
+
+/** An IPv6 address reduced to its /64; IPv4 (and v4-mapped) unchanged. */
+export function ipBucket(ip: string): string {
+  const a = ip.trim().toLowerCase().replace(/^::ffff:(?=\d+\.)/, "");
+  if (!a.includes(":")) return a;
+  const [head, tail = ""] = a.split("::");
+  const h = head ? head.split(":") : [], t = tail ? tail.split(":") : [];
+  const full = a.includes("::") ? [...h, ...Array(Math.max(0, 8 - h.length - t.length)).fill("0"), ...t] : h;
+  return `${full.slice(0, 4).map((x) => x.replace(/^0+(?=.)/, "")).join(":")}::/64`;
+}
+
+/** The transport peer, or behind a trusted proxy the right-most X-Forwarded-For hop it did not vouch for. */
+export function clientIp(req: Request, peer: string | undefined, trustedProxies: string[]): string {
+  if (!peer) return "unknown";
+  if (!inRange(peer, trustedProxies)) return ipBucket(peer);
+  const hops = (req.headers.get("x-forwarded-for") ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+  for (let i = hops.length - 1; i >= 0; i--) if (!inRange(hops[i], trustedProxies)) return ipBucket(hops[i]);
+  return ipBucket(peer);
+}

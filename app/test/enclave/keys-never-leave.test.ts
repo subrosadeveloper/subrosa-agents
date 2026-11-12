@@ -40,8 +40,11 @@ describe("R1 keys never leave", () => {
 
     await hit(app.fetch(new Request("http://e/v1/health")));
     for (const venue of ["hl-tradexyz", "arcus", "rhc-spot"]) {
-      expect((await s("POST", `${base}/agents`, { venue })).status).toBe(200);
-      expect((await s("POST", `${base}/agents/active`, { venue, signature: `0x${"11".repeat(65)}` })).status).toBe(200);
+      const made = await s("POST", `${base}/agents`, { venue });
+      expect(made.status).toBe(200);
+      const td = made.json().typedData; // RC3: the approval must really be signed by the master before it is relayed
+      const signature = td ? await u.signTypedData(td) : `0x${"11".repeat(65)}`;
+      expect((await s("POST", `${base}/agents/active`, { venue, signature })).status).toBe(200);
     }
     await s("POST", `${base}/agents`, { venue: "nope" });
     expect((await s("POST", `${base}/mandate`, { template: "quiet-dip", params: { watchlist: ["NVDA"], dipPct: 2, weeklyLimitUsd: 5000, venue: "hl-tradexyz" } })).status).toBe(200);
