@@ -4,7 +4,7 @@ import { describe, expect, test } from "bun:test";
 import { MARKETS, adapter, mockFetch, order } from "./helpers";
 
 const TSLA = MARKETS.find((m: any) => m.marketDisplayName === "TSLA-USD");
-const REF = Number(TSLA.markPrice ?? TSLA.oraclePrice);
+const REF = Number(TSLA.oraclePrice ?? TSLA.markPrice); // RC12: the oracle is the reference
 const STEP = Number(TSLA.stepSize);
 const HELD = "0.2500000";
 

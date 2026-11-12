@@ -11,6 +11,9 @@ import { formatUnits, parseDec, priceToTicks, usdToQuantums, type ArcusMarket } 
 export const MARKET_SLIPPAGE = 0.05; // IOC orders without limitPx cross the mark by 5% (Arcus allows 10%)
 /** A reduce-only order within this fraction of the held size closes the whole position (exactly the held size). */
 export const FULL_CLOSE_TOLERANCE = 0.02;
+/** RC12: an order refreshes the market snapshot once it is this old, and never executes on one older than the max. */
+export const MARKETS_TTL_MS = 5_000;
+export const MARKETS_MAX_AGE_MS = 30_000;
 const TIF = { Gtc: ["GTT", 0], Ioc: ["IOC", 2], Alo: ["ALO", 3] } as const;
 
 export interface ArcusAdapterOpts {
@@ -27,6 +30,7 @@ export class ArcusAdapter implements VenueAdapter {
   readonly accountIndex: number;
   private api: string;
   private markets: Map<string, ArcusMarket> | null = null;
+  private marketsAt = -Infinity;
   private lastNs = 0n;
   private orderIds = new Map<string, string>();
   /** Every signed request (path + body) this adapter sent, for the scope and path scans. */
@@ -64,22 +68,37 @@ export class ArcusAdapter implements VenueAdapter {
     const r = await arcusFetch(`${this.api}/v1/markets`, { method: "GET" }, { fetch: this.opts.fetch, sleep: this.opts.sleep });
     if (r.status !== 200 || !Array.isArray(r.json?.markets)) throw new Error(`arcus markets ${r.status}`);
     this.markets = new Map((r.json.markets as ArcusMarket[]).map((m) => [m.marketDisplayName.toUpperCase(), m]));
+    this.marketsAt = this.nowMs();
     return this.markets;
   }
 
+  private nowMs(): number { return (this.opts.now ?? Date.now)(); }
+
+  /** Listing for ids only (cancel): any cached snapshot will do, so a cancel never waits on a refresh. */
   async market(sym: string): Promise<ArcusMarket> {
     const m = (await this.loadMarkets()).get(marketSymbol(sym));
     if (!m) throw new Error(`arcus market ${sym} not listed`);
     return m;
   }
 
+  /** Snapshot for pricing and status: refreshed past MARKETS_TTL_MS; `stale` when only an older one is left. */
+  private async freshMarket(sym: string): Promise<{ m: ArcusMarket; stale: boolean }> {
+    if (this.nowMs() - this.marketsAt >= MARKETS_TTL_MS) await this.loadMarkets(true).catch(() => undefined);
+    const m = (await this.loadMarkets()).get(marketSymbol(sym));
+    if (!m) throw new Error(`arcus market ${sym} not listed`);
+    return { m, stale: this.nowMs() - this.marketsAt > MARKETS_MAX_AGE_MS };
+  }
+
   async place(o: VenueOrder): Promise<PlaceResult> {
-    const m = await this.market(o.market);
+    const { m, stale } = await this.freshMarket(o.market);
+    // a stale snapshot never prices or gates an order; a caller-given limit only needs the (static) ids and ticks,
+    // and only a reduce-only order may use it then (status unknown = no new risk)
+    if (stale && (o.limitPx === undefined || !o.reduceOnly)) return { ok: false, code: "stale_market", raw: { ageMs: this.nowMs() - this.marketsAt } };
     if (!o.reduceOnly) {
       if (m.status !== "ONLINE") return { ok: false, code: "venue_closed", raw: { status: m.status } };
       if (this.opts.gate && !(await this.opts.gate())) return { ok: false, code: "gate_closed", raw: null };
     }
-    const ref = Number(m.markPrice ?? m.oraclePrice);
+    const ref = Number(m.oraclePrice ?? m.markPrice); // the price Arcus's 10% band checks against
     const px = o.limitPx ?? (o.side === "buy" ? ref * (1 + MARKET_SLIPPAGE) : ref * (1 - MARKET_SLIPPAGE));
     if (!(px > 0)) return { ok: false, code: "no_price", raw: null };
     const p = priceToTicks(m, px, o.side);
