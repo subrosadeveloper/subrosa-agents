@@ -1,21 +1,25 @@
 // HL and Arcus agent approvals (R3). The enclave issues the key; the master signs the approval; the page refuses an
 // agent address it saw before, an HL expiry beyond 30 days, and any Arcus index outside 0-9 (255 means every sub-account).
 import { enclaveCall } from "./auth";
-import { masterSigner, type Master } from "./session";
+import { masterSigner, withRoot, type Master } from "./session";
 import { reviveTypedData, type TypedData } from "./typed";
-import type { Address } from "viem";
+import { concat, keccak256, stringToHex, type Address, type Hex } from "viem";
 
 export const HL_DAYS = 30;
 export const ARCUS_DAYS = 30;
 const DAY = 86_400_000;
-const SEEN_KEY = "subrosa.agents.seen"; // public agent addresses only, kept so a reused address is refused after a reload
+const SEEN_KEY = "subrosa.agents.seen.v2"; // salted hashes only: keccak256(salt || address); the salt comes from the in-memory root
+const OLD_KEY = "subrosa.agents.seen"; // earlier builds kept plain addresses; removed on first use
 
 const seen = new Set<string>();
+const saltOf = (): Hex => withRoot((root) => keccak256(concat([root, stringToHex("subrosa.agents.seen.salt")])));
+const tag = (address: string): string => keccak256(concat([saltOf(), address.toLowerCase() as Hex]));
 function loadSeen() {
-  try { for (const a of JSON.parse(globalThis.localStorage?.getItem(SEEN_KEY) ?? "[]") as string[]) seen.add(a); } catch { /* none */ }
+  try { globalThis.localStorage?.removeItem(OLD_KEY); } catch { /* storage blocked */ }
+  try { for (const h of JSON.parse(globalThis.localStorage?.getItem(SEEN_KEY) ?? "[]") as string[]) seen.add(h); } catch { /* none */ }
 }
 function remember(a: string) {
-  seen.add(a.toLowerCase());
+  seen.add(tag(a));
   try { globalThis.localStorage?.setItem(SEEN_KEY, JSON.stringify([...seen])); } catch { /* storage blocked */ }
 }
 export const _resetSeenForTests = () => seen.clear();
@@ -23,7 +27,7 @@ export const _resetSeenForTests = () => seen.clear();
 export async function approveHl(m: Master, now: () => number = Date.now): Promise<void> {
   loadSeen();
   const r = await enclaveCall<{ agentAddress: Address; typedData: TypedData }>(m, "POST", `/v1/masters/${m.address.toLowerCase()}/agents`, { venue: "hl-tradexyz" });
-  if (seen.has(r.agentAddress.toLowerCase())) throw new Error("the service offered an agent key address that was used before; refusing");
+  if (seen.has(tag(r.agentAddress))) throw new Error("the service offered an agent key address that was used before; refusing");
   const td = reviveTypedData(r.typedData);
   const until = /valid_until (\d+)/.exec(String(td.message.agentName ?? ""))?.[1];
   const t = now();
