@@ -105,6 +105,11 @@ export function LiveProvider({ children, render }: { children?: ReactNode; rende
       await setMandate(m, template, params);
       setTick((n) => n + 1);
     },
+    async telegramCode(i) {
+      const m = currentMasters()[i];
+      if (!m) throw new Error("Sign the message on the Connect page before this.");
+      return (await enclaveCall<{ code: string }>(m, "POST", `/v1/masters/${m.address.toLowerCase()}/tg-link`, {})).code;
+    },
     async runExit(o, onStep) {
       const keyExpiries = state.keys.filter((k) => k.expiresAtMs).map((k) => ({ venue: k.venue, expiresAtMs: k.expiresAtMs! }));
       for await (const s of exitAll([...currentMasters()], { destination: o.destination as Address, confirmedDestination: o.confirmed, selfSubmit: o.selfSubmit, keyExpiries })) onStep(s);

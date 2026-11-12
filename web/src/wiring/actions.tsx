@@ -10,6 +10,7 @@ export interface Actions {
   approve(venue: "hl" | "arcus", accountIndex: number): Promise<void>;
   saveMandate(template: "weekend-hedge" | "protect" | "quiet-dip", params: unknown): Promise<void>;
   runExit(o: { destination: string; confirmed: string; selfSubmit: boolean }, onStep: (s: ExitStep) => void): Promise<void>;
+  telegramCode(accountIndex: number): Promise<string>;
   decrypt(epoch: number): Promise<{ statement: unknown; proofOk: boolean }>;
 }
 

@@ -24,6 +24,10 @@ function remember(a: string) {
 }
 export const _resetSeenForTests = () => seen.clear();
 
+/** Kept in memory for this page load only, so the Telegram link can offer it. Not written anywhere. */
+let lastAgent: string | null = null;
+export const lastAgentAddress = (): string | null => lastAgent;
+
 export async function approveHl(m: Master, now: () => number = Date.now): Promise<void> {
   loadSeen();
   const r = await enclaveCall<{ agentAddress: Address; typedData: TypedData }>(m, "POST", `/v1/masters/${m.address.toLowerCase()}/agents`, { venue: "hl-tradexyz" });
@@ -35,6 +39,7 @@ export async function approveHl(m: Master, now: () => number = Date.now): Promis
   if (String(td.message.agentAddress).toLowerCase() !== r.agentAddress.toLowerCase()) throw new Error("approval names a different key than offered; refusing");
   const signature = await masterSigner(m).signTypedData(td as never);
   remember(r.agentAddress);
+  lastAgent = r.agentAddress;
   await enclaveCall(m, "POST", `/v1/masters/${m.address.toLowerCase()}/agents/active`, { venue: "hl-tradexyz", signature });
 }
 
