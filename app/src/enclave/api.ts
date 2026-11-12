@@ -2,7 +2,7 @@
 // `${method}\n${path}\n${sha256(body)}\n${tsMs}` (sha256 as 0x-hex of the raw body), headers x-subrosa-ts and
 // x-subrosa-sig, 60 s window, each signature accepted once (R9). No route returns key bytes (R1); errors are generic.
 // The enclave has no withdraw, transfer or revoke route: exits go wallet -> relayer or chain directly (R7).
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { randomBytes, randomInt, timingSafeEqual } from "node:crypto";
 import { Hono, type Context } from "hono";
 import { isAddress, recoverMessageAddress } from "viem";
 import { splitSig } from "../../../sdk/src/venues/arcus";
@@ -17,6 +17,10 @@ import { AGENT_VENUES, type AgentVenue, type KeyVault } from "./vault";
 
 export const AUTH_WINDOW_MS = 60_000;
 export const LINK_CODE_MS = 10 * 60_000;
+export const LINK_CODE_LEN = 10;
+/** No 0/O, 1/I/l: a code read off a screen and typed into Telegram must not be misread. */
+export const LINK_CODE_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+const newLinkCode = (): string => Array.from({ length: LINK_CODE_LEN }, () => LINK_CODE_ALPHABET[randomInt(LINK_CODE_ALPHABET.length)]).join("");
 
 /** Posts the user's signed approval to the venue (09 posts it; never the enclave's own signature). */
 export interface VenuePoster {
@@ -167,7 +171,7 @@ export function buildApi(d: ApiDeps): Hono {
   app.post("/v1/masters/:master/tg-link", async (c) => {
     const l = await loadLinks(), t = now();
     for (const [k, v] of Object.entries(l.codes)) if (v.expMs < t) delete l.codes[k];
-    const code = randomBytes(6).toString("base64url");
+    const code = newLinkCode();
     l.codes[code] = { master: c.req.param("master").toLowerCase(), expMs: t + LINK_CODE_MS };
     await saveLinks();
     return c.json({ code });
