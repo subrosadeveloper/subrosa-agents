@@ -1,0 +1,10 @@
+{
+  "links": [
+    {"chatId":"100","linkId":"l1","createdAt":1794448800000},
+    {"chatId":"100","linkId":"l2","createdAt":1794448900000},
+    {"chatId":"200","linkId":"l3","createdAt":1794449000000},
+    {"chatId":"999","linkId":"l4","createdAt":1794449100000},
+    {"chatId":"300","linkId":"l0","createdAt":1794400000000}
+  ],
+  "bundles": [ {"epoch":2,"count":1}, {"epoch":3,"count":2} ]
+}

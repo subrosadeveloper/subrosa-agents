@@ -86,6 +86,27 @@ The report is written to `scripts/fork/out/` (or `--report-dir DIR`).
 Each service reads its own env file; copy the matching example from `app/env/` and `web/env.example`. Nothing secret is
 committed.
 
+## Usage and gas runway (read-only)
+
+Two scripts answer "has anyone used it?" and "how long does the gas last?" from measured numbers only. Neither signs
+nor sends; a missing source prints `unknown (why)` instead of a guess.
+
+- Server: `/bin/bash scripts/usage/usage_report.sh --env-file <server env> --since <ISO UTC> --relayer-log <file>
+  --access-log <file>` prints the owner's six lines (visitors, users, vaults, agents, trades, relayed txs). It reads
+  `bot_links` and `epoch_bundles` in a READ ONLY transaction (`USAGE_DATABASE_URL`), the relayer's JSON log lines
+  (save them with `docker logs --timestamps`), API access lines, and vault, agent, swap and subscription events with
+  `eth_getLogs` (`USAGE_RPC_URL`, `USAGE_CHAIN_ID`; factory from `app/src/generated/contracts.json`). Our own IPs,
+  team wallets and team Telegram chats are left out through `USAGE_OWN_IPS`, `USAGE_TEAM_WALLETS` and
+  `USAGE_TEAM_CHATS` in the server's env file. Our services log no IP, so visitors are counted only from a proxy log
+  that has one. Venue fills are sealed in statements and are not counted.
+- Mac: `/bin/bash scripts/usage/gas_runway.sh [46630|4663] [rpc]` reads each wallet's balance and nonce with
+  `~/.foundry/bin/cast` and stores one reading per wallet in `~/.subrosa/usage/gas-readings-<chain>.tsv`. Burn per day
+  and days of runway come from the newest stored reading at least an hour old (public RPCs keep no old state), or
+  from a planned figure until then. Wallets come from `USAGE_WALLETS_FILE`, `SUBROSA_WALLETS_ENV` or the private
+  runbook table, never from this repo.
+- Tests (fixtures, no network): `cd app && bun test ./test/usage/report.test.ts` and
+  `/bin/bash scripts/usage/test/run.sh`.
+
 ## Run the enclave on the simulator
 
 The enclave service is built to run in a dstack confidential VM. Until a real TDX host is rented it runs on the free

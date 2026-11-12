@@ -1,0 +1,12 @@
+2026-11-11T23:00:00Z {"event":"mined","kind":"open","id":"0xaa","txHash":"0xbb"}
+2026-11-12T01:00:00Z {"event":"queued","kind":"open","id":"0xcc"}
+2026-11-12T01:00:05Z {"event":"mined","kind":"open","id":"0xcc","txHash":"0xdd"}
+2026-11-12T01:00:09Z {"event":"mined","kind":"open","id":"0xcc","txHash":"0xee"}
+2026-11-12T02:00:00Z {"event":"mined","kind":"withdraw","id":"0x11","txHash":"0x22"}
+2026-11-12T02:10:00Z {"event":"mined","kind":"revoke","id":"0x33","txHash":"0x44"}
+2026-11-12T03:00:00Z {"event":"failed","kind":"withdraw","id":"0x55","txHash":"0x66"}
+2026-11-12T03:05:00Z {"event":"failed","kind":"open","code":"rpc_error"}
+2026-11-12T04:00:00Z {"event":"refused","kind":"open","code":"region"}
+2026-11-12T04:01:00Z {"event":"refused","kind":"open","code":"rate"}
+2026-11-12T04:02:00Z {"event":"refused","kind":"open","code":"region"}
+relayer up port=8080
