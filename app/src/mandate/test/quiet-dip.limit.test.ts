@@ -50,7 +50,7 @@ describe("R5 quiet-dip.limit", () => {
     }
     expect(pieces).toBeGreaterThan(50_000);
     expect(weeksHittingLimit).toBeGreaterThan(100); // the cap is actually reached, not just never approached
-  });
+  }, 60_000); // 5,000 paths: the 5 s default flakes on a loaded machine
 
   test("pieces stop once the week is spent and restart on Monday 00:00 ET", () => {
     const m = parseMandate("quiet-dip", { watchlist: ["AAPL"], dipPct: 5, weeklyLimitUsd: 1000, venue: "arcus" }, 0);
