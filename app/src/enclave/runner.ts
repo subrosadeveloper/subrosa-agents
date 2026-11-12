@@ -19,6 +19,9 @@ export const TICK_MS = 60_000;
 export const MAX_RETRIES = 2; //          R10: a failed child is retried at most twice, then dropped
 export const MAX_SKEW_MS = 5_000;
 export const EXPIRY_WARN_MS = 3 * 86_400_000;
+/** r2-policy-03: a venue whose key lapsed counts at its last good equity for this long after that read, no longer.
+ *  Its cash can leave without the enclave seeing it (the user withdraws directly), so after the grace it is unknown. */
+export const LAPSE_GRACE_MS = 2 * TICK_MS;
 
 export interface KillSwitch { global: boolean; masters: Set<string> } // reduce-only, D17
 
@@ -40,6 +43,8 @@ export interface MasterState {
   posByVenue: Record<string, Record<string, number>>; // last good read: venue -> symbol -> signed USD
   /** Last good equity read per venue. Absent on records sealed before this field existed. */
   eqByVenue?: Record<string, number>;
+  /** r2-policy-03: when each eqByVenue value was read (ms). Absent = read before this field existed (no grace). */
+  eqAtByVenue?: Record<string, number>;
   /** Whether every active venue's equity was known on the last tick (RC4). Absent = unknown until the first tick. */
   equityKnown?: boolean;
   pending: Pending[]; resting: Resting[];
@@ -267,6 +272,7 @@ export class Runner {
         for (const p of pos) { const s = this.symbolOf(m.network, v, p.market); byVenue[s] = (byVenue[s] ?? 0) + p.sizeUsd; }
         m.posByVenue[v] = byVenue;
         (m.eqByVenue ??= {})[v] = eq;
+        (m.eqAtByVenue ??= {})[v] = nowMs;
         equity += eq;
       } catch (e) {
         readFailed[v] = true;
@@ -274,14 +280,23 @@ export class Runner {
       }
     }
     // RC4: equity is known only when every active venue was read this tick. A venue whose key lapsed counts at its last
-    // good equity only if it held nothing at its last read (idle cash cannot fall), so a lapsed, unused venue never
-    // freezes the master. Otherwise equity is unknown: no new risk on any venue (fail closed), closes still run.
+    // good equity only if it held nothing at its last read, and (r2-policy-03) only for LAPSE_GRACE_MS after that read:
+    // its cash can be withdrawn unseen. Past the grace its equity is unknown (no new risk on any venue, closes still
+    // run) and a flat venue's last cash leaves the peak, so withdrawn cash never props up the drawdown stop on renewal.
     let known = venues.length > 0;
     for (const v of venues) {
       if (!expired[v]) { if (readFailed[v]) known = false; continue; }
       const flat = Object.values(m.posByVenue[v] ?? {}).every((u) => u === 0);
       const last = m.eqByVenue?.[v];
-      if (flat && last !== undefined) equity += last; else known = false;
+      const at = m.eqAtByVenue?.[v];
+      if (flat && last !== undefined && at !== undefined && nowMs - at <= LAPSE_GRACE_MS) { equity += last; continue; }
+      known = false;
+      // a venue that held positions keeps its share of the peak (its losses must still show when it is renewed)
+      if (flat && last !== undefined && (at === undefined || nowMs - at > LAPSE_GRACE_MS)) {
+        m.peakEquityUsd = Math.max(0, Math.round((m.peakEquityUsd - Math.max(0, last)) * 100) / 100);
+        delete m.eqByVenue![v];
+        if (m.eqAtByVenue) delete m.eqAtByVenue[v];
+      }
     }
     m.equityKnown = known;
     if (known) { m.lastEquityUsd = equity; m.peakEquityUsd = Math.max(m.peakEquityUsd, equity); }
