@@ -222,12 +222,22 @@ export class Runner {
   async tick(nowMs: number): Promise<TickResult> {
     const res: TickResult = { nowMs, masters: 0, intents: 0, allow: 0, clip: 0, reject: 0, sent: 0, failed: 0, cancelled: 0 };
     const cfgHash = await (this.configHashP ??= this.o.log.putConfig(this.o.config));
-    for (const m of this.masters.values()) {
-      res.masters++;
-      try { await this.tickMaster(m, nowMs, cfgHash, res); } catch (e) {
-        this.say(`tick master=${m.masterId} error=${e instanceof Error ? e.name : "error"}`);
+    // r2-venues-02: the pass is scheduled across masters, never one master's whole turn after another's: (1) every
+    // master's queued closes and owed closes, from the last good read; (2) reads, rules and decisions, with reduce-only
+    // children sent at once; (3) new-risk sends. Each phase starts one master further on every tick (round-robin), so
+    // no master's closes wait behind other masters' reads or new risk, and the shared budget sees closes first.
+    const all = [...this.masters.values()];
+    const start = all.length ? this.rr++ % all.length : 0;
+    const order = [...all.slice(start), ...all.slice(0, start)];
+    const each = async (f: (m: MasterState) => Promise<void>) => {
+      for (const m of order) {
+        try { await f(m); } catch (e) { this.say(`tick master=${m.masterId} error=${e instanceof Error ? e.name : "error"}`); }
       }
-    }
+    };
+    res.masters = order.length;
+    await each((m) => this.closesFirst(m, nowMs, cfgHash, res));
+    await each((m) => this.tickMaster(m, nowMs, cfgHash, res));
+    await each((m) => this.sendDue(m, nowMs, res, "new-risk"));
     this.lastTickMs = nowMs;
     await this.persist();
     return res;
@@ -236,6 +246,8 @@ export class Runner {
   /** Reads still running after their timeout, by master|venue: a new read for the same pair waits for that one to
    *  settle (the venue counts as unread meanwhile), so abandoned reads can never pile up. */
   private inflight = new Set<string>();
+  /** r2-venues-02: where the next pass starts (round-robin across masters). */
+  private rr = 0;
 
   /** One bounded read of a venue's positions and equity. On timeout the read's signal is aborted (adapters that accept
    *  a signal stop the request) and the pair stays busy until the abandoned promise settles. */
@@ -253,6 +265,23 @@ export class Runner {
   /** Nothing to do for this master without venue reads: no mandate, nothing owed, queued or resting. */
   private idle(m: MasterState): boolean {
     return !m.mandate && !(m.mustClose?.length) && m.pending.length === 0 && m.resting.length === 0;
+  }
+
+  /** r2-venues-02 phase 1: closes that need no fresh read. Queued reduce-only children that are due, then closes owed
+   *  by a replaced mandate, sized from the last good read (reduce-only, so an oversize close only clips). Gates as for
+   *  any close: the kill switch, read failures and skew never hold it; only an expired key (it cannot sign) does. */
+  private async closesFirst(m: MasterState, nowMs: number, cfgHash: `0x${string}`, res: TickResult): Promise<void> {
+    if (this.idle(m)) return;
+    await this.sendDue(m, nowMs, res, "reduce-only");
+    if (!m.mustClose?.length) return;
+    const seed = sliceSeed(this.seedKey!, m.masterId, nowMs);
+    const g = { killed: this.killed(m.masterId), readFailed: {}, expired: {}, skew: () => false };
+    for (const o of m.mustClose) {
+      const held = heldOn(this.bookPositions(m), o.venue, o.market);
+      if (!(held < 0) || this.keyState(m, o.venue, nowMs) !== "ok") continue;
+      await this.closeOnce(m, { venue: o.venue, market: o.market, side: "long", notionalUsd: Math.abs(held), leverage: 1, reduceOnly: true, maintMarginFrac: 0 }, nowMs, cfgHash, seed, g, res);
+    }
+    await this.sendDue(m, nowMs, res, "reduce-only");
   }
 
   private async tickMaster(m: MasterState, nowMs: number, cfgHash: `0x${string}`, res: TickResult): Promise<void> {
@@ -349,7 +378,8 @@ export class Runner {
         m.ruleState = { ...m.ruleState, [r.id]: settleRule(r, prev, out, accepted) };
       }
     }
-    await this.sendDue(m, nowMs, res);
+    // reduce-only now; new risk only after every master's closes (phase 3)
+    await this.sendDue(m, nowMs, res, "reduce-only");
   }
 
   /** A reduce-only close, level-triggered by its rule: skipped while an earlier close for the same venue and market is
@@ -422,10 +452,11 @@ export class Runner {
   }
 
   /** R10: each due child is tried at most 1 + MAX_RETRIES times; a failure drops that child only and its USD is never re-sent. */
-  private async sendDue(m: MasterState, nowMs: number, res: TickResult): Promise<void> {
-    const due = m.pending.filter((p) => p.atMs <= nowMs);
+  private async sendDue(m: MasterState, nowMs: number, res: TickResult, only?: "reduce-only" | "new-risk"): Promise<void> {
+    const pick = (p: Pending) => p.atMs <= nowMs && (only === undefined || p.reduceOnly === (only === "reduce-only"));
+    const due = m.pending.filter(pick);
     if (!due.length) return;
-    m.pending = m.pending.filter((p) => p.atMs > nowMs);
+    m.pending = m.pending.filter((p) => !pick(p));
     const io = this.o.ioTimeoutMs ?? 10_000;
     for (const p of due) {
       let result: { clientId: string; ok: boolean; code?: string; attempts: number; usd: number; reduceOnly: boolean };
