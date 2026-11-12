@@ -17,7 +17,7 @@ export interface Limits {
   exitPendingPerOwner: number; // queued + sent items of one owner, any kind, beyond which a new exit is not relayed
   openPendingPerOwner: number; // queued + sent items of one owner beyond which a new open/venueAccount is refused
   bodyMaxBytes: number;
-  gasPerHour: number; gasPerDay: number; // global relayed-gas budget (gas units); opens may use half of it
+  gasPerHour: number; gasPerDay: number; // shared relayed-gas pool (gas units): exits past a vault's allowance, and opens (half)
 }
 
 export const DEFAULT_LIMITS: Limits = {

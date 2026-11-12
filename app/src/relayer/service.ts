@@ -1,7 +1,9 @@
 // Relayer service: checks a signed owner action, then pays gas to submit exactly those bytes to the factory.
 // Exits (withdraw, revoke) have their own lane that is always drained first: no region check, no queue cap, no fee
 // ceiling, no runway refusal. Exits have their own request budget (ratelimit.ts), far larger than the opens' one, so
-// a flood of opens never uses it up. Whatever the relayer declines to pay for, the owner submits the same signature
+// a flood of opens never uses it up. Every vault has its own daily relayed-exit allowance (one revoke plus one withdraw
+// per listed token) and stopping a live agent is always relayed, so nobody else's traffic can use up an owner's exit
+// (r3-relayer-01). Whatever the relayer declines to pay for, the owner submits the same signature
 // from any address (docs/EXIT.md); nothing here can stop that.
 import { Hono } from "hono";
 import {
@@ -21,12 +23,24 @@ export type Code = "bad_sig" | "expired" | "nonce_used" | "sim_revert" | "bad_ar
 
 export interface Item {
   id: Hex; kind: Kind; lane: Lane; data: Hex; gas: bigint;
-  owner: Address; ownerNonce: bigint; deferred: boolean;
+  args: AnyArgs; owner: Address; ownerNonce: bigint; deferred: boolean;
   state: State; nonce?: number; hashes: Hex[]; txHash?: Hex; block?: bigint; code?: string;
   fees?: { maxFeePerGas: bigint; maxPriorityFeePerGas: bigint }; sentAt?: number;
   raw?: Hex; ambiguous?: boolean; attempts?: number; // r1-relayer-04: the signed bytes, kept for rebroadcast
   inFlight?: boolean; // r2-relayer-02: picked and inside send(); out of its lane but not lost
+  chk: Check; // what the relayer found when it last checked the action (value, agent, gas)
+  paid?: { by: Pay; entry?: { gas: number } }; // who pays its gas; set once it is simulated and charged
+}
+
+/** r3-relayer-01: who pays. A live agent's revoke is always relayed; a vault's own daily allowance (one revoke plus
+ *  one withdraw per listed token) comes next; the shared pool pays only for exits beyond it and for opens. */
+export type Pay = "agent" | "allowance" | "pool";
+export interface Check {
+  gas: bigint; // the real estimate x1.2 once simulated; the kind's cap before
   moves?: { vault: Address; token: Address; amount: bigint }; // a withdraw's value, counted against later ones
+  vault?: Address; slot?: string; // the vault and its daily allowance slot this exit uses
+  ownOnly?: boolean; // dust or vault-to-vault: paid only from the vault's own allowance, never the pool
+  liveAgent?: boolean; // a revoke that stops a live agent
 }
 
 export interface RelayerConfig {
@@ -48,7 +62,6 @@ export interface RelayerConfig {
 }
 
 const GATED: ReadonlySet<Kind> = new Set<Kind>(["open", "venueAccount"]);
-const DEFERRED_GAS: Record<Kind, bigint> = { open: 800_000n, withdraw: 300_000n, revoke: 300_000n, venueAccount: 300_000n };
 // Most gas the relayer pays for one action (estimate x1.2). A listed token's transfer is far below the withdraw cap; a
 // token that burns gas is refused and left to the owner, who can always send the same signature themselves.
 export const GAS_CAPS: Record<Kind, bigint> = { open: 1_500_000n, withdraw: 300_000n, revoke: 150_000n, venueAccount: 200_000n };
@@ -92,10 +105,10 @@ export function createRelayer(cfg: RelayerConfig) {
   let registry: Address | undefined;
   /** Relayed withdraws only for tokens the registry lists (r1-relayer-02); any other token stays withdrawable by the
    *  owner directly, the relayer just does not pay for running its code. */
-  async function listed(token: Address): Promise<boolean> {
+  async function listed(token: Address): Promise<{ listed: boolean; decimals: number }> {
     registry ??= (await pub.readContract({ address: cfg.factory, abi: FACTORY_ABI, functionName: "registry" })) as Address;
-    const a = (await pub.readContract({ address: registry, abi: REGISTRY_ABI, functionName: "asset", args: [token] })) as { listed: boolean };
-    return !!a.listed;
+    const a = (await pub.readContract({ address: registry, abi: REGISTRY_ABI, functionName: "asset", args: [token] })) as { listed: boolean; decimals: number };
+    return { listed: !!a.listed, decimals: Number(a.decimals) };
   }
   const lim: Limits = { ...DEFAULT_LIMITS, ...(cfg.limits ?? {}) };
   const buckets = {
@@ -104,9 +117,8 @@ export function createRelayer(cfg: RelayerConfig) {
     openIp: new Buckets(lim.openPerIp, now), openOwner: new Buckets(lim.openPerOwner, now),
   };
 
-  // r2-relayer-01: one global relayed-gas budget per hour and per day, charged with each queued item's gas limit.
-  // Opens may use only half of it, so exits always have the rest. Past it an exit is answered with the self-submit
-  // hint (the same signature works on chain from any address), never refused outright, and ops get one alert.
+  // r3-relayer-01: the shared relayed-gas pool, per hour and per day, pays only for exits beyond a vault's own
+  // allowance and for opens (which may use half of it). Charged with the real estimate once an action is simulated.
   const spentLog: { at: number; gas: number }[] = [];
   let overAlerted = false;
   function spent(): { hour: number; day: number } {
@@ -121,7 +133,37 @@ export function createRelayer(cfg: RelayerConfig) {
     const s = spent(), g = Number(gas);
     return s.hour + g <= lim.gasPerHour * share && s.day + g <= lim.gasPerDay * share;
   }
-  function charge(gas: bigint) { spentLog.push({ at: now(), gas: Number(gas) }); }
+  // Each vault's daily allowance: the slots ("revoke", "w:<token>") it used this UTC day. One entry per vault that
+  // exists on chain, so its size grows only with vaults someone paid to create.
+  let allowDay = -1;
+  const used = new Map<string, Set<string>>();
+  function slotFree(vault: Address, slot: string): boolean {
+    const d = Math.floor(now() / DAY_MS);
+    if (d !== allowDay) { allowDay = d; used.clear(); }
+    return !used.get(vault.toLowerCase())?.has(slot);
+  }
+  /** Who would pay for this action now; with `take` the payment is booked. undefined: nobody (exits: self-submit). */
+  function pay(kind: Kind, c: Check, take: boolean): Item["paid"] | undefined {
+    if (c.liveAgent) return { by: "agent" };
+    const vault = c.moves?.vault ?? c.vault;
+    if (c.slot && vault && slotFree(vault, c.slot)) {
+      if (take) { const k = vault.toLowerCase(); used.set(k, (used.get(k) ?? new Set()).add(c.slot)); }
+      return { by: "allowance" };
+    }
+    if (c.ownOnly || !budgetFits(c.gas, isExit(kind))) return undefined;
+    const entry = { at: now(), gas: Number(c.gas) };
+    if (take) spentLog.push(entry);
+    return { by: "pool", entry };
+  }
+  /** An action that was charged but never broadcast gives its charge back. */
+  function refund(it: Item) {
+    const p = it.paid;
+    it.paid = undefined;
+    if (!p || it.hashes.length) return;
+    if (p.entry) p.entry.gas = 0;
+    const vault = it.chk.moves?.vault ?? it.chk.vault;
+    if (p.by === "allowance" && it.chk.slot && vault) used.get(vault.toLowerCase())?.delete(it.chk.slot);
+  }
 
   const read = (functionName: "nonces" | "ownerOf", a: Address) =>
     pub.readContract({ address: cfg.factory, abi: FACTORY_ABI, functionName, args: [a] }) as Promise<any>;
@@ -225,46 +267,62 @@ export function createRelayer(cfg: RelayerConfig) {
     // The per-vault / per-owner budget, charged once the owner's signature matched (nobody else's junk spends it) and
     // before any further read, so a valid request replayed over budget costs no simulation.
     if (!afterSig(owner)) return { code: "busy", detail: "too many requests for this vault; try again shortly" };
-    let gas = DEFERRED_GAS[kind];
     const deferred = k > 0n; // queued behind this owner's earlier pending action; cannot be simulated until it lands
+    const chk = await assess(kind, args, data, id, !deferred);
+    if ("code" in chk) return chk;
+    return { id, kind, lane: isExit(kind) ? "exit" : "open", data, args, gas: chk.gas, owner, ownerNonce: n + k, deferred, state: "queued", hashes: [], chk };
+  }
+
+  /** What the relayer checks before it pays: at request time, and again at send time for a deferred action. `full`
+   *  (only once the action is first in line on chain): the agent read and the simulation, which set the real gas. */
+  async function assess(kind: Kind, args: AnyArgs, data: Hex, self: Hex, full: boolean): Promise<Check | { code: Code; detail: string }> {
+    const a = args as any;
+    const c: Check = { gas: caps[kind] };
     // No-op exits change nothing on chain: the relayer does not pay for them (r1-relayer-01). Checked only after the
     // signature matched, so a mutated field still reads bad_sig.
-    if (kind === "withdraw" && (args as any).amount === 0n) return { code: "bad_args", detail: "amount is 0; nothing to withdraw" };
-    if (kind === "withdraw" && !(await listed((args as any).token)))
-      return { code: "not_relayed", detail: "the relayer pays only for withdrawals of listed tokens; send this signature yourself" };
-    // r2-relayer-01: the relayer pays only for a withdraw that moves value now. MAX on an empty vault, an amount above
-    // what the vault will hold once this owner's earlier withdraws land, or a transfer back to the vault itself move
-    // nothing. The owner can still send such a signature on chain; the relayer just does not pay for it.
-    let moves: Item["moves"];
+    if (kind === "withdraw" && a.amount === 0n) return { code: "bad_args", detail: "amount is 0; nothing to withdraw" };
     if (kind === "withdraw") {
-      const a = args as any;
-      const vault = getAddress(a.vault), token = getAddress(a.token);
-      if (getAddress(a.to) === vault) return { code: "no_value", detail: "this sends the tokens back to the vault itself; nothing moves" };
+      const asset = await listed(a.token);
+      if (!asset.listed) return { code: "not_relayed", detail: "the relayer pays only for withdrawals of listed tokens; send this signature yourself" };
+      // r2-relayer-01: the relayer pays only for a withdraw that moves value now. MAX on an empty vault, an amount
+      // above what the vault will hold once earlier withdraws land, or a transfer back to the vault move nothing.
+      const vault = getAddress(a.vault), token = getAddress(a.token), to = getAddress(a.to);
+      if (to === vault) return { code: "no_value", detail: "this sends the tokens back to the vault itself; nothing moves" };
       let avail = (await pub.readContract({ address: token, abi: ERC20_ABI, functionName: "balanceOf", args: [vault] })) as bigint;
       for (const p of items.values()) {
-        if (!p.moves || (p.state !== "queued" && p.state !== "sent") || p.moves.vault !== vault || p.moves.token !== token) continue;
-        avail = p.moves.amount === MAX_UINT || p.moves.amount >= avail ? 0n : avail - p.moves.amount;
+        const m = p.chk.moves;
+        if (p.id === self || !m || (p.state !== "queued" && p.state !== "sent") || m.vault !== vault || m.token !== token) continue;
+        avail = m.amount === MAX_UINT || m.amount >= avail ? 0n : avail - m.amount;
       }
       if (avail === 0n) return { code: "no_value", detail: "the vault holds none of this token once earlier withdraws land; nothing to move" };
       if (a.amount !== MAX_UINT && a.amount > avail) return { code: "no_value", detail: "amount is above what the vault holds; nothing would move" };
-      moves = { vault, token, amount: a.amount };
+      c.moves = { vault, token, amount: a.amount };
+      c.slot = `w:${token.toLowerCase()}`;
+      // r3-relayer-01: dust (under 1/100 of a whole token) or a move into another vault of this factory is paid only
+      // from the vault's own allowance, so recycling a few wei between vaults never spends the shared pool.
+      const moved = a.amount === MAX_UINT ? avail : a.amount;
+      c.ownOnly = moved * 100n < 10n ** BigInt(asset.decimals) || !/^0x0{40}$/i.test(await ownerOfVault(to));
     }
-    if (kind === "revoke" && !deferred) {
-      const p = (await pub.readContract({ address: (args as any).vault, abi: VAULT_ABI, functionName: "policy" })) as readonly unknown[];
-      if (String(p[0]).toLowerCase() === ZERO) return { code: "bad_args", detail: "this vault has no agent to revoke" };
+    if (kind === "revoke") {
+      c.vault = getAddress(a.vault); c.slot = "revoke";
+      if (full) {
+        const p = (await pub.readContract({ address: c.vault, abi: VAULT_ABI, functionName: "policy" })) as readonly unknown[];
+        if (String(p[0]).toLowerCase() === ZERO) return { code: "bad_args", detail: "this vault has no agent to revoke" };
+        c.liveAgent = BigInt(p[1] as bigint) > (await chainTime()); // stopping a live agent is always relayed
+      }
     }
-    if (!deferred) {
+    if (full) {
       const from = cfg.account?.address;
       try {
         await pub.call({ account: from, to: cfg.factory, data });
-        gas = ((await pub.estimateGas({ account: from, to: cfg.factory, data })) * 12n) / 10n;
+        c.gas = ((await pub.estimateGas({ account: from, to: cfg.factory, data })) * 12n) / 10n;
       } catch (e) {
         if (!isRevert(e)) throw e; // RPC trouble, not a verdict: the handler answers rpc_down (retry or self-submit)
         return { code: "sim_revert", detail: revertName(e) };
       }
-      if (gas > caps[kind]) return { code: "too_costly", detail: "this action needs more gas than the relayer pays; send this signature yourself" };
+      if (c.gas > caps[kind]) return { code: "too_costly", detail: "this action needs more gas than the relayer pays; send this signature yourself" };
     }
-    return { id, kind, lane: isExit(kind) ? "exit" : "open", data, gas, owner, ownerNonce: n + k, deferred, state: "queued", hashes: [], ...(moves ? { moves } : {}) };
+    return c;
   }
 
   // r2-relayer-01: the exit lane is served round-robin per owner. The next exit is the earliest one of the owner who
@@ -272,18 +330,6 @@ export function createRelayer(cfg: RelayerConfig) {
   // Within one owner the lane order (their nonce order) is kept.
   const served = new Map<string, number>();
   let serveSeq = 0;
-  function nextExit(): number {
-    let best = -1, bestAt = Infinity;
-    const seen = new Set<string>();
-    for (let i = 0; i < lanes.exit.length; i++) {
-      const o = lanes.exit[i].owner.toLowerCase();
-      if (seen.has(o)) continue;
-      seen.add(o);
-      const at = served.get(o) ?? -1;
-      if (at < bestAt) { bestAt = at; best = i; }
-    }
-    return best;
-  }
   function markServed(owner: Address) {
     served.set(owner.toLowerCase(), ++serveSeq);
     if (served.size > 50_000) { // bounded: forget the owners served longest ago
@@ -291,23 +337,49 @@ export function createRelayer(cfg: RelayerConfig) {
       for (const [k, v] of served) if (v < cut) served.delete(k);
     }
   }
+  const earlier = (it: Item) => [...items.values()].filter((p) => p.owner === it.owner && p.ownerNonce < it.ownerNonce && p.id !== it.id);
+  // r3-relayer-01: an action stays in its lane while an earlier action of its owner is on its way (a deferred one is
+  // checked, simulated and charged only after that) or while another signature for the same nonce is sent (only one
+  // can land; this one is simulated again after it, so the relayer never pays for the loser's revert).
+  // `live`: each owner's queued and sent actions, built once per pick so a pick stays linear in the item count.
+  function liveByOwner(): Map<Address, Item[]> {
+    const m = new Map<Address, Item[]>();
+    for (const p of items.values()) if (p.state === "queued" || p.state === "sent") { const l = m.get(p.owner); if (l) l.push(p); else m.set(p.owner, [p]); }
+    return m;
+  }
+  const waiting = (it: Item, live: Map<Address, Item[]>) => (live.get(it.owner) ?? []).some((p) => p !== it &&
+    (p.ownerNonce < it.ownerNonce || (p.ownerNonce === it.ownerNonce && p.state === "sent")));
 
-  /** Next item to send. Exit lane first, always; an exit's earlier same-owner open-lane action is pulled forward. */
-  function pick(feeOk: boolean): Item | undefined {
-    const i = nextExit();
-    if (i >= 0) {
-      const ex = lanes.exit[i];
-      markServed(ex.owner);
-      const dep = lanes.open.findIndex((o) => o.owner === ex.owner && o.ownerNonce < ex.ownerNonce);
-      if (dep >= 0) return lanes.open.splice(dep, 1)[0];
-      return lanes.exit.splice(i, 1)[0];
+  /** Next exit: exit lane first, always; an exit's earlier same-owner open-lane action is pulled forward. */
+  function pickExit(): Item | undefined {
+    let best: { lane: Lane; i: number } | undefined, bestAt = Infinity;
+    const live = liveByOwner();
+    const seen = new Set<string>();
+    for (let i = 0; i < lanes.exit.length; i++) {
+      const ex = lanes.exit[i], o = ex.owner.toLowerCase();
+      if (seen.has(o)) continue;
+      seen.add(o);
+      const dep = lanes.open.findIndex((p) => p.owner === ex.owner && p.ownerNonce < ex.ownerNonce);
+      const at = served.get(o) ?? -1;
+      if (at >= bestAt || waiting(dep >= 0 ? lanes.open[dep] : ex, live)) continue;
+      bestAt = at; best = dep >= 0 ? { lane: "open", i: dep } : { lane: "exit", i };
     }
-    return feeOk ? lanes.open.shift() : undefined;
+    if (!best) return undefined;
+    const it = lanes[best.lane].splice(best.i, 1)[0];
+    markServed(it.owner);
+    return it;
+  }
+  function pickOpen(): Item | undefined {
+    const live = liveByOwner();
+    const i = lanes.open.findIndex((o) => !waiting(o, live));
+    return i >= 0 ? lanes.open.splice(i, 1)[0] : undefined;
   }
 
-  function resign(it: Item): "ok" {
-    it.state = "failed"; it.code = "resign_needed";
-    log({ event: "failed", kind: it.kind, id: it.id, code: "resign_needed" });
+  /** Fails an action that was never broadcast; its charge is given back. */
+  function failUnsent(it: Item, code: string): "ok" {
+    it.state = "failed"; it.code = code;
+    refund(it);
+    log({ event: "failed", kind: it.kind, id: it.id, code });
     return "ok";
   }
 
@@ -364,22 +436,27 @@ export function createRelayer(cfg: RelayerConfig) {
     if (!wallet || !cfg.account) { requeue(it); return "stop"; }
     const acct = cfg.account;
     if (it.deferred) {
-      // Sent unsimulated only while an earlier same-owner action is still on its way. If that action failed, or is
-      // gone and the chain nonce is not ours, this signature can never land: do not burn gas on it; ask to re-sign.
-      const preds = [...items.values()].filter((p) => p.owner === it.owner && p.ownerNonce < it.ownerNonce && p.id !== it.id);
-      if (preds.some((p) => p.state === "failed")) return resign(it);
-      if (!preds.some((p) => p.state === "queued" || p.state === "sent")) {
-        let n: bigint;
-        try { n = (await ownerNonce(it.owner, 0)).n; } catch { return retryLater(it, "rpc"); }
-        if (n !== it.ownerNonce) return resign(it);
-        it.deferred = false; // now first in line on chain: simulate like any other
-      }
-    }
-    if (!it.deferred) {
+      // r3-relayer-01: picked only once every earlier action of its owner landed or failed. If one failed, or the
+      // chain nonce is not this one's, the signature can never land: do not burn gas on it; ask to re-sign.
+      const preds = earlier(it);
+      if (preds.some((p) => p.state === "failed")) return failUnsent(it, "resign_needed");
+      if (preds.some((p) => p.state === "queued" || p.state === "sent")) { requeue(it, false); return "stop"; }
+      let n: bigint;
+      try { n = (await ownerNonce(it.owner, 0)).n; } catch { return retryLater(it, "rpc"); }
+      if (n !== it.ownerNonce) return failUnsent(it, "resign_needed");
+      // Now first in line on chain: checked again (value, agent), simulated and charged its real gas like a fresh
+      // request. Whatever the relayer will not pay for, the owner can still send (the status says self-submit).
+      let c: Check | { code: Code; detail: string };
+      try { c = await assess(it.kind, it.args, it.data, it.id, true); } catch { return retryLater(it, "rpc"); }
+      if ("code" in c) return failUnsent(it, c.code);
+      const paid = pay(it.kind, c, true);
+      if (!paid) return failUnsent(it, "busy");
+      Object.assign(it, { chk: c, gas: c.gas, paid, deferred: false });
+    } else {
       try { await pub.call({ account: acct.address, to: cfg.factory, data: it.data }); }
       catch (e) {
         if (!isRevert(e)) return retryLater(it, "rpc");
-        it.state = "failed"; it.code = "sim_revert"; log({ event: "failed", kind: it.kind, id: it.id, code: "sim_revert" }); return "ok";
+        return failUnsent(it, "sim_revert");
       }
     }
     let fees: { maxFeePerGas: bigint; maxPriorityFeePerGas: bigint }, nonce: number, raw: Hex;
@@ -422,9 +499,7 @@ export function createRelayer(cfg: RelayerConfig) {
       // The node answered with an error and does not know the hash: these bytes were not taken. Re-read the nonce.
       nm.release(nonce, it.id); nm.invalidate();
       if (/limit|rate|busy|try again|temporar|unavailable|internal|timeout|overload/i.test(msg)) return retryLater(it, "rpc");
-      it.state = "failed"; it.code = "send_error"; // refused for good (e.g. intrinsic gas): never retried blindly
-      log({ event: "failed", kind: it.kind, id: it.id, code: "send_error" });
-      return "ok";
+      return failUnsent(it, "send_error"); // refused for good (e.g. intrinsic gas): never retried blindly
     }
   }
 
@@ -435,7 +510,7 @@ export function createRelayer(cfg: RelayerConfig) {
   async function pumpOnce(): Promise<void> {
     for (;;) {
       if (now() < backoffUntil) return;
-      const it = pick(lanes.exit.length ? true : await feeOk());
+      const it = pickExit() ?? (lanes.open.length && (await feeOk()) ? pickOpen() : undefined);
       if (!it) return;
       it.inFlight = true;
       let r: "ok" | "stop";
@@ -608,17 +683,20 @@ export function createRelayer(cfg: RelayerConfig) {
       return c.json({ code: "runway_empty", detail: "relayer has no gas; opens resume after a top-up" }, 503);
     }
     if (items.has(id)) { const s = items.get(id)!; return c.json({ id, state: s.state }, 202); } // raced duplicate
-    if (!budgetFits(r.gas, exit)) {
+    // r3-relayer-01: a checked action is charged now; a deferred one only once it is first in line (its payer is
+    // checked here with the kind's gas cap, so an action nobody would pay for is answered at once).
+    const paid = pay(kind, r.chk, !r.deferred);
+    if (!paid) {
       log({ event: "refused", kind, id, code: "gas_budget" });
       if (!exit) return c.json({ code: "busy", detail: "the relayer is not taking new accounts right now; try again later" }, 503);
-      if (!overAlerted) {
+      if (!overAlerted && !r.chk.ownOnly) {
         overAlerted = true;
-        try { await cfg.alert?.(`relayer gas budget used up on chain ${cfg.chainId}: exits answer self-submit until it refills (runbook relayer.md)`); } catch {}
+        try { await cfg.alert?.(`relayer gas pool used up on chain ${cfg.chainId}: exits past a vault's daily allowance answer self-submit until it refills (runbook relayer.md)`); } catch {}
       }
-      return c.json({ code: "busy", detail: "the relayer's gas budget is used up for now; send this signature yourself", hint: "self-submit", guide }, 429, { "Retry-After": "600" });
+      return c.json({ code: "busy", detail: "this vault's relayed exits for today are used up; send this signature yourself", hint: "self-submit", guide }, 429, { "Retry-After": "600" });
     }
-    if (exit) overAlerted = false;
-    charge(r.gas);
+    if (exit && paid.by === "pool") overAlerted = false;
+    if (!r.deferred) r.paid = paid;
     items.set(id, r);
     lanes[r.lane].push(r);
     log({ event: "queued", kind, id });
@@ -630,7 +708,9 @@ export function createRelayer(cfg: RelayerConfig) {
   app.get("/v1/relay/:id", (c) => {
     const it = items.get(c.req.param("id").toLowerCase() as Hex) ?? items.get(c.req.param("id") as Hex);
     if (!it) return c.json({ code: "not_found" }, 404);
-    return c.json({ state: it.state, ...(it.txHash ? { txHash: it.txHash } : {}), ...(it.block !== undefined ? { block: Number(it.block) } : {}), ...(it.code ? { code: it.code } : {}), ...(it.code === "resign_needed" ? { message: RESIGN_MESSAGE } : {}) });
+    return c.json({ state: it.state, ...(it.txHash ? { txHash: it.txHash } : {}), ...(it.block !== undefined ? { block: Number(it.block) } : {}), ...(it.code ? { code: it.code } : {}), ...(it.code === "resign_needed" ? { message: RESIGN_MESSAGE } : {}),
+      // an exit the relayer dropped before sending: the owner can send the same signature themselves
+      ...(isExit(it.kind) && it.state === "failed" && !it.hashes.length && it.code !== "resign_needed" ? { hint: "self-submit", guide } : {}) });
   });
 
   function peerIp(c: any): string | undefined {

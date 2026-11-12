@@ -10,6 +10,7 @@ const hot = async () => { const h = newHotWallet(); wallets.push(h); await fund(
 beforeAll(async () => { ch = await startAnvil(); s = await deployStack(ch); });
 afterAll(() => { ch?.kill(); for (const w of wallets) w.cleanup(); });
 const MAX = 2n ** 256n - 1n;
+const UNIT = 1_000_000n; // one whole token (6 decimals); smaller moves past a vault's allowance are dust
 
 test("r2-relayer-01 30 sybil vaults sending MAX-on-empty withdraws do not delay an honest exit queued after them", async () => {
   const hw = await hot();
@@ -46,11 +47,11 @@ test("r2-relayer-01 no-op withdraws are refused with the hint: to == vault, amou
 
 test("r2-relayer-01 exit lane is round-robin per owner: one owner's 8 queued exits do not sit in front of another's", async () => {
   const r = relayer(ch, s, { account: (await hot()).account });
-  const a = newOwner(); const va = await openDirect(ch, s, a, salt("rr")); await mint(ch, s.token, va, 8n);
+  const a = newOwner(); const va = await openDirect(ch, s, a, salt("rr")); await mint(ch, s.token, va, 8n * UNIT);
   const n = await nonceOf(ch, s, a.address);
   const ids: string[] = [];
   for (let i = 0n; i < 8n; i++) {
-    const res = await post(r, await signWithdraw(a, s, va, s.token, a.address, 1n, n + i, await deadline(ch)));
+    const res = await post(r, await signWithdraw(a, s, va, s.token, a.address, UNIT, n + i, await deadline(ch)));
     expect(res.status).toBe(202); ids.push(res.json.id);
   }
   const u = newOwner(); const vu = await openDirect(ch, s, u, salt("rr")); await mint(ch, s.token, vu, 3n);
@@ -62,28 +63,35 @@ test("r2-relayer-01 exit lane is round-robin per owner: one owner's 8 queued exi
   for (const id of ids) expect(r.items.get(id)!.state).toBe("mined");
 });
 
-test("r2-relayer-01 global gas budget: past it exits get the self-submit hint, opens stop at half, it refills with time", async () => {
+test("r3-relayer-01 shared gas pool: pays only past a vault's allowance; past it exits get the self-submit hint, opens stop at half, it refills with time", async () => {
   let t = 1_000_000;
   const hw = await hot();
-  // About two withdraws an hour; opens may use only half of the budget.
+  // About two withdraws an hour from the pool; opens may use only half of it.
   const r = relayer(ch, s, { account: hw.account, now: () => t, limits: { ...LOOSE, gasPerHour: 250_000, gasPerDay: 10_000_000 } });
-  const sent: string[] = [];
-  const u = newOwner(); const vault = await openDirect(ch, s, u, salt("budget")); await mint(ch, s.token, vault, 100n);
-  for (let i = 0; i < 2; i++) {
-    const res = await post(r, await signWithdraw(u, s, vault, s.token, u.address, 1n, await nonceOf(ch, s, u.address), await deadline(ch)));
-    expect(res.status).toBe(202); sent.push(res.json.id);
+  const u = newOwner(); const vault = await openDirect(ch, s, u, salt("budget")); await mint(ch, s.token, vault, 100n * UNIT);
+  const w = async (amount = UNIT) => post(r, await signWithdraw(u, s, vault, s.token, u.address, amount, await nonceOf(ch, s, u.address), await deadline(ch)));
+  for (let i = 0; i < 3; i++) { // the vault's own allowance, then two from the pool
+    const res = await w();
+    expect(res.status).toBe(202); expect(res.json.hint).toBeUndefined();
     await settle(r, [res.json.id]);
   }
-  const third = await post(r, await signWithdraw(u, s, vault, s.token, u.address, 1n, await nonceOf(ch, s, u.address), await deadline(ch)));
-  expect(third.status).toBe(429); expect(third.json.hint).toBe("self-submit"); expect(third.json.guide).toBeTruthy();
+  const over = await w();
+  expect(over.status).toBe(429); expect(over.json.hint).toBe("self-submit"); expect(over.json.guide).toBeTruthy();
   const o = newOwner();
   const op = await post(r, await signOpen(o, s, salt("b-open"), policy(o.address), 0n, await deadline(ch)));
   expect(op.status).toBe(503); expect(op.json.hint).toBeUndefined();
-  t += 3_600_001; // an hour later the hourly budget is free again
-  const fourth = await post(r, await signWithdraw(u, s, vault, s.token, u.address, 1n, await nonceOf(ch, s, u.address), await deadline(ch)));
-  expect(fourth.status).toBe(202);
-  // a revoke is an exit too and draws from the same budget
-  const rv = await post(r, await signRevoke(u, s, vault, (await nonceOf(ch, s, u.address)) + 1n, await deadline(ch)));
-  expect([202, 429]).toContain(rv.status);
-  if (rv.status === 429) expect(rv.json.hint).toBe("self-submit");
+  // stopping a live agent is never charged to the pool: relayed even now
+  const rv = await post(r, await signRevoke(u, s, vault, await nonceOf(ch, s, u.address), await deadline(ch)));
+  expect(rv.status).toBe(202); expect(rv.json.hint).toBeUndefined();
+  await settle(r, [rv.json.id]);
+  t += 3_600_001; // an hour later the hourly pool is free again
+  const again = await w();
+  expect(again.status).toBe(202);
+  await settle(r, [again.json.id]);
+  // dust past the allowance is never paid from the pool, even with room in it
+  const dust = await w(1n);
+  expect(dust.status).toBe(429); expect(dust.json.hint).toBe("self-submit");
+  t += 86_400_000; // a new day: the vault's allowance is back, dust included
+  const next = await w(1n);
+  expect(next.status).toBe(202);
 });

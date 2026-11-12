@@ -40,7 +40,7 @@ export const EnvSchema = z.strictObject({
   RELAYER_EXIT_PENDING_MAX: pos("8"),
   RELAYER_OPEN_PENDING_MAX: pos("3"),
   RELAYER_BODY_MAX_BYTES: pos("8192"),
-  // Global relayed-gas budget in millions of gas (r2-relayer-01). Past it exits answer self-submit; opens stop at half.
+  // Shared relayed-gas pool in millions of gas (r3-relayer-01): pays only for exits past a vault's daily allowance and for opens (half).
   RELAYER_GAS_PER_HOUR_M: pos("60"),
   RELAYER_GAS_PER_DAY_M: pos("600"),
   // r2-relayer-03: exits per IPv6 /48 (all its /64s together) and the shared bucket for clients with no known address.
