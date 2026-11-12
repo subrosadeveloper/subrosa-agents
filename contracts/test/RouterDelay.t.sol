@@ -21,9 +21,12 @@ contract RouterNoInstantChangeTest is TestBase {
 
     function test_owner_cannot_set_a_plan_instantly() public {
         vmx.prank(safe);
-        (bool ok,) = address(router).call(
-            abi.encodeWithSignature("setPlan(uint8,(uint96,uint32,bool))", uint8(5), uint96(19e6), uint32(30 days), true)
-        );
+        (bool ok,) = address(router)
+            .call(
+                abi.encodeWithSignature(
+                    "setPlan(uint8,(uint96,uint32,bool))", uint8(5), uint96(19e6), uint32(30 days), true
+                )
+            );
         ok; // either gone or a no-op: what matters is that nothing changed
         (uint96 price,, bool active) = router.plans(5);
         assertTrue(!active, "a plan went live in the same block");
@@ -32,11 +35,16 @@ contract RouterNoInstantChangeTest is TestBase {
 
     function test_owner_cannot_set_payees_instantly() public {
         vmx.prank(safe);
-        (bool ok,) = address(router).call(
-            abi.encodeWithSignature(
-                "setPayees(address,address,address,address)", address(0xAA), address(0xBB), address(0xCC), address(0xDD)
-            )
-        );
+        (bool ok,) = address(router)
+            .call(
+                abi.encodeWithSignature(
+                    "setPayees(address,address,address,address)",
+                    address(0xAA),
+                    address(0xBB),
+                    address(0xCC),
+                    address(0xDD)
+                )
+            );
         ok;
         assertEq(router.ops(), address(1), "ops changed in the same block");
         assertEq(router.treasury(), address(2), "treasury changed in the same block");
