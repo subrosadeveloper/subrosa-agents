@@ -1,0 +1,102 @@
+[
+ {
+  "update_id": 1,
+  "message": {
+   "chat": {
+    "id": 4242,
+    "type": "private"
+   },
+   "text": "/start"
+  }
+ },
+ {
+  "update_id": 2,
+  "message": {
+   "chat": {
+    "id": 4242,
+    "type": "private"
+   },
+   "text": "/link GOODcode01 3d00cb6ca25c5abaae76348d90196a07c5ef2d83260ca643e4a479386dcdb13f"
+  }
+ },
+ {
+  "update_id": 3,
+  "message": {
+   "chat": {
+    "id": 4242,
+    "type": "private"
+   },
+   "text": "/status"
+  }
+ },
+ {
+  "update_id": 4,
+  "message": {
+   "chat": {
+    "id": 4242,
+    "type": "private"
+   },
+   "text": "/mandate"
+  }
+ },
+ {
+  "update_id": 5,
+  "message": {
+   "chat": {
+    "id": 4242,
+    "type": "private"
+   },
+   "text": "/pause"
+  }
+ },
+ {
+  "update_id": 6,
+  "message": {
+   "chat": {
+    "id": 4242,
+    "type": "private"
+   },
+   "text": "/exit"
+  }
+ },
+ {
+  "update_id": 7,
+  "message": {
+   "chat": {
+    "id": 4242,
+    "type": "private"
+   },
+   "text": "/link WRONG12345"
+  }
+ },
+ {
+  "update_id": 8,
+  "message": {
+   "chat": {
+    "id": 4242,
+    "type": "private"
+   },
+   "text": "/unlink"
+  }
+ },
+ {
+  "update_id": 9,
+  "message": {
+   "chat": {
+    "id": 4242,
+    "type": "private"
+   },
+   "text": "/status"
+  }
+ },
+ {
+  "update_id": 99,
+  "message": {
+   "chat": {
+    "id": -100,
+    "type": "group"
+   },
+   "text": "/status"
+  }
+ }
+]
