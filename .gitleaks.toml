@@ -17,6 +17,7 @@ regexes = [
   '''^0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168$''', # contracts/script/listings/4663.json
   '''^0x5fc5360d0400a0fd4f2af552add042d716f1d168$''', # contracts/test/fixtures/quotes/lifi-tsla-usdg-112126014.json, contracts/test/fixtures/quot
   '''^0x7E955252E15c84f5768B83c41a71F9eba181802F$''', # contracts/script/listings/46630.json
+  '''^0xA89CbEb39A2EC6Ee6D03abF6c972d981bb782D65$''', # contracts/script/listings/46630.json (testnet MockUSDG)
   '''^0xaF3D76f1834A1d425780943C99Ea8A608f8a93f9$''', # contracts/script/listings/4663.json
   '''^0xc0D6457C16Cc70d6790Dd43521C899C87ce02f35$''', # contracts/script/listings/4663.json
   '''^0xd0601CE157Db5bdC3162BbaC2a2C8aF5320D9EEC$''', # contracts/script/listings/4663.json
