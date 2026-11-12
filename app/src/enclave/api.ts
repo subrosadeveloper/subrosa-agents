@@ -12,6 +12,7 @@ import { buildApproval, MAX_AGENT_DAYS } from "../venues/hyperliquid";
 import { keyRequest } from "../venues/arcus";
 import { sha256Hex } from "./canon";
 import { clientIp, DEFAULT_LIMITS, Windows, type ApiLimits } from "./limits";
+import { regionMiddleware, type RegionConfig } from "../region";
 import { EXPIRY_WARN_MS, type Runner } from "./runner";
 import { fromUtf8, utf8, type Sealer } from "./sealer";
 import { AGENT_VENUES, type AgentVenue, type KeyVault } from "./vault";
@@ -37,6 +38,9 @@ export interface ApiDeps {
   /** RC3: request bounds (defaults in limits.ts) and the proxies allowed to name the client in X-Forwarded-For. */
   limits?: Partial<ApiLimits>;
   trustedProxies?: string[];
+  /** RC17: the region gate for new strategies (agents, mandate). Required: an ungated build cannot be wired by accident.
+   *  Never mounted on reduce-only, status, tg-link or the bot link routes; the enclave has no exit route at all. */
+  region: RegionConfig;
 }
 
 interface Links { codes: Record<string, { master: string; expMs: number }>; links: Record<string, string> }
@@ -114,7 +118,7 @@ export function buildApi(d: ApiDeps): Hono {
   const venueOf = (v: unknown): AgentVenue | null =>
     typeof v === "string" && (AGENT_VENUES as readonly string[]).includes(v) && (!d.allowedVenues || d.allowedVenues.includes(v as AgentVenue)) ? (v as AgentVenue) : null;
 
-  app.post("/v1/masters/:master/agents", async (c) => {
+  app.post("/v1/masters/:master/agents", regionMiddleware("agents", d.region), async (c) => {
     const master = c.req.param("master").toLowerCase() as `0x${string}`;
     const b = bodyOf(c);
     const venue = venueOf(b?.venue);
@@ -149,7 +153,7 @@ export function buildApi(d: ApiDeps): Hono {
     return c.json(json({ agentAddress: address, typedData: ap.typedData }));
   });
 
-  app.post("/v1/masters/:master/agents/active", async (c) => {
+  app.post("/v1/masters/:master/agents/active", regionMiddleware("agents", d.region), async (c) => {
     const master = c.req.param("master").toLowerCase() as `0x${string}`;
     const b = bodyOf(c);
     const venue = venueOf(b?.venue);
@@ -175,7 +179,7 @@ export function buildApi(d: ApiDeps): Hono {
     return c.json({ ok: true });
   });
 
-  app.post("/v1/masters/:master/mandate", async (c) => {
+  app.post("/v1/masters/:master/mandate", regionMiddleware("mandate", d.region), async (c) => {
     const master = c.req.param("master").toLowerCase();
     const b = bodyOf(c);
     if (!b || !TEMPLATE_IDS.includes(b.template)) return c.json({ error: "bad_template" }, 400);

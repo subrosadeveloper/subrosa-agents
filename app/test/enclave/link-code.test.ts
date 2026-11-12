@@ -2,7 +2,7 @@
 import { describe, expect, test } from "bun:test";
 import { buildApi, LINK_CODE_ALPHABET, LINK_CODE_LEN, LINK_CODE_MS, sealTokenHashes } from "../../src/enclave/api";
 import { sha256Hex } from "../../src/enclave/canon";
-import { makeEnv, newUser, signed } from "./helpers";
+import { makeEnv, newUser, signed, TEST_REGION } from "./helpers";
 
 const T0 = Date.UTC(2026, 10, 17, 15, 0), BOT = "bot-token-for-test";
 
@@ -10,7 +10,7 @@ async function setup() {
   const env = await makeEnv();
   await sealTokenHashes(env.sealer, { bot: sha256Hex(BOT).slice(2) });
   let t = T0;
-  const app = buildApi({ vault: env.vault, runner: env.runner, sealer: env.sealer, network: "testnet", version: "test", composeHash: async () => "dev-unmeasured", poster: env.poster, now: () => t });
+  const app = buildApi({ vault: env.vault, runner: env.runner, sealer: env.sealer, network: "testnet", version: "test", composeHash: async () => "dev-unmeasured", poster: env.poster, now: () => t, region: TEST_REGION });
   const u = newUser();
   let n = 0; // a distinct timestamp per request, so the replay guard sees distinct signatures
   const mint = async (): Promise<string> => (await (await signed(app, u, "POST", `/v1/masters/${u.address}/tg-link`, {}, { ts: t - 30_000 + ++n })).json()).code;

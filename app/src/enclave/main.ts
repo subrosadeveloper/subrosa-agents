@@ -3,6 +3,7 @@ import { brand } from "../../../sdk/src/brands/active";
 import { HyperliquidAdapter } from "../venues/hyperliquid";
 import { ArcusAdapter } from "../venues/arcus";
 import { buildApi, httpPoster, sealTokenHashes } from "./api";
+import { loadDbip } from "../region/dbip";
 import { ConfigError, loadConfig, type EnclaveConfig } from "./config";
 import type { EngineConfig } from "./engine";
 import { bindReplay, ReplayLog } from "./replay";
@@ -46,7 +47,9 @@ export async function start(env: Record<string, string | undefined> = process.en
   const dstack = c.ENCLAVE_SEALER === "dstack" ? new DstackClient() : null;
   const composeHash = async () => (dstack ? (await dstack.info()).composeHash : "dev-unmeasured");
   const app = buildApi({ vault, runner, sealer, network: net, version: c.ENCLAVE_VERSION, composeHash, poster: httpPoster(net), allowedVenues: c.ENCLAVE_VENUES, now: clock,
-    trustedProxies: c.REGION_TRUSTED_PROXIES });
+    trustedProxies: c.REGION_TRUSTED_PROXIES,
+    region: { mode: c.REGION_MODE, trustedProxies: c.REGION_TRUSTED_PROXIES, header: c.REGION_COUNTRY_HEADER,
+      lookup: c.REGION_MODE === "db" && c.REGION_DBIP_CSV ? loadDbip(c.REGION_DBIP_CSV) : undefined } });
   const server = c.ENCLAVE_JOBS.includes("api") ? Bun.serve({ port: c.ENCLAVE_PORT, hostname: c.ENCLAVE_HOST, fetch: app.fetch, maxRequestBodySize: 64 * 1024 }) : null;
   let timer: ReturnType<typeof setInterval> | null = null;
   if (c.ENCLAVE_JOBS.includes("runner")) {

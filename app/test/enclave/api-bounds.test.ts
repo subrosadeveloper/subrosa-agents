@@ -4,12 +4,12 @@
 import { describe, expect, test } from "bun:test";
 import { buildApi } from "../../src/enclave/api";
 import { clientIp, DEFAULT_LIMITS, ipBucket } from "../../src/enclave/limits";
-import { makeEnv, newUser, signed, testClock, type Env } from "./helpers";
+import { makeEnv, newUser, signed, testClock, TEST_REGION, type Env } from "./helpers";
 
 const T0 = Date.UTC(2026, 10, 17, 15, 0);
 
 function appAt(env: Env, ip: string | (() => string), now: () => number = testClock) {
-  const inner = buildApi({ vault: env.vault, runner: env.runner, sealer: env.sealer, network: "testnet", version: "t", composeHash: async () => "dev", poster: env.poster, now });
+  const inner = buildApi({ vault: env.vault, runner: env.runner, sealer: env.sealer, network: "testnet", version: "t", composeHash: async () => "dev", poster: env.poster, now, region: TEST_REGION });
   return { fetch: (r: Request) => inner.fetch(r, { requestIP: () => ({ address: typeof ip === "string" ? ip : ip() }) }) };
 }
 
