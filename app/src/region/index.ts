@@ -48,10 +48,18 @@ export function countryFrom(req: Request, mode: Mode, opts: CountryOpts = {}): s
       return v ? v : undefined;
     }
     if (!opts.peerIp || !opts.lookup) return undefined;
-    const fwd = inRange(opts.peerIp, opts.trustedProxies)
-      ? req.headers.get("x-forwarded-for")?.split(",")[0]?.trim()
-      : undefined;
-    return opts.lookup(fwd || opts.peerIp) || undefined; // a DB miss is unknown
+    // Proxies append to X-Forwarded-For, so only the right end is trustworthy: the left-most entries are whatever the
+    // client sent. Walk from the right past our own proxies and use the first address they did not vouch for.
+    let client = opts.peerIp;
+    if (inRange(opts.peerIp, opts.trustedProxies)) {
+      const hops = (req.headers.get("x-forwarded-for") ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+      client = undefined;
+      for (let i = hops.length - 1; i >= 0; i--) {
+        if (!inRange(hops[i], opts.trustedProxies)) { client = hops[i]; break; }
+      }
+      if (!client) return undefined; // a proxy with no client address = unknown = closed
+    }
+    return opts.lookup(client) || undefined; // a DB miss is unknown
   } catch {
     return undefined; // lookup error = unknown = closed
   }
