@@ -38,6 +38,9 @@ export interface BookState {
   /** Signed notional (USD) per position, keyed `${venue}|${market}` (posKey). A bare `market` key is a position on an
    *  unnamed venue (legacy callers); the runner always keys by venue, so positions on two venues are never netted. */
   positions: Record<string, number>;
+  /** False when some venue's equity could not be read this tick (or its key lapsed while holding a position): equity
+   *  is unknown, so new risk is refused (fail closed). Reduce-only is never affected. Absent = known (legacy callers). */
+  equityKnown?: boolean;
 }
 
 export const posKey = (venue: string, market: string): string => `${venue}|${market}`;
@@ -83,6 +86,7 @@ export function dispose(i: Intent, s: BookState, c: PolicyConfig, nowMs: number)
 
   const lim = c.regimes[reg];
   if (!lim.allowNewRisk) return reject(`no_new_risk_${reg}`);
+  if (s.equityKnown === false) return reject("equity_unknown");
   if (s.peakEquityUsd > 0 && (s.peakEquityUsd - s.equityUsd) / s.peakEquityUsd >= c.drawdownKillPct) return reject("drawdown_kill");
   const opening = held === 0;
   if (opening && Object.values(s.positions).filter((x) => x !== 0).length >= c.maxOpenPositions) return reject("max_positions");

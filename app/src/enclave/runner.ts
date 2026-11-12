@@ -38,6 +38,10 @@ export interface MasterState {
   week: string; weekSpentUsd: number;
   userBrake: boolean; //                  the user's own reduce-only (lifted only by the same user's signed request)
   posByVenue: Record<string, Record<string, number>>; // last good read: venue -> symbol -> signed USD
+  /** Last good equity read per venue. Absent on records sealed before this field existed. */
+  eqByVenue?: Record<string, number>;
+  /** Whether every active venue's equity was known on the last tick (RC4). Absent = unknown until the first tick. */
+  equityKnown?: boolean;
   pending: Pending[]; resting: Resting[];
 }
 
@@ -218,22 +222,34 @@ export class Runner {
     const venues = recs.map((r) => r.venue);
     const readFailed: Partial<Record<AgentVenue, boolean>> = {};
     const expired: Partial<Record<AgentVenue, boolean>> = {};
-    let equity = 0, allRead = venues.length > 0;
+    let equity = 0;
     for (const v of venues) {
-      if (this.keyState(m, v, nowMs) === "expired") { expired[v] = true; allRead = false; continue; }
+      if (this.keyState(m, v, nowMs) === "expired") { expired[v] = true; continue; }
       try {
         const a = await this.adapter(m, v, nowMs);
         const [pos, eq] = await withTimeout(Promise.all([a.positions(), a.equityUsd()]), io);
         const byVenue: Record<string, number> = {};
         for (const p of pos) { const s = this.symbolOf(m.network, v, p.market); byVenue[s] = (byVenue[s] ?? 0) + p.sizeUsd; }
         m.posByVenue[v] = byVenue;
+        (m.eqByVenue ??= {})[v] = eq;
         equity += eq;
       } catch (e) {
-        readFailed[v] = true; allRead = false;
+        readFailed[v] = true;
         await this.o.log.append({ nowMs, masterId: m.masterId, kind: "event", inputs: null, decision: null, children: [], venueResults: [{ venue: v, read: errCode(e) }] });
       }
     }
-    if (allRead) { m.lastEquityUsd = equity; m.peakEquityUsd = Math.max(m.peakEquityUsd, equity); }
+    // RC4: equity is known only when every active venue was read this tick. A venue whose key lapsed counts at its last
+    // good equity only if it held nothing at its last read (idle cash cannot fall), so a lapsed, unused venue never
+    // freezes the master. Otherwise equity is unknown: no new risk on any venue (fail closed), closes still run.
+    let known = venues.length > 0;
+    for (const v of venues) {
+      if (!expired[v]) { if (readFailed[v]) known = false; continue; }
+      const flat = Object.values(m.posByVenue[v] ?? {}).every((u) => u === 0);
+      const last = m.eqByVenue?.[v];
+      if (flat && last !== undefined) equity += last; else known = false;
+    }
+    m.equityKnown = known;
+    if (known) { m.lastEquityUsd = equity; m.peakEquityUsd = Math.max(m.peakEquityUsd, equity); }
 
     const feed = await (this.o.feeds ?? emptyFeeds).snapshot(m.masterId, nowMs).catch(() => null);
     const skew = (v: AgentVenue) => { const t = feed?.venueTimeMs?.[v]; return t !== undefined && Math.abs(t - nowMs) > MAX_SKEW_MS; };
@@ -270,7 +286,8 @@ export class Runner {
     const v = intent.venue as AgentVenue;
     const hasKey = this.keyState(m, v, nowMs) === "ok";
     const gates: Gates = { kill: g.killed, keyExpired: !hasKey, readFailed: !!g.readFailed[v], clockSkew: g.skew(v) };
-    const book: BookState = { equityUsd: m.lastEquityUsd, peakEquityUsd: m.peakEquityUsd, dayUsedUsd: this.dayUsed(m, nowMs), positions: this.bookPositions(m) };
+    const book: BookState = { equityUsd: m.lastEquityUsd, peakEquityUsd: m.peakEquityUsd, dayUsedUsd: this.dayUsed(m, nowMs), positions: this.bookPositions(m),
+      equityKnown: m.equityKnown === true };
     const d = decide(intent, book, this.o.config, nowMs, gates);
     const children = childrenFor(d, intent, this.o.config, seed, m.masterId, nowMs);
     const e = await this.o.log.append({ nowMs, masterId: m.masterId, kind: "decide", inputs: { intent, book, configHash: cfgHash, sliceSeedCommit: seedCommit(seed), gates },
