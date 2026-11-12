@@ -23,8 +23,8 @@ const QD = { watchlist: ["NVDA"], dipPct: 2, weeklyLimitUsd: 5000, venue: "hl-tr
 const N = SMALL.preAuthPerIpPerMin + 200;
 const SECP_N = BigInt("0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141"); // not-a-key: the public secp256k1 curve order n
 
-function appAt(env: any, ip: string, limits: Record<string, number> = {}) {
-  const inner = buildApi({ vault: env.vault, runner: env.runner, sealer: env.sealer, network: "testnet", version: "t", composeHash: async () => "dev", poster: env.poster, now: testClock, region: TEST_REGION, limits: { ...SMALL, ...limits } });
+function appAt(env: any, ip: string, limits: Record<string, number> = {}, schedule?: (fn: () => void, ms: number) => void) {
+  const inner = buildApi({ vault: env.vault, runner: env.runner, sealer: env.sealer, network: "testnet", version: "t", composeHash: async () => "dev", poster: env.poster, now: testClock, region: TEST_REGION, limits: { ...SMALL, ...limits }, schedule });
   return { fetch: (r: Request) => inner.fetch(r, { requestIP: () => ({ address: ip }) }) };
 }
 async function liveMaster(env: any) { const u = newUser(); await addMaster(env, TEST_T0, "quiet-dip", QD, "hl-tradexyz", u.address); return u; }
@@ -37,21 +37,37 @@ async function strangerGet(master: string): Promise<Request> {
 
 describe("Q3 EV-1 bounded recovery for live masters", () => {
   test("EV-1: a burst of strangers' signatures for one live master runs at most the budget of recoveries", async () => {
-    const env = await makeEnv(); const app = appAt(env, "203.0.113.80", { slowLaneIntervalMs: 20, slowLaneMax: 10 });
+    // the slow lane's timer is manual: no pump runs until the test fires one, so "before any pacing" is exact
+    const timers: (() => void)[] = [];
+    const env = await makeEnv(); const app = appAt(env, "203.0.113.80", { slowLaneIntervalMs: 20, slowLaneMax: 10 }, (fn) => void timers.push(fn));
     const u = await liveMaster(env);
     const reqs: Request[] = [];
     for (let i = 0; i < N; i++) reqs.push(await strangerGet(u.address));
     recoveries = 0;
-    const all = Promise.all(reqs.map((r) => app.fetch(r)));
-    await Bun.sleep(10);
+    let settled = 0;
+    const all = Promise.all(reqs.map((r) => Promise.resolve(app.fetch(r)).then((x) => { settled++; return x; })));
+    const until = async (ok: () => boolean) => { for (let i = 0; i < 5_000 && !ok(); i++) await Bun.sleep(1); expect(ok()).toBe(true); };
+    // every request not waiting in the lane is answered while no pump has run
+    await until(() => settled + Math.min(4, 10) >= N);
     const early = recoveries;
+    expect(settled).toBe(N - 4); // one source: its share of 4 waits, the rest is refused at once
+    expect(timers.length).toBe(1);
+    let paced = 0;
+    while (timers.length > 0) {
+      const before = recoveries, left = N - settled;
+      timers.shift()!();
+      // a pump serves one waiter (one recovery, then its answer); the last pump finds the lane empty and stops
+      if (left > 0) { await until(() => recoveries === before + 1 && settled === N - left + 1); paced++; }
+      else expect(recoveries).toBe(before);
+    }
+    expect(paced).toBe(4);
     const codes = (await all).map((r) => r.status);
-    console.log(`EV-1 burst: ${early} recoveries in the first 10 ms, ${recoveries} in total, for ${N} requests`);
-    expect(early).toBeLessThanOrEqual(SMALL.preAuthPerIpPerMin);
+    console.log(`EV-1 burst: ${early} recoveries before any pacing, ${recoveries} in total, for ${N} requests`);
+    expect(early).toBe(SMALL.preAuthPerIpPerMin);
     expect(recoveries).toBeLessThanOrEqual(SMALL.preAuthPerIpPerMin + 10);
     expect(codes.filter((c) => c === 401).length).toBe(SMALL.preAuthPerIpPerMin);
     expect(codes.filter((c) => c === 429).length).toBe(N - SMALL.preAuthPerIpPerMin);
-  });
+  }, 20_000);
 
   test("EV-1 (PoC P1): non-canonical junk naming a live master never reaches recovery", async () => {
     const env = await makeEnv(); const app = appAt(env, "203.0.113.81");

@@ -25,7 +25,7 @@ export interface ApiLimits {
   // EV-1: a request naming a live master reserves one unit of every pre-auth budget above plus this per-(client,
   // master) budget before its signature is recovered; a success gives the units back, so only failures spend them.
   // Once any of them is spent the recovery waits in the slow lane: one recovery per slowLaneIntervalMs at most, at
-  // most slowLaneMax waiting in all and slowLanePerSource per (client, master), sources served in turn (R1: every
+  // most slowLaneMax waiting in all and slowLanePerSource per (IPv6 /48 or IPv4 address, master), sources served in turn (R1: every
   // request counts against the caps, the brake too, since its body is unsigned until recovery). A full share drops
   // that source's oldest waiter, so a source's newest request always gets a place; a full lane displaces a waiter
   // only from a queue longer than the newcomer's own source's.

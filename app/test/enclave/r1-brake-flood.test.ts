@@ -78,6 +78,27 @@ describe("R1 junk brakes cannot hold the owner's brake past the auth window", ()
     await Promise.all(flood);
   }, 30_000);
 
+  test("R1 (one /48): junk from 10,000 distinct /64s inside one /48 counts as one source; the owner's brake succeeds", async () => {
+    // a small global budget, so the owner (in another /48) also waits in the slow lane
+    const { env, clock, at } = await setup({ slowLaneMax: 16, slowLaneIntervalMs: 5, preAuthGlobalPerMin: 100 });
+    const u = newUser(); await addMaster(env, TEST_T0, "quiet-dip", QD, "hl-tradexyz", u.address);
+    const flood: Promise<Response>[] = [];
+    let k = 0;
+    const burst = (n: number) => { for (let i = 0; i < n && k < 10_000; i++, k++) flood.push(Promise.resolve(at(`2001:db8:77:${k.toString(16)}::1`)(brakeReq(u.address, clock(), junkSig(k + 1))))); };
+    burst(5_000);
+    const brake = ownerBrake(u, clock, at("2001:db8:99::5"));
+    const more = setInterval(() => burst(250), 1);
+    const r = await brake;
+    clearInterval(more);
+    burst(10_000);
+    console.log(`R1 one /48: owner brake ${r.status} after ${r.ms} ms, ${k} junk /64s`);
+    expect(r.status).toBe(200);
+    expect(env.runner.master(u.address.toLowerCase())!.userBrake).toBe(true);
+    const codes = (await Promise.all(flood)).map((x) => x.status);
+    expect(k).toBe(10_000);
+    expect(codes.filter((c) => c === 200).length).toBe(0);
+  }, 30_000);
+
   test("R1: the lane is bounded for every request, brake or not; the overflow is answered 429 at once", async () => {
     const { env, clock, at } = await setup({ slowLaneMax: 16, slowLaneIntervalMs: 5 });
     const u = newUser(); await addMaster(env, TEST_T0, "quiet-dip", QD, "hl-tradexyz", u.address);

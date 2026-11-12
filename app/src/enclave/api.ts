@@ -72,6 +72,8 @@ export interface ApiDeps {
   /** RC17: the region gate for new strategies (agents, mandate). Required: an ungated build cannot be wired by accident.
    *  Never mounted on reduce-only, status, tg-link or the bot link routes; the enclave has no exit route at all. */
   region: RegionConfig;
+  /** The slow lane's timer (setTimeout by default); tests inject a manual one so pacing never depends on wall time. */
+  schedule?: (fn: () => void, ms: number) => void;
 }
 
 /** Sealed: linkId -> master only. r2-enclave-06: link codes live in memory (10 minutes; a restart just drops them). */
@@ -188,6 +190,7 @@ export function buildApi(d: ApiDeps): Hono {
   // they hold fewer: a lone waiter only by a source with none waiting (a junk flood from more sources than the lane
   // holds, all one deep, is the one case where the owner can still be displaced, and then only by a later arrival).
   type Waiter = (ok: boolean) => void;
+  const schedule = d.schedule ?? ((fn: () => void, ms: number) => void setTimeout(fn, ms));
   const lanes = new Map<string, Waiter[]>(); // insertion order is the service order: a served source moves to the back
   const byLen: Map<string, true>[] = []; // byLen[n]: sources with n waiters
   let waiting = 0, pumping = false;
@@ -211,7 +214,7 @@ export function buildApi(d: ApiDeps): Hono {
     lanes.delete(src);
     if (q.length > 0) lanes.set(src, q);
     w(true);
-    setTimeout(pump, lim.slowLaneIntervalMs);
+    schedule(pump, lim.slowLaneIntervalMs);
   };
   const share = Math.max(1, Math.min(lim.slowLanePerSource, lim.slowLaneMax));
   const slowLane = (src: string): Promise<boolean> | null => {
@@ -232,7 +235,7 @@ export function buildApi(d: ApiDeps): Hono {
       q.push(res); waiting++;
       if (before === 0) lanes.set(src, q);
       relen(src, before, before + 1);
-      if (!pumping) { pumping = true; setTimeout(pump, lim.slowLaneIntervalMs); }
+      if (!pumping) { pumping = true; schedule(pump, lim.slowLaneIntervalMs); }
     });
   };
   // The budgets a live master's recovery reserves: the pre-auth tiers plus one per (client, master).
@@ -271,8 +274,9 @@ export function buildApi(d: ApiDeps): Hono {
       const keys = failKeys(ipOf(c), m);
       if (keys.every(([k, max]) => !win.full(k, max, t))) { for (const [k, max] of keys) win.take(k, max, 60_000, t); reserved = keys; }
       else {
-        // R1: nothing is read from the unsigned body here; the queue is per (client, master) and always bounded
-        const wait = slowLane(`${ipOf(c)}|${m}`);
+        // R1: nothing is read from the unsigned body here; the queue is per (client block, master) and always bounded
+        // the source is the client's /48 (IPv6) or address (IPv4), so one cheap block of /64s counts once
+        const wait = slowLane(`${net48(ipOf(c))}|${m}`);
         if (!wait || !(await wait)) return limited(c);
         if (Math.abs(now() - ts) > AUTH_WINDOW_MS) return c.json({ error: "unauthorized" }, 401);
         if (Math.abs(now() - ts) > AUTH_WINDOW_MS) return c.json({ error: "unauthorized" }, 401);
