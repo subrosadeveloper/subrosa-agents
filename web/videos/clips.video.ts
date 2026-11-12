@@ -2,7 +2,7 @@
 // freshly reverted fork). One test wallet per pass; later clips reach their starting state off camera.
 import { expect, test, type Page } from "@playwright/test";
 import { Clip, sleep, type Kind } from "./director";
-import { depositData, ensureVault, fundUser, newUser, openVaultViaRelayer, predictedVault, publishStatement, USDG } from "./chain";
+import { depositData, ensureVault, fundUser, newUser, predictedVault, publishStatement, USDG } from "./chain";
 
 test.describe.configure({ mode: "serial" });
 
@@ -54,13 +54,15 @@ test("01-connect", async ({ browser }) => {
 });
 
 test("02-open-and-deposit", async ({ browser }) => {
-  const c = new Clip("02-open-and-deposit", kind(), user, "Open a vault and deposit", "The wallet sends 1,000 test USDG to account 1's vault address, then account 1 signs to open the vault (the relayer pays gas).");
+  const c = new Clip("02-open-and-deposit", kind(), user, "Open a vault and deposit", "Account 1 shows its vault address before the vault exists; the wallet sends 1,000 test USDG there, then the relayer opens the funded vault (no gas for the user).");
   await c.open(browser);
   await quickConnect(c);
   await c.click(nav(c, "Accounts"), 200);
   vault = await predictedVault(user);
   await c.begin();
-  await c.caption("A new account starts with no vault.", 2000);
+  await c.caption("A new account starts with no vault, but its address is already fixed.", 600);
+  await c.scrollTo(c.page.getByText("Vault address to fund"));
+  await sleep(1800);
   await c.click(nav(c, "Funding"));
   await c.caption("The funding guide suggests a private route. Here: the direct deposit.", 1800);
   await c.click(c.page.getByLabel("Show me the less private direct deposit"), 1200);
@@ -69,10 +71,14 @@ test("02-open-and-deposit", async ({ browser }) => {
   const sent = c.page.evaluate(([to, data]) => (window as unknown as { ethereum: { request: (a: unknown) => Promise<string> } }).ethereum.request({ method: "eth_sendTransaction", params: [{ to, data }] }), [USDG, depositData(vault as `0x${string}`, DEPOSIT)]);
   await c.confirmWallet(2000);
   await sent;
-  await c.caption("Then account 1 signs to open its vault. The relayer pays the gas.", 2200);
-  await c.offCamera(() => openVaultViaRelayer(user));
   await c.click(nav(c, "Accounts"), 200);
   await waitFor(c, async (p) => (await p.getByText(/1000 USDG/).count()) > 0, "deposit on the Accounts page");
+  const openBtn = c.page.getByRole("button", { name: "Open with the relayer" });
+  await c.scrollTo(openBtn);
+  await c.caption("The deposit has arrived. Account 1 signs to open its vault; the relayer pays the gas.", 600);
+  await c.click(openBtn, 400);
+  await expect(c.page.getByRole("status").filter({ hasText: "The vault is open." })).toBeVisible({ timeout: 60_000 });
+  await waitFor(c, async (p) => (await p.getByText("Vault address", { exact: true }).count()) > 0, "vault opened on the Accounts page");
   await c.scrollTo(c.page.getByText(/1000 USDG/));
   await c.caption("The vault is open and holds 1,000 USDG, read from the chain.", 2800);
   await c.caption(null);
@@ -91,9 +97,7 @@ test("03-approve-agent", async ({ browser }) => {
   await sleep(1600);
   await c.caption("Approve a key. It expires after 30 days.", 600);
   await c.click(hl.getByRole("button", { name: "Approve key" }), 400);
-  // The enclave lists only keys close to expiry (app/src/enclave/api.ts status), so the page shows no expiry for a new
-  // key; success is the absence of an error once the approval call returns.
-  await sleep(2500);
+  await expect(hl.getByText(/Expiry:/)).toBeVisible({ timeout: 30_000 });
   await expect(c.page.getByRole("alert")).toHaveCount(0);
   await c.caption("Approved. The key lasts 30 days; revoke it any time from Exit.", 2600);
   await c.click(nav(c, "Mandate"));
@@ -121,6 +125,7 @@ test("04-statement", async ({ browser }) => {
   await c.caption("One statement per day, encrypted to you.", 2400);
   await c.click(decrypt, 400);
   await expect(c.page.getByText("Proof checked against the root on chain.")).toBeVisible({ timeout: 20_000 });
+  await expect(c.page.getByText(/Proof: verified\./)).toBeVisible();
   await c.scrollTo(c.page.locator("pre.msg").first());
   await c.caption("Decrypted in this browser. The proof is checked against the root on chain.", 3600);
   await c.caption(null);
