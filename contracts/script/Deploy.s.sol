@@ -11,10 +11,7 @@ import {ZeroExAdapter} from "../src/adapters/ZeroExAdapter.sol";
 import {LifiAdapter} from "../src/adapters/LifiAdapter.sol";
 import {LighterGateway} from "../src/gateways/LighterGateway.sol";
 import {ArcusGateway} from "../src/gateways/ArcusGateway.sol";
-import {IPoolManager} from "../src/adapters/interfaces/IUniswapV4.sol";
-import {ISwapRouter02} from "../src/adapters/interfaces/ISwapRouter02.sol";
-import {ILighter, IArcusBridgeVault} from "../src/adapters/interfaces/IVenues.sol";
-import {IERC20} from "../src/interfaces/IERC20.sol";
+import {AgentVault} from "../src/AgentVault.sol";
 import {MockUSDG} from "../src/mocks/MockUSDG.sol";
 import {MockStock} from "../src/mocks/MockStock.sol";
 import {MockAggregator} from "../src/mocks/MockAggregator.sol";
@@ -41,8 +38,10 @@ interface DeployVm {
 /// @notice Deploys every Subrosa contract that is not already live at its recorded address, in the order
 ///         registry -> factory -> ReceiptBoard -> SubscriptionRouter -> adapters -> gateways. Owner roles go straight
 ///         to the Safe in the constructors: the deployer key never owns anything, at any point.
-///         A stage is skipped when the recorded address has code AND its codehash equals the recorded one; a stage
-///         whose dependency was (re)deployed is deployed again. Driven by scripts/deploy/deploy.sh, which passes
+///         A stage is skipped only when the recorded address has code, its codehash equals the recorded one, AND the
+///         recorded init-code digest equals keccak256(creation code of the current build ++ constructor arguments
+///         from the current config) (EVM-1). A source fix, a compiler-setting change or a config change therefore
+///         redeploys the stage; so does a changed dependency, since its address is a constructor argument. Driven by scripts/deploy/deploy.sh, which passes
 ///         SUBROSA_CONFIG, SUBROSA_PREV, SUBROSA_OUT and SUBROSA_COMMIT (all paths under contracts/cache/deploy).
 ///         Output: SUBROSA_OUT (the deployments file) and SUBROSA_OUT.stages (one "skip|deploy|n/a <Name>" line each).
 ///         The bash wrapper moves SUBROSA_OUT into deployments/ only after a successful broadcast.
@@ -54,8 +53,10 @@ contract Deploy {
     string internal addrs;
     string internal blocks;
     string internal hashes;
+    string internal inits;
     string internal stages;
     bool internal first = true;
+    bool internal lastFresh;
 
     // previous deployment lookups
     function _prevAddr(string memory name) internal view returns (address a) {
@@ -70,10 +71,17 @@ contract Deploy {
         if (vm.keyExistsJson(prev, k)) h = vm.parseJsonString(prev, k);
     }
 
+    function _prevInit(string memory name) internal view returns (string memory h) {
+        string memory k = string.concat(".initcode.", name);
+        if (vm.keyExistsJson(prev, k)) h = vm.parseJsonString(prev, k);
+    }
+
     function _bare(bytes32 v) internal pure returns (string memory) {
         bytes memory full = bytes(vm.toString(v));
         bytes memory out = new bytes(64);
-        for (uint256 i; i < 64; i++) out[i] = full[i + 2];
+        for (uint256 i; i < 64; i++) {
+            out[i] = full[i + 2];
+        }
         return string(out);
     }
 
@@ -87,29 +95,50 @@ contract Deploy {
         if (vm.keyExistsJson(cfg, k)) a = vm.parseJsonAddress(cfg, k);
     }
 
-    /// @return a the live address when the stage can be skipped, else zero.
-    function _live(string memory name) internal view returns (address a) {
+    /// @return a the live address when the stage can be skipped, else zero. `init` is the init code this build and
+    ///         config would deploy now; a recorded stage built from other code or other arguments is not skipped.
+    function _live(string memory name, bytes memory init) internal view returns (address a) {
         address p = _prevAddr(name);
         string memory h = _prevHash(name);
-        if (p != address(0) && p.code.length > 0 && keccak256(bytes(_bare(p.codehash))) == keccak256(bytes(h))) a = p;
+        if (p == address(0) || p.code.length == 0) return address(0);
+        if (keccak256(bytes(_bare(p.codehash))) != keccak256(bytes(h))) return address(0);
+        if (keccak256(bytes(_prevInit(name))) != keccak256(bytes(_bare(keccak256(init))))) return address(0);
+        a = p;
     }
 
-    function _record(string memory name, address a, uint256 blk) internal {
+    function _create(bytes memory init) internal returns (address a) {
+        assembly ("memory-safe") {
+            a := create(0, add(init, 0x20), mload(init))
+        }
+        require(a != address(0), "create failed");
+    }
+
+    function _record(string memory name, address a, uint256 blk, bytes32 initHash) internal {
         string memory sep = first ? "" : ",";
         first = false;
         addrs = string.concat(addrs, sep, '"', name, '":"', vm.toString(a), '"');
         blocks = string.concat(blocks, sep, '"', name, '":', vm.toString(blk));
         hashes = string.concat(hashes, sep, '"', name, '":"', _bare(a.codehash), '"');
+        inits = string.concat(inits, sep, '"', name, '":"', _bare(initHash), '"');
     }
 
-    function _skip(string memory name, address a) internal {
+    function _skip(string memory name, address a, bytes memory init) internal {
         stages = string.concat(stages, "skip ", name, " ", vm.toString(a), "\n");
-        _record(name, a, _prevBlock(name));
+        _record(name, a, _prevBlock(name), keccak256(init));
     }
 
-    function _did(string memory name, address a) internal {
+    function _did(string memory name, address a, bytes memory init) internal {
         stages = string.concat(stages, "deploy ", name, " ", vm.toString(a), "\n");
-        _record(name, a, block.number);
+        _record(name, a, block.number, keccak256(init));
+    }
+
+    /// @dev deploy `init` unless the stage is live with exactly this init code; returns the address either way.
+    ///      Sets `lastFresh` to whether it deployed.
+    function _stage(string memory name, bytes memory init) internal returns (address a) {
+        a = _live(name, init);
+        lastFresh = a == address(0);
+        if (lastFresh) _did(name, a = _create(init), init);
+        else _skip(name, a, init);
     }
 
     function _na(string memory name, string memory why) internal {
@@ -132,59 +161,49 @@ contract Deploy {
         // 0. local chain only: stand-in USDG, one Stock Token and its feed, so listings can be rehearsed on plain anvil
         if (mocks) {
             require(block.chainid == 31337, "mocks only on 31337");
-            address m = _live("MockUSDG");
-            if (m == address(0)) _did("MockUSDG", m = address(new MockUSDG()));
-            else _skip("MockUSDG", m);
+            address m = _stage("MockUSDG", type(MockUSDG).creationCode);
             if (usdg == address(0)) usdg = m;
-            address s = _live("MockTSLA");
-            if (s == address(0)) {
-                MockStock st = new MockStock("TSLA");
-                st.setMultiplier(1e18);
-                _did("MockTSLA", s = address(st));
-            } else {
-                _skip("MockTSLA", s);
-            }
-            address f = _live("MockTSLAFeed");
-            if (f == address(0)) _did("MockTSLAFeed", address(new MockAggregator("RHTSLA / USD")));
-            else _skip("MockTSLAFeed", f);
+            bytes memory stInit = abi.encodePacked(type(MockStock).creationCode, abi.encode("TSLA"));
+            bool stNew = _live("MockTSLA", stInit) == address(0);
+            address s = _stage("MockTSLA", stInit);
+            if (stNew) MockStock(s).setMultiplier(1e18);
+            _stage("MockTSLAFeed", abi.encodePacked(type(MockAggregator).creationCode, abi.encode("RHTSLA / USD")));
         }
         require(usdg != address(0), "config: usdg missing");
 
         // 1. registry, owned by the Safe from the constructor
-        address reg = _live("AgentRegistry");
-        bool regNew = reg == address(0);
-        if (regNew) _did("AgentRegistry", reg = address(new AgentRegistry(safe, delay)));
-        else _skip("AgentRegistry", reg);
+        address reg =
+            _stage("AgentRegistry", abi.encodePacked(type(AgentRegistry).creationCode, abi.encode(safe, delay)));
         require(AgentRegistry(reg).owner() == safe, "registry owner is not the Safe");
 
-        // 2. factory (+ its vault implementation), bound to the registry
-        address fac = regNew ? address(0) : _live("AgentVaultFactory");
-        if (fac == address(0)) {
-            _did("AgentVaultFactory", fac = address(new AgentVaultFactory(AgentRegistry(reg))));
-            _did("AgentVaultImplementation", AgentVaultFactory(fac).implementation());
-        } else {
-            _skip("AgentVaultFactory", fac);
-            _skip("AgentVaultImplementation", AgentVaultFactory(fac).implementation());
-        }
+        // 2. factory (+ its vault implementation), bound to the registry (a new registry = a new factory: the
+        //    registry address is a constructor argument, so the init-code digest changes)
+        address fac =
+            _stage("AgentVaultFactory", abi.encodePacked(type(AgentVaultFactory).creationCode, abi.encode(reg)));
+        // the implementation is created by the factory's constructor, so it follows the factory stage
+        address impl = AgentVaultFactory(fac).implementation();
+        if (lastFresh) _did("AgentVaultImplementation", impl, type(AgentVault).creationCode);
+        else _skip("AgentVaultImplementation", impl, type(AgentVault).creationCode);
         require(address(AgentVaultFactory(fac).registry()) == reg, "factory points at another registry");
 
         // 3. ReceiptBoard: ownerless; each book's admin is whoever opens it (the Safe, through the queue batch)
-        address rb = _live("ReceiptBoard");
-        if (rb == address(0)) _did("ReceiptBoard", address(new ReceiptBoard()));
-        else _skip("ReceiptBoard", rb);
+        _stage("ReceiptBoard", type(ReceiptBoard).creationCode);
 
         // 4. SubscriptionRouter, owned by the Safe from the constructor
-        address router = _live("SubscriptionRouter");
-        if (router == address(0)) {
-            address ops = _cfgAddr("payees.ops");
-            address tre = _cfgAddr("payees.treasury");
-            address per = _cfgAddr("payees.perks");
-            address bur = _cfgAddr("payees.burn");
-            router = address(new SubscriptionRouter(safe, IERC20(usdg), ops, tre, per, bur));
-            _did("SubscriptionRouter", router);
-        } else {
-            _skip("SubscriptionRouter", router);
-        }
+        address router = _stage(
+            "SubscriptionRouter",
+            abi.encodePacked(
+                type(SubscriptionRouter).creationCode,
+                abi.encode(
+                    safe,
+                    usdg,
+                    _cfgAddr("payees.ops"),
+                    _cfgAddr("payees.treasury"),
+                    _cfgAddr("payees.perks"),
+                    _cfgAddr("payees.burn")
+                )
+            )
+        );
         require(SubscriptionRouter(router).owner() == safe, "router owner is not the Safe");
 
         // 5. adapters (ownerless, stateless)
@@ -208,6 +227,8 @@ contract Deploy {
             blocks,
             '},"codehash":{',
             hashes,
+            '},"initcode":{',
+            inits,
             '},"commit":"',
             vm.envString("SUBROSA_COMMIT"),
             '"}'
@@ -219,14 +240,14 @@ contract Deploy {
     function _adapter(string memory name, string memory dep) internal {
         address target = _cfgAddr(dep);
         if (target == address(0)) return _na(name, string.concat("config.", dep, " not set"));
-        address a = _live(name);
-        if (a != address(0)) return _skip(name, a);
         bytes32 k = keccak256(bytes(name));
-        if (k == keccak256("UniswapV4Adapter")) a = address(new UniswapV4Adapter(IPoolManager(target)));
-        else if (k == keccak256("UniswapV3Adapter")) a = address(new UniswapV3Adapter(ISwapRouter02(target)));
-        else if (k == keccak256("ZeroExAdapter")) a = address(new ZeroExAdapter(target));
-        else a = address(new LifiAdapter(target, _selectors()));
-        _did(name, a);
+        bytes memory init;
+        if (k == keccak256("UniswapV4Adapter")) init = type(UniswapV4Adapter).creationCode;
+        else if (k == keccak256("UniswapV3Adapter")) init = type(UniswapV3Adapter).creationCode;
+        else if (k == keccak256("ZeroExAdapter")) init = type(ZeroExAdapter).creationCode;
+        if (init.length != 0) init = abi.encodePacked(init, abi.encode(target));
+        else init = abi.encodePacked(type(LifiAdapter).creationCode, abi.encode(target, _selectors()));
+        _stage(name, init);
     }
 
     function _selectors() internal view returns (bytes4[] memory s) {
@@ -241,10 +262,9 @@ contract Deploy {
     function _gateway(string memory name, string memory dep, address usdg) internal {
         address target = _cfgAddr(dep);
         if (target == address(0)) return _na(name, string.concat("config.", dep, " not set"));
-        address a = _live(name);
-        if (a != address(0)) return _skip(name, a);
-        if (keccak256(bytes(name)) == keccak256("LighterGateway")) a = address(new LighterGateway(ILighter(target), usdg));
-        else a = address(new ArcusGateway(IArcusBridgeVault(target), usdg));
-        _did(name, a);
+        bytes memory code = keccak256(bytes(name)) == keccak256("LighterGateway")
+            ? type(LighterGateway).creationCode
+            : type(ArcusGateway).creationCode;
+        _stage(name, abi.encodePacked(code, abi.encode(target, usdg)));
     }
 }

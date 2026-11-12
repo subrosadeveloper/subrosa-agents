@@ -1,7 +1,8 @@
 #!/bin/bash
 # Deploys every Subrosa contract that is not already live, then writes contracts/deployments/<chainId>.json.
 #   /bin/bash scripts/deploy/deploy.sh <chainId> <rpcUrl>
-# Safe to re-run: a stage whose recorded address still holds the recorded code prints "skip" and sends nothing.
+# Safe to re-run: a stage whose recorded address still holds the recorded code, built from the current build and
+# config (recorded init-code digest), prints "skip" and sends nothing; any other stage deploys again (EVM-1).
 # Off 31337 nothing is broadcast unless SUBROSA_ARM=<chainId> is set (and, on 4663, the chain id is typed again);
 # unarmed, forge simulates against the live chain and the last line says DRY RUN.
 # Signer: Foundry keystore "subrosa-deployer" (forge asks its password, hidden). Owner roles go to the Safe in the
