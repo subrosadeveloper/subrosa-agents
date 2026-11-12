@@ -40,29 +40,39 @@ export function createPriceFeed(cfg: PriceConfig, clock: () => number): PriceFee
 
   /** RC15: each source is ingested the moment it answers, at that moment's clock, so a slow source never ages
    *  the others' quotes. A jump dropped before its confirming source answered is retried once the round is in. */
+  /** Each source's latest raw read. With one loop per source (r2-r2_prices-01) a move on every source is confirmed
+   *  by the other loop's latest raw read (the book still requires it fresh), as the shared round used to do. */
+  const lastRaw = new Map<string, Quote>();
+  const peers = (seen: Quote[]) => [...seen, ...lastRaw.values()];
   async function round(readers: (() => Promise<Quote[]>)[]): Promise<Quote[]> {
     const seen: Quote[] = [], accepted: Quote[] = [], jumps: Quote[] = [];
     const take = async (got: Quote[]) => {
       seen.push(...got);
+      for (const q of got) lastRaw.set(`${q.source}|${q.symbol}|${q.instrument ?? ""}`, q);
       const now = clock(), batch: Quote[] = [];
-      for (const q of got) { const r = book.ingest(q, now, { peers: seen }); if (r.accepted) batch.push(q); else if (r.reason === "jump") jumps.push(q); }
+      for (const q of got) { const r = book.ingest(q, now, { peers: peers(seen) }); if (r.accepted) batch.push(q); else if (r.reason === "jump") jumps.push(q); }
       if (batch.length) { accepted.push(...batch); if (cfg.sink) await cfg.sink(batch, now); }
     };
     await Promise.allSettled(readers.map((read) => read().then(take)));
     if (jumps.length) {
       const now = clock(), batch: Quote[] = [];
-      for (const q of jumps) if (book.ingest(q, now, { peers: seen }).accepted) batch.push(q);
+      for (const q of jumps) if (book.ingest(q, now, { peers: peers(seen) }).accepted) batch.push(q);
       if (batch.length) { accepted.push(...batch); if (cfg.sink) await cfg.sink(batch, now); }
     }
     return accepted;
   }
 
-  const fast = (): (() => Promise<Quote[]>)[] => {
-    const r: (() => Promise<Quote[]>)[] = [];
-    if (src.hl) { const hl = src.hl; r.push(() => readHl(pacer, hl.url, hl.dex, cfg.network, cfg.symbols, clock)); }
-    if (src.arcus) { const ar = src.arcus; r.push(() => readArcus(pacer, ar.url, cfg.network, cfg.symbols, clock)); }
-    return r;
+  const hlReaders = (): (() => Promise<Quote[]>)[] => {
+    if (!src.hl) return [];
+    const hl = src.hl;
+    return [() => readHl(pacer, hl.url, hl.dex, cfg.network, cfg.symbols, clock)];
   };
+  const arcusReaders = (): (() => Promise<Quote[]>)[] => {
+    if (!src.arcus) return [];
+    const ar = src.arcus;
+    return [() => readArcus(pacer, ar.url, cfg.network, cfg.symbols, clock)];
+  };
+  const fast = (): (() => Promise<Quote[]>)[] => [...hlReaders(), ...arcusReaders()];
   /** Chainlink when due and not already in flight (one read at a time, however slow the RPC is). */
   const chainlink = (): (() => Promise<Quote[]>)[] => {
     if (!src.chainlink || chainlinkBusy || clock() - lastChainlink < chainlinkEvery) return [];
@@ -76,7 +86,7 @@ export function createPriceFeed(cfg: PriceConfig, clock: () => number): PriceFee
 
   async function pollOnce(): Promise<Quote[]> { return round([...fast(), ...chainlink()]); }
 
-  // RC15: Hyperliquid and Arcus on one loop, Chainlink (a confirming source) on its own; neither waits for the other.
+  // RC15 + r2-r2_prices-01: Hyperliquid, Arcus and Chainlink each poll on their own loop; none waits for another.
   const every = (ms: number, readers: () => (() => Promise<Quote[]>)[]) => {
     const tick = async () => {
       if (stopped) return;
@@ -86,7 +96,9 @@ export function createPriceFeed(cfg: PriceConfig, clock: () => number): PriceFee
     return tick;
   };
   const loop = async () => {
-    const runs = [every(cfg.pollMs ?? 15_000, fast)()];
+    const runs: Promise<void>[] = [];
+    if (src.hl) runs.push(every(cfg.pollMs ?? 15_000, hlReaders)());
+    if (src.arcus) runs.push(every(cfg.pollMs ?? 15_000, arcusReaders)());
     if (src.chainlink) runs.push(every(chainlinkEvery, chainlink)());
     await Promise.all(runs);
   };
