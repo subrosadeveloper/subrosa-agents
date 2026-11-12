@@ -10,7 +10,7 @@ describe("R9 reads", () => {
     const ad = new HyperliquidAdapter({ net: "testnet", dex: "xyz", master: MASTER, agent, fetch: v.fetch });
     await ad.positions(); await ad.equityUsd(); await ad.fills(0); await ad.cancelAll();
     const userReads = v.calls.filter((c) => c.body.user !== undefined);
-    expect(userReads.length).toBe(4);
+    expect(userReads.length).toBe(3); // positions() and equityUsd() share one clearinghouseState read (RC10)
     for (const c of userReads) expect(c.body.user).toBe(MASTER);
     for (const c of v.calls.filter((c) => ["clearinghouseState", "openOrders", "meta", "allMids"].includes(c.body.type))) expect(c.body.dex).toBe("xyz");
     expect(JSON.stringify(v.calls).toLowerCase()).not.toContain(agent.address.toLowerCase());

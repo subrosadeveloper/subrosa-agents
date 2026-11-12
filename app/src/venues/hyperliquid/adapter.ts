@@ -5,6 +5,7 @@
 import type { PlaceResult, Signer, VenueAdapter, VenueFill, VenueOrder, VenuePosition } from "../types";
 import { hlAssetId, hlConfig, type HlNet } from "./config";
 import { BACKOFF_MAX_WAIT_MS, postJson } from "./http";
+import { EXCHANGE_WEIGHT, PRIO_CLOSE, PRIO_ORDER, PRIO_READ, infoWeight, sharedHlBudget, type HlBudget, type Priority } from "./budget";
 import { NonceSource } from "./nonce";
 import { floatToWire, roundPx, usdToSize } from "./sizing";
 import { signL1Action } from "./signing";
@@ -26,7 +27,13 @@ export interface HyperliquidAdapterOpts {
   fetch?: typeof fetch; nonce?: () => number; sleep?: (ms: number) => Promise<void>;
   /** Opening-order gate (calendar, kill switch). Never consulted for reduce-only orders. */
   gate?: () => boolean | Promise<boolean>;
+  /** RC10: request budget. Default: the process-wide one for this API host when fetch is the real network;
+   *  none when a test injects fetch without a budget. */
+  budget?: HlBudget | null;
 }
+
+/** positions() and equityUsd() in one tick share one clearinghouseState read (RC10). */
+export const CH_TTL_MS = 2000;
 
 export class HyperliquidAdapter implements VenueAdapter {
   readonly id = "hl-tradexyz" as const;
@@ -40,6 +47,8 @@ export class HyperliquidAdapter implements VenueAdapter {
   private lastMid = new Map<string, number>();
   private leverageSet = new Map<string, number>();
   private attempts = new Map<string, Attempt>();
+  private budget: HlBudget | null;
+  private ch: { at: number; p: Promise<any> } | null = null;
   /** Every action body this adapter posted (for the no-builder / agent-actions scans). */
   readonly posted: unknown[] = [];
 
@@ -48,10 +57,28 @@ export class HyperliquidAdapter implements VenueAdapter {
     this.net = opts.net; this.dex = c.dex; this.api = c.api; this.master = opts.master; this.agent = opts.agent;
     if (opts.agent.address.toLowerCase() === opts.master.toLowerCase()) throw new Error("agent must differ from master");
     this.nextNonce = opts.nonce ?? new NonceSource().next;
+    this.budget = opts.budget !== undefined ? opts.budget : opts.fetch ? null : sharedHlBudget(c.api);
   }
 
-  info(body: Record<string, unknown>, signal?: AbortSignal): Promise<any> {
-    return postJson(`${this.api}/info`, body, { fetch: this.opts.fetch, sleep: this.opts.sleep, maxWaitMs: BACKOFF_MAX_WAIT_MS, signal });
+  private http(weight: number, prio: Priority, signal?: AbortSignal) {
+    const b = this.budget, key = this.master.toLowerCase();
+    return { fetch: this.opts.fetch, sleep: this.opts.sleep, maxWaitMs: BACKOFF_MAX_WAIT_MS, signal,
+      ...(b ? { acquire: () => b.acquire(weight, prio, key, signal), onRateLimited: (ms: number) => b.penalize(ms) } : {}) };
+  }
+
+  info(body: Record<string, unknown>, signal?: AbortSignal, prio: Priority = PRIO_READ): Promise<any> {
+    return postJson(`${this.api}/info`, body, this.http(infoWeight(body.type), prio, signal));
+  }
+
+  /** One clearinghouseState per CH_TTL_MS, shared by positions(), equityUsd() and reduce-only sizing. */
+  private clearinghouse(signal?: AbortSignal, prio: Priority = PRIO_READ): Promise<any> {
+    const t = Date.now();
+    if (this.ch && t - this.ch.at < CH_TTL_MS) return this.ch.p;
+    const p = this.info({ type: "clearinghouseState", user: this.master, dex: this.dex }, signal, prio);
+    const entry = { at: t, p };
+    this.ch = entry;
+    p.catch(() => { if (this.ch === entry) this.ch = null; }); // a failed read is never cached
+    return p;
   }
 
   private async sign(action: Record<string, unknown>) {
@@ -60,13 +87,13 @@ export class HyperliquidAdapter implements VenueAdapter {
     return { action, nonce, signature, vaultAddress: null };
   }
 
-  private post(body: { action: Record<string, unknown> }, signal?: AbortSignal): Promise<any> {
+  private post(body: { action: Record<string, unknown> }, signal?: AbortSignal, prio: Priority = PRIO_ORDER): Promise<any> {
     this.posted.push(body.action);
-    return postJson(`${this.api}/exchange`, body, { fetch: this.opts.fetch, sleep: this.opts.sleep, maxWaitMs: BACKOFF_MAX_WAIT_MS, signal });
+    return postJson(`${this.api}/exchange`, body, this.http(EXCHANGE_WEIGHT, prio, signal));
   }
 
-  private async exchange(action: Record<string, unknown>, signal?: AbortSignal): Promise<any> {
-    return this.post(await this.sign(action), signal);
+  private async exchange(action: Record<string, unknown>, signal?: AbortSignal, prio: Priority = PRIO_ORDER): Promise<any> {
+    return this.post(await this.sign(action), signal, prio);
   }
 
   marketName(market: string): string {
@@ -98,9 +125,9 @@ export class HyperliquidAdapter implements VenueAdapter {
     return info;
   }
 
-  private async mid(name: string, signal?: AbortSignal): Promise<number> {
+  private async mid(name: string, signal?: AbortSignal, prio: Priority = PRIO_ORDER): Promise<number> {
     try {
-      const mids = (await this.info(this.dex === "" ? { type: "allMids" } : { type: "allMids", dex: this.dex }, signal)) as Record<string, string>;
+      const mids = (await this.info(this.dex === "" ? { type: "allMids" } : { type: "allMids", dex: this.dex }, signal, prio)) as Record<string, string>;
       const px = Number(mids[name]);
       if (px > 0) { this.lastMid.set(name, px); return px; }
     } catch { /* fall through to cache */ }
@@ -114,11 +141,12 @@ export class HyperliquidAdapter implements VenueAdapter {
     if (!/^0x[0-9a-fA-F]{32}$/.test(o.clientId)) return { ok: false, code: "bad_client_id", raw: o.clientId };
     const info = await this.market(o.market);
     const isBuy = o.side === "buy";
+    const prio = o.reduceOnly ? PRIO_CLOSE : PRIO_ORDER;
     // RC6: size from the reference price (the mid); the slipped price is only the IOC limit.
     let ref: number, px: number;
     if (o.limitPx !== undefined) { ref = o.limitPx; px = o.limitPx; }
     else {
-      try { ref = await this.mid(info.name, signal); px = isBuy ? ref * (1 + MARKET_SLIPPAGE) : ref * (1 - MARKET_SLIPPAGE); }
+      try { ref = await this.mid(info.name, signal, prio); px = isBuy ? ref * (1 + MARKET_SLIPPAGE) : ref * (1 - MARKET_SLIPPAGE); }
       catch (e) { return { ok: false, code: "no_price", raw: String(e) }; }
     }
     px = roundPx(px, info.szDecimals);
@@ -181,7 +209,7 @@ export class HyperliquidAdapter implements VenueAdapter {
     }
     if (signal.aborted) return { ok: false, code: "aborted", raw: null };
     let res: any;
-    try { res = await this.post(at.body, signal); } catch (e) { return { ok: false, code: "http", raw: String(e) }; } // ambiguous: keep the bytes
+    try { res = await this.post(at.body, signal, o.reduceOnly ? PRIO_CLOSE : PRIO_ORDER); } catch (e) { return { ok: false, code: "http", raw: String(e) }; } // ambiguous: keep the bytes
     const out = parseOrderResponse(res);
     if (out.ok) return this.settle(key, at, out);
     if (/nonce/i.test(String(res?.response ?? ""))) {
@@ -205,7 +233,7 @@ export class HyperliquidAdapter implements VenueAdapter {
 
   /** orderStatus by cloid; null when the venue does not know it (or cannot say). */
   private async knownOrder(cloid: string, signal?: AbortSignal): Promise<PlaceResult | null> {
-    const st = await this.info({ type: "orderStatus", user: this.master, oid: cloid }, signal).catch(() => null);
+    const st = await this.info({ type: "orderStatus", user: this.master, oid: cloid }, signal, PRIO_CLOSE).catch(() => null);
     if (st?.status !== "order") return null;
     const oid = st?.order?.order?.oid;
     const s = String(st?.order?.status ?? "");
@@ -216,12 +244,12 @@ export class HyperliquidAdapter implements VenueAdapter {
   private async cancelByCloid(orderAction: Record<string, unknown>, cloid: string, signal?: AbortSignal) {
     const asset = (orderAction.orders as Array<{ a: number }> | undefined)?.[0]?.a;
     if (asset === undefined) return;
-    await this.exchange({ type: "cancelByCloid", cancels: [{ asset, cloid }] }, signal);
+    await this.exchange({ type: "cancelByCloid", cancels: [{ asset, cloid }] }, signal, PRIO_CLOSE);
   }
 
   async cancel(market: string, clientId: string): Promise<{ ok: boolean; code?: string }> {
     const info = await this.market(market);
-    const res = await this.exchange({ type: "cancelByCloid", cancels: [{ asset: info.asset, cloid: clientId.toLowerCase() }] });
+    const res = await this.exchange({ type: "cancelByCloid", cancels: [{ asset: info.asset, cloid: clientId.toLowerCase() }] }, undefined, PRIO_CLOSE);
     const st = res?.response?.data?.statuses?.[0];
     if (res?.status === "ok" && st === "success") return { ok: true };
     return { ok: false, code: typeof st?.error === "string" ? st.error : String(res?.response ?? "unknown") };
@@ -229,24 +257,24 @@ export class HyperliquidAdapter implements VenueAdapter {
 
   async cancelAll(): Promise<number> {
     const markets = await this.loadMarkets();
-    const open = (await this.info({ type: "openOrders", user: this.master, dex: this.dex })) as Array<{ coin: string; oid: number }>;
+    const open = (await this.info({ type: "openOrders", user: this.master, dex: this.dex }, undefined, PRIO_CLOSE)) as Array<{ coin: string; oid: number }>;
     const cancels = open.filter((x) => markets.has(x.coin)).map((x) => ({ a: markets.get(x.coin)!.asset, o: x.oid }));
     if (cancels.length === 0) return 0;
-    const res = await this.exchange({ type: "cancel", cancels });
+    const res = await this.exchange({ type: "cancel", cancels }, undefined, PRIO_CLOSE);
     const sts: unknown[] = res?.response?.data?.statuses ?? [];
     return sts.filter((s) => s === "success").length;
   }
 
   /** Signed position size (szi) of one market, 0 when flat. */
   private async heldSzi(name: string, signal?: AbortSignal): Promise<number> {
-    const st = await this.info({ type: "clearinghouseState", user: this.master, dex: this.dex }, signal);
+    const st = await this.info({ type: "clearinghouseState", user: this.master, dex: this.dex }, signal, PRIO_CLOSE); // fresh, at close priority
     const p = (st?.assetPositions ?? []).map((x: any) => x?.position).find((x: any) => x?.coin === name);
     const szi = Number(p?.szi ?? 0);
     return Number.isFinite(szi) ? szi : 0;
   }
 
   async positions(): Promise<VenuePosition[]> {
-    const st = await this.info({ type: "clearinghouseState", user: this.master, dex: this.dex });
+    const st = await this.clearinghouse();
     return mapPositions(st, this.dex);
   }
 
@@ -257,7 +285,7 @@ export class HyperliquidAdapter implements VenueAdapter {
   }
 
   async equityUsd(): Promise<number> {
-    const st = await this.info({ type: "clearinghouseState", user: this.master, dex: this.dex });
+    const st = await this.clearinghouse();
     return Number(st?.marginSummary?.accountValue ?? 0);
   }
 }
