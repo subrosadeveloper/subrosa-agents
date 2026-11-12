@@ -6,9 +6,11 @@ import type { PlaceResult, VenueAdapter, VenueFill, VenueOrder, VenuePosition } 
 import { ARCUS_API, GOOD_TIL_US, assertAccountIndex, marketSymbol, type ArcusNet } from "./config";
 import { arcusFetch, mapArcusError, type ArcusResponse } from "./http";
 import { canonicalJson, cancelPayload, placePayload, signRequest, type ArcusKeySigner } from "./signing";
-import { formatUnits, priceToTicks, usdToQuantums, type ArcusMarket } from "./sizing";
+import { formatUnits, parseDec, priceToTicks, usdToQuantums, type ArcusMarket } from "./sizing";
 
 export const MARKET_SLIPPAGE = 0.05; // IOC orders without limitPx cross the mark by 5% (Arcus allows 10%)
+/** A reduce-only order within this fraction of the held size closes the whole position (exactly the held size). */
+export const FULL_CLOSE_TOLERANCE = 0.02;
 const TIF = { Gtc: ["GTT", 0], Ioc: ["IOC", 2], Alo: ["ALO", 3] } as const;
 
 export interface ArcusAdapterOpts {
@@ -82,7 +84,14 @@ export class ArcusAdapter implements VenueAdapter {
     if (!(px > 0)) return { ok: false, code: "no_price", raw: null };
     const p = priceToTicks(m, px, o.side);
     const price = formatUnits(p, m.tickSize);
-    const q = usdToQuantums(o.usd, price, m.stepSize);
+    // RC6: quantity from the reference price; the slipped price is only the IOC limit.
+    let q = usdToQuantums(o.usd, o.limitPx ?? ref, m.stepSize);
+    if (o.reduceOnly) {
+      // Arcus rejects a reduce-only order that would open or increase a position: a full close asks for exactly the
+      // held size and never more. A failed read never blocks the close (the order goes out as sized).
+      const held = await this.heldQuantums(m, o.side === "sell" ? "LONG" : "SHORT").catch(() => null);
+      if (held !== null && held > 0n && q * 100n >= held * BigInt(Math.round((1 - FULL_CLOSE_TOLERANCE) * 100))) q = held;
+    }
     if (q === 0n) return { ok: false, code: "size_zero", raw: null };
     if (!o.reduceOnly && m.minOrderNotional && o.usd < Number(m.minOrderNotional)) return { ok: false, code: "below_min_notional", raw: null };
     const [tifName, tifNum] = TIF[o.tif];
@@ -100,6 +109,18 @@ export class ArcusAdapter implements VenueAdapter {
       return { ok: true, orderId: String(r.json.orderId) };
     }
     return { ok: false, code: mapArcusError(r), raw: r.json ?? r.text };
+  }
+
+  /** Held size of one market on one side, in step quantums (0 when flat or on the other side). */
+  private async heldQuantums(m: ArcusMarket, side: "LONG" | "SHORT"): Promise<bigint> {
+    const r = await this.get("/v1/positions");
+    if (r.status === 404) return 0n;
+    if (r.status !== 200) throw new Error(`arcus positions ${mapArcusError(r)}`);
+    const p = listOf(r.json?.positions).find((x) => String(x?.marketDisplayName).toUpperCase() === m.marketDisplayName.toUpperCase());
+    if (!p || (p.side === "SHORT" ? "SHORT" : "LONG") !== side) return 0n;
+    const size = parseDec(String(p.size).replace(/^-/, "")), step = parseDec(m.stepSize);
+    const scale = Math.max(size.s, step.s);
+    return (size.n * 10n ** BigInt(scale - size.s)) / (step.n * 10n ** BigInt(scale - step.s));
   }
 
   async cancel(market: string, clientId: string): Promise<{ ok: boolean; code?: string }> {

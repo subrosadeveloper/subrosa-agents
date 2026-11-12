@@ -11,6 +11,8 @@ import { signL1Action } from "./signing";
 
 export const MARKET_SLIPPAGE = 0.05; // IOC orders without limitPx cross the mid by 5% (Python SDK default)
 export const MIN_OPEN_NOTIONAL_USD = 10;
+/** A reduce-only order within this fraction of the held size closes the whole position (exactly |szi|). */
+export const FULL_CLOSE_TOLERANCE = 0.02;
 
 interface MarketInfo { name: string; asset: number; szDecimals: number; maxLeverage: number }
 
@@ -98,19 +100,28 @@ export class HyperliquidAdapter implements VenueAdapter {
     if (!/^0x[0-9a-fA-F]{32}$/.test(o.clientId)) return { ok: false, code: "bad_client_id", raw: o.clientId };
     const info = await this.market(o.market);
     const isBuy = o.side === "buy";
-    let px: number;
-    if (o.limitPx !== undefined) px = o.limitPx;
+    // RC6: size from the reference price (the mid); the slipped price is only the IOC limit.
+    let ref: number, px: number;
+    if (o.limitPx !== undefined) { ref = o.limitPx; px = o.limitPx; }
     else {
-      try { const mid = await this.mid(info.name); px = isBuy ? mid * (1 + MARKET_SLIPPAGE) : mid * (1 - MARKET_SLIPPAGE); }
+      try { ref = await this.mid(info.name); px = isBuy ? ref * (1 + MARKET_SLIPPAGE) : ref * (1 - MARKET_SLIPPAGE); }
       catch (e) { return { ok: false, code: "no_price", raw: String(e) }; }
     }
     px = roundPx(px, info.szDecimals);
-    let sz = usdToSize(o.usd, px, info.szDecimals);
+    let sz = usdToSize(o.usd, ref, info.szDecimals);
+    if (o.reduceOnly) {
+      // a full close asks for exactly the held size; never more than held. A failed read never blocks the close.
+      const held = await this.heldSzi(info.name).catch(() => null);
+      if (held !== null && held !== 0 && (held < 0) === isBuy) {
+        const abs = Number(Math.abs(held).toFixed(info.szDecimals));
+        if (sz >= abs * (1 - FULL_CLOSE_TOLERANCE)) sz = abs;
+      }
+    }
     if (sz === 0) {
-      if (!o.reduceOnly) return { ok: false, code: "size_zero", raw: { usd: o.usd, px, szDecimals: info.szDecimals } };
+      if (!o.reduceOnly) return { ok: false, code: "size_zero", raw: { usd: o.usd, px: ref, szDecimals: info.szDecimals } };
       sz = 1 / 10 ** info.szDecimals; // reduce-only is never blocked: one lot; the venue caps it at the position
     }
-    if (!o.reduceOnly && sz * px < MIN_OPEN_NOTIONAL_USD) return { ok: false, code: "below_min_notional", raw: { usd: sz * px } };
+    if (!o.reduceOnly && sz * ref < MIN_OPEN_NOTIONAL_USD) return { ok: false, code: "below_min_notional", raw: { usd: sz * ref } };
     const wire: Record<string, unknown> = { a: info.asset, b: isBuy, p: floatToWire(px, Math.max(0, 6 - info.szDecimals)), s: floatToWire(sz, info.szDecimals), r: o.reduceOnly, t: { limit: { tif: o.tif } }, c: o.clientId.toLowerCase() };
     return { ok: true, action: { type: "order", orders: [wire], grouping: "na" }, info };
   }
@@ -153,6 +164,14 @@ export class HyperliquidAdapter implements VenueAdapter {
     const res = await this.exchange({ type: "cancel", cancels });
     const sts: unknown[] = res?.response?.data?.statuses ?? [];
     return sts.filter((s) => s === "success").length;
+  }
+
+  /** Signed position size (szi) of one market, 0 when flat. */
+  private async heldSzi(name: string): Promise<number> {
+    const st = await this.info({ type: "clearinghouseState", user: this.master, dex: this.dex });
+    const p = (st?.assetPositions ?? []).map((x: any) => x?.position).find((x: any) => x?.coin === name);
+    const szi = Number(p?.szi ?? 0);
+    return Number.isFinite(szi) ? szi : 0;
   }
 
   async positions(): Promise<VenuePosition[]> {

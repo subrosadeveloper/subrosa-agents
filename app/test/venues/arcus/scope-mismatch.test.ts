@@ -13,7 +13,7 @@ describe("R5 scope mismatch", () => {
     await a.cancel("SPX", order().clientId); await a.cancelAll();
     await a.positions(); await a.fills(0); await a.equityUsd();
     const nonMarket = calls.filter((c) => !c.url.includes("/v1/markets"));
-    expect(nonMarket.length).toBe(7);
+    expect(nonMarket.length).toBe(8); // the reduce-only order reads /v1/positions first (RC6), scoped too
     for (const c of nonMarket) {
       if (c.method === "POST") expect(JSON.parse(c.body!).accountIndex).toBe(4);
       else expect(new URL(c.url).searchParams.get("accountIndex")).toBe("4");
