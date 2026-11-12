@@ -1,0 +1,121 @@
+# Shared helpers for the exit scripts (sourced, never run). macOS /bin/bash 3.2: no mapfile, no declare -A,
+# no negative indexes, no "${arr[@]}" on a possibly empty array under set -u.
+# Secrets: the derive signature lives in one shell variable (DERIVE_SIG) and reaches the offline signer through a
+# pipe from printf (a shell builtin, so it never appears in `ps`). It is never an argument, never written to a file,
+# and is unset on exit. Master keys never exist in this shell at all: only inside signer.ts, one request at a time.
+set +x
+umask 077
+
+CAST="$HOME/.foundry/bin/cast"
+JQ="/usr/bin/jq"
+CURL="/usr/bin/curl"
+EXIT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+ROOT="$(cd "$EXIT_DIR/../.." && pwd -P)"
+ZERO="0x0000000000000000000000000000000000000000"
+MAXUINT="115792089237316195423570985008687907853269984665640564039457584007913129639935"
+DERIVE_SIG=""
+
+say() { printf '%s\n' "$*"; }
+warn() { printf 'NOTE: %s\n' "$*" >&2; }
+die() { printf 'STOP: %s\n' "$*" >&2; exit 1; }
+forget_secrets() { DERIVE_SIG=""; unset DERIVE_SIG; }
+trap forget_secrets EXIT INT TERM
+
+find_bun() {
+  local b
+  for b in "${SUBROSA_BUN:-}" /opt/homebrew/bin/bun "$HOME/.bun/bin/bun" /usr/local/bin/bun; do
+    if [ -n "$b" ] && [ -x "$b" ]; then BUN="$b"; return 0; fi
+  done
+  die "bun not found (install it from bun.sh, then run: cd $ROOT/sdk && bun install)"
+}
+
+need_tools() {
+  [ -x "$CAST" ] || die "cast not found at $CAST (install Foundry: curl -L https://foundry.paradigm.xyz | bash, then foundryup)"
+  [ -x "$JQ" ] || die "jq not found at $JQ"
+  [ -x "$CURL" ] || die "curl not found at $CURL"
+  find_bun
+  [ -d "$ROOT/sdk/node_modules/viem" ] || die "sdk packages missing: run  cd $ROOT/sdk && $BUN install --frozen-lockfile"
+}
+
+is_addr() { case "$1" in 0x*) [ "${#1}" = 42 ] && [ -z "$(printf '%s' "${1#0x}" | tr -d '0-9a-fA-F')" ] ;; *) return 1 ;; esac; }
+is_uint() { [ -n "$1" ] && [ -z "$(printf '%s' "$1" | tr -d '0-9')" ]; }
+lower() { printf '%s' "$1" | tr 'A-F' 'a-f'; }
+
+is_local_rpc() {
+  case "$1" in http://127.0.0.1:*|http://localhost:*) return 0 ;; *) return 1 ;; esac
+}
+
+# wallet_args <spec>: the user's OWN wallet for cast, as words in WALLET_ARGS. Never a private key argument.
+#   ledger | trezor | interactive | account:NAME (Foundry keystore) | keystore:PATH
+wallet_args() {
+  case "$1" in
+    ledger) WALLET_ARGS="--ledger" ;;
+    trezor) WALLET_ARGS="--trezor" ;;
+    interactive) WALLET_ARGS="--interactive" ;;
+    account:?*) WALLET_ARGS="--account ${1#account:}" ;;
+    keystore:?*) WALLET_ARGS="--keystore ${1#keystore:}" ;;
+    *) die "--wallet must be ledger, trezor, interactive, account:NAME or keystore:PATH" ;;
+  esac
+}
+
+# read_derive_sig [wallet spec]: with a wallet spec, cast asks that wallet to sign the fixed message and the result
+# goes straight into memory. Without one, the signature is pasted at a hidden prompt (read -s).
+read_derive_sig() {
+  local msg
+  if [ -n "${1:-}" ]; then
+    msg="$("$BUN" -e 'import { DERIVE_MESSAGE } from "'"$ROOT"'/sdk/src/derive"; import { brand } from "'"$ROOT"'/sdk/src/brands/active"; process.stdout.write(DERIVE_MESSAGE(brand.name))')"
+    wallet_args "$1"
+    say "Your wallet will now be asked to sign the account message (no transaction, no cost)."
+    # shellcheck disable=SC2086
+    DERIVE_SIG="$("$CAST" wallet sign $WALLET_ARGS "$msg")" || die "the wallet did not sign"
+  elif [ -t 0 ]; then
+    printf 'Paste the account signature (it stays hidden): ' > /dev/tty
+    IFS= read -rs DERIVE_SIG < /dev/tty || true
+    printf '\n' > /dev/tty
+  else
+    IFS= read -r DERIVE_SIG || true
+  fi
+  DERIVE_SIG="$(printf '%s' "$DERIVE_SIG" | tr -d ' \r\n\t')"
+  case "$DERIVE_SIG" in 0x*) ;; *) DERIVE_SIG="0x$DERIVE_SIG" ;; esac
+  [ "${#DERIVE_SIG}" = 132 ] && [ -z "$(printf '%s' "${DERIVE_SIG#0x}" | tr -d '0-9a-fA-F')" ] \
+    || die "that is not a 65-byte signature (expected 0x followed by 130 hex characters)"
+}
+
+# signer <json request>: one offline request; the signature goes in through the pipe only.
+signer() {
+  local out
+  out="$(printf '%s\n%s\n' "$DERIVE_SIG" "$1" | "$BUN" "$EXIT_DIR/signer.ts" 2>/dev/null)" || true
+  case "$out" in '{"error"'*|'') die "offline signer refused: $(printf '%s' "$out" | "$JQ" -r '.error // "no answer"' 2>/dev/null)" ;; esac
+  printf '%s' "$out"
+}
+
+# dec_units <decimal string> <decimals>: "12.5" 6 -> 12500000 (string maths, no floats; extra digits are dropped)
+dec_units() {
+  local v="$1" d="$2" int frac
+  case "$v" in -*|'') echo 0; return ;; esac
+  int="${v%%.*}"; frac=""
+  case "$v" in *.*) frac="${v#*.}" ;; esac
+  frac="$(printf '%s000000000000000000' "$frac" | cut -c1-"$d")"
+  int="$(printf '%s%s' "$int" "$frac" | sed 's/^0*//')"
+  echo "${int:-0}"
+}
+
+# rpc_logs <from> <to> <json topics> [address]: eth_getLogs in chunks, one JSON log per line. The public Robinhood
+# Chain RPC allows 10,000,000 blocks per query with an address filter and 30,000 without (checked 2026-11-12).
+rpc_logs() {
+  local from="$1" to="$2" topics="$3" addr="${4:-}" a b filter
+  a="$from"
+  while [ "$a" -le "$to" ]; do
+    if [ -n "$addr" ]; then b=$((a + CHUNK - 1)); else b=$((a + 29999)); fi; [ "$b" -le "$to" ] || b="$to"
+    if [ -n "$addr" ]; then
+      filter="{\"fromBlock\":\"$("$CAST" to-hex "$a")\",\"toBlock\":\"$("$CAST" to-hex "$b")\",\"address\":\"$addr\",\"topics\":$topics}"
+    else
+      filter="{\"fromBlock\":\"$("$CAST" to-hex "$a")\",\"toBlock\":\"$("$CAST" to-hex "$b")\",\"topics\":$topics}"
+    fi
+    "$CAST" rpc eth_getLogs "$filter" --rpc-url "$RPC" | "$JQ" -c '.[]' || die "the RPC refused a log query (try --chunk 1000000)"
+    a=$((b + 1))
+  done
+}
+
+pad32() { printf '0x000000000000000000000000%s' "$(lower "${1#0x}")"; }
+cnum() { "$CAST" call "$@" | awk '{print $1}'; }

@@ -1,0 +1,76 @@
+// Local stand-in for the venues' public APIs and for a relayer, used only by the exit tests (never a real venue).
+// Response shapes follow the recorded docs (Hyperliquid /info + /exchange, Arcus /v1/account + /v1/withdraw,
+// Lighter /api/v1/account, the relayer's /v1/relay). Withdrawals are accepted only when the signature recovers to
+// the account's master, exactly as the venue checks it, and then zero the mock balance.
+//   bun mock-venues.ts <port> <state.json>   (state: { hl: {addr: "12.5"}, arcus: {addr: {"0": "20.0"}}, lighter: {addr: {index, collateral}} })
+// The relayer part submits withdrawBySig / revokeBySig to MOCK_RPC from the unlocked MOCK_RELAY_FROM account.
+import { recoverTypedDataAddress, encodeFunctionData, parseAbi } from "../../../sdk/node_modules/viem/_esm/index.js";
+import { withdraw3TypedData } from "../../../sdk/src/venues/hyperliquid";
+import { arcusWithdrawTypedData } from "../../../sdk/src/venues/arcus";
+
+const [port, stateFile] = [Number(process.argv[2]), process.argv[3]];
+const state: any = JSON.parse(await Bun.file(stateFile).text());
+state.hl ??= {}; state.arcus ??= {}; state.lighter ??= {};
+const log: string[] = [];
+const relays: Record<string, { state: string; txHash?: string }> = {};
+const lc = (s: string) => String(s).toLowerCase();
+const j = (o: unknown, status = 200) => new Response(JSON.stringify(o), { status, headers: { "content-type": "application/json" } });
+const ABI = parseAbi(["function withdrawBySig(address,address,address,uint256,uint256,bytes)", "function revokeBySig(address,uint256,bytes)"]);
+const rpc = async (method: string, params: unknown[]) => {
+  const r = await fetch(process.env.MOCK_RPC!, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) });
+  return (await r.json()) as any;
+};
+
+Bun.serve({ port, hostname: "127.0.0.1", async fetch(req) {
+  const u = new URL(req.url);
+  const body: any = req.method === "POST" ? await req.json().catch(() => ({})) : {};
+  log.push(`${req.method} ${u.pathname}${u.search}`);
+  if (u.pathname === "/log") return j(log);
+  if (u.pathname === "/control") { Object.assign(state, body); return j({ ok: true }); }
+  if (u.pathname === "/info" && body.type === "clearinghouseState") return j({ withdrawable: state.hl[lc(body.user)] ?? "0.0", marginSummary: {} });
+  if (u.pathname === "/exchange") {
+    const a = body.action;
+    const { typedData } = withdraw3TypedData({ destination: a.destination, amountUsd: a.amount, time: a.time, mainnet: a.hyperliquidChain === "Mainnet" });
+    const s = body.signature;
+    const v = s.v.toString(16).padStart(2, "0");
+    const who = lc(await recoverTypedDataAddress({ ...(typedData as any), signature: `${s.r}${s.s.slice(2)}${v}` }));
+    if (!(who in state.hl) || Number(state.hl[who]) < Number(a.amount)) return j({ status: "err", response: "User or API Wallet does not exist." });
+    state.hl[who] = "0.0";
+    return j({ status: "ok", response: { type: "default" } });
+  }
+  if (u.pathname === "/v1/account") {
+    const acct = state.arcus[lc(u.searchParams.get("address")!)]?.[u.searchParams.get("accountIndex") ?? "0"];
+    return acct === undefined ? j({ error: "no activity" }, 404) : j({ equity: acct, freeCollateral: acct });
+  }
+  if (u.pathname === "/v1/withdraw") {
+    const td = arcusWithdrawTypedData({ chainId: 4663, bridgeVault: process.env.MOCK_ARCUS_BRIDGE as any, ethereumAddress: body.ethereumAddress,
+      accountIndex: body.accountIndex, amount: BigInt(body.amount), nonce: body.nonce });
+    const who = lc(await recoverTypedDataAddress({ ...(td as any), signature: `${body.signature.r}${body.signature.s.slice(2)}${body.signature.v.slice(2)}` }));
+    if (who !== lc(body.ethereumAddress)) return j({ error: "signature does not match ethereumAddress" }, 401);
+    if (BigInt(body.amount) < 1_000_000_000n) return j({ error: "validation error on field 'amount'" }, 400);
+    state.arcus[who][String(body.accountIndex)] = "0";
+    return j({ withdrawalId: crypto.randomUUID(), ethereumAddress: body.ethereumAddress, accountIndex: body.accountIndex, amount: body.amount, status: "PENDING", submittedAt: Date.now() * 1000 }, 202);
+  }
+  if (u.pathname === "/api/v1/account") {
+    const a = state.lighter[lc(u.searchParams.get("value")!)];
+    return a ? j({ code: 200, total: 1, accounts: [{ index: a.index, l1_address: u.searchParams.get("value"), collateral: a.collateral }] }) : j({ code: 21100, message: "account not found" }, 400);
+  }
+  if (u.pathname === "/v1/relay" && req.method === "POST") {
+    if (state.relayDown) return j({ code: "rpc_down" }, 503);
+    const a = body.args;
+    const data = body.kind === "withdraw"
+      ? encodeFunctionData({ abi: ABI, functionName: "withdrawBySig", args: [a.vault, a.token, a.to, BigInt(a.amount), BigInt(a.deadline), body.sig] })
+      : encodeFunctionData({ abi: ABI, functionName: "revokeBySig", args: [a.vault, BigInt(a.deadline), body.sig] });
+    const id = "0x" + Bun.hash(data).toString(16);
+    const r = await rpc("eth_sendTransaction", [{ from: process.env.MOCK_RELAY_FROM, to: process.env.MOCK_FACTORY, data }]);
+    if (!r.result) { console.error("relay send failed", JSON.stringify(r)); relays[id] = { state: "failed" }; return j({ id, state: "failed" }, 202); }
+    let rc: any = { result: null };
+    for (let k = 0; k < 40 && !rc.result; k++) { rc = await rpc("eth_getTransactionReceipt", [r.result]); if (!rc.result) await Bun.sleep(100); }
+    if (rc.result?.status !== "0x1") console.error("relay tx not ok", JSON.stringify(rc));
+    relays[id] = { state: rc.result?.status === "0x1" ? "mined" : "failed", txHash: r.result };
+    return j({ id, state: "queued" }, 202);
+  }
+  if (u.pathname.startsWith("/v1/relay/")) return j(relays[u.pathname.slice(10)] ?? { code: "not_found" }, relays[u.pathname.slice(10)] ? 200 : 404);
+  return j({ error: "not found" }, 404);
+} });
+console.log(`mock venues on ${port}`);
