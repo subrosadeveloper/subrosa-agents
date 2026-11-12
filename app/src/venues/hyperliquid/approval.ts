@@ -1,19 +1,39 @@
 // approveAgent for a fresh, expiring, trade-only agent (R1, R2). The user's MASTER wallet signs `typedData` once;
-// the agent key stays in the enclave. Name is random (sbr + 6 base32 chars), never derived from the user.
+// the agent key stays in the enclave. RC11: the name is public (extraAgents, explorer), so it carries no constant
+// tag and is never derived from the user: random length and characters. Validity is jittered across 25-30 days at
+// a random millisecond, so neither the name nor validUntil - approval time marks a Subrosa master.
 import { approveAgent, assertFreshAgent } from "../../../../sdk/src/venues/hyperliquid";
 import { subrosa } from "../../../../sdk/src/brands/subrosa.config";
 
 export const DAY_MS = 86_400_000;
 export const MAX_AGENT_DAYS = subrosa.agentKeyDays.hyperliquid; // 30
-const B32 = "abcdefghijklmnopqrstuvwxyz234567";
+const ALNUM = "abcdefghijklmnopqrstuvwxyz0123456789";
+export const NAME_MIN_LEN = 5;
+export const NAME_MAX_LEN = 12;
+/** Validity for a full-length key is drawn from [MIN_JITTER_FRACTION * days, days] (30 days: 25 to 30). */
+export const MIN_JITTER_FRACTION = 25 / 30;
+
+/** Uniform integer in [0, n) from the CSPRNG (53 bits, no modulo bias worth measuring). */
+function randInt(n: number): number {
+  const w = crypto.getRandomValues(new Uint32Array(2));
+  return Math.floor(((w[0]! * 2 ** 21 + (w[1]! >>> 11)) / 2 ** 53) * n);
+}
 
 /** Set of every agent (and master) address ever seen, lowercased. 09 persists it; default is process memory. */
 export interface UsedAgents { has(addr: string): boolean; add(addr: string): void }
 const processUsed: Set<string> = new Set();
 
 export function randomAgentName(): string {
-  const b = crypto.getRandomValues(new Uint8Array(6));
-  return "sbr" + Array.from(b, (x) => B32[x & 31]).join("");
+  const len = NAME_MIN_LEN + randInt(NAME_MAX_LEN - NAME_MIN_LEN + 1);
+  let out = "";
+  for (let i = 0; i < len; i++) out += ALNUM[randInt(ALNUM.length)];
+  return out;
+}
+
+/** validUntil for an approval at nowMs: uniform over [now + MIN_JITTER_FRACTION * days, now + days]. */
+export function jitteredValidUntil(nowMs: number, days: number): number {
+  const hi = days * DAY_MS, lo = Math.ceil(hi * MIN_JITTER_FRACTION);
+  return Math.floor(nowMs + lo + randInt(Math.max(1, Math.floor(hi - lo) + 1)));
 }
 
 export function buildApproval(
@@ -28,7 +48,7 @@ export function buildApproval(
   assertFreshAgent(a as `0x${string}`, used as unknown as Set<string>);
   if (!Number.isFinite(days) || days <= 0) throw new Error("expiry must be after now");
   if (days > MAX_AGENT_DAYS) throw new Error(`expiry beyond ${MAX_AGENT_DAYS} days`);
-  const validUntilMs = Math.floor(nowMs + days * DAY_MS);
+  const validUntilMs = Math.min(jitteredValidUntil(nowMs, days), Math.floor(nowMs + days * DAY_MS));
   if (validUntilMs <= nowMs) throw new Error("expiry must be after now");
   const agentName = randomAgentName();
   const { action, typedData } = approveAgent(
