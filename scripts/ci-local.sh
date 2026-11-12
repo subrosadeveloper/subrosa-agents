@@ -36,6 +36,7 @@ step slither        contracts slither . --filter-paths "test/|src/mocks/|script/
 step semgrep        .         semgrep --config p/default --metrics=off --error --severity ERROR \
   --exclude node_modules --exclude out --exclude cache --exclude dist --exclude ci-local-out .
 step sync-test      .         python3 -I scripts/sync/test_sync_public.py
+step monitor-test   scripts/monitor /opt/homebrew/bin/bun test
 step gitleaks       .         gitleaks git --redact --no-banner --log-opts="--all" -c .gitleaks.toml .
 
 echo "passed:${PASSED:- none}"
