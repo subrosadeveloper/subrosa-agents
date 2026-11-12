@@ -66,8 +66,8 @@ test("main with no database or RPC says unknown and why; reads gzipped logs; ref
   expect(out).toContain("3. Vaults: unknown (USAGE_RPC_URL not set).");
   expect(out.find((l) => l.startsWith("2."))).toBe("2. Users: unknown (USAGE_RPC_URL not set); unknown (USAGE_DATABASE_URL not set).");
   expect(out.at(-1)).toBe("6. Relayed: 3 txs mined (open 1, withdraw 1, revoke 1), 1 reverted; refused region 2, rate 1.");
-  const noFactory = await main([], { USAGE_RPC_URL: "http://127.0.0.1:1", USAGE_CHAIN_ID: "46630" });
-  expect(noFactory).toContain("3. Vaults: unknown (no AgentVaultFactory for chain 46630 in contracts.json).");
+  const noFactory = await main([], { USAGE_RPC_URL: "http://127.0.0.1:1", USAGE_CHAIN_ID: "999999" });
+  expect(noFactory).toContain("3. Vaults: unknown (no AgentVaultFactory for chain 999999 in contracts.json).");
   await expect(main(["--since", "yesterday"], {})).rejects.toThrow("ISO UTC");
   await expect(main(["--bogus", "1"], {})).rejects.toThrow("unknown option");
   expect(() => parseList("0x12", "wallet")).toThrow("bad team wallet");
