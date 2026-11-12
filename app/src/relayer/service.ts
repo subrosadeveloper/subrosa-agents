@@ -11,7 +11,7 @@ import {
 import { regionMiddleware, type RegionConfig } from "../region/index";
 import { encodeCall, FACTORY_ABI, isExit, parseRequest, recoverSigner, requestId, type AnyArgs, type Kind } from "./calls";
 import { NonceManager, REPLACE_AFTER_MS, bumpFee } from "./nonce";
-import { Buckets, clientIp, clientPrefix, DEFAULT_LIMITS, opaque, type Limits } from "./ratelimit";
+import { Buckets, clientIp, clientNet48, clientPrefix, DEFAULT_LIMITS, opaque, type Limits } from "./ratelimit";
 import { makeLogger, type Logger } from "./log";
 import { promNum, runwayFrom, type Mined } from "./runway";
 
@@ -100,6 +100,7 @@ export function createRelayer(cfg: RelayerConfig) {
   const lim: Limits = { ...DEFAULT_LIMITS, ...(cfg.limits ?? {}) };
   const buckets = {
     exitIp: new Buckets(lim.exitPerIp, now), exitVault: new Buckets(lim.exitPerVault, now),
+    exit48: new Buckets(lim.exitPer48, now), exitUnknown: new Buckets(lim.exitUnknown, now, 1),
     openIp: new Buckets(lim.openPerIp, now), openOwner: new Buckets(lim.openPerOwner, now),
   };
 
@@ -124,6 +125,41 @@ export function createRelayer(cfg: RelayerConfig) {
 
   const read = (functionName: "nonces" | "ownerOf", a: Address) =>
     pub.readContract({ address: cfg.factory, abi: FACTORY_ABI, functionName, args: [a] }) as Promise<any>;
+
+  // r2-relayer-03: the reads before the signature check are cached, so junk signatures cost no RPC calls. A vault's
+  // owner never changes (cached for good, bounded); the block time and an owner's nonce for a short real-time TTL,
+  // and an owner's nonce is dropped as soon as one of their items lands or is re-read.
+  const clock = () => performance.now();
+  let blockTs: { ts: bigint; at: number } | undefined;
+  async function chainTime(): Promise<bigint> {
+    if (blockTs && clock() - blockTs.at < 1000) return blockTs.ts;
+    const ts = (await pub.getBlock()).timestamp;
+    blockTs = { ts, at: clock() };
+    return ts;
+  }
+  const owners = new Map<string, Address>();
+  async function ownerOfVault(vault: Address): Promise<Address> {
+    const k = vault.toLowerCase();
+    const c = owners.get(k);
+    if (c) return c;
+    const o = (await read("ownerOf", vault)) as Address;
+    if (!/^0x0{40}$/i.test(o)) {
+      if (owners.size >= 100_000) owners.delete(owners.keys().next().value as string);
+      owners.set(k, o);
+    }
+    return o;
+  }
+  const nonceCache = new Map<string, { n: bigint; at: number }>();
+  async function ownerNonce(owner: Address, maxAgeMs = 1000): Promise<{ n: bigint; age: number }> {
+    const k = owner.toLowerCase();
+    const c = nonceCache.get(k);
+    if (c && clock() - c.at < maxAgeMs) return { n: c.n, age: clock() - c.at };
+    const n = (await read("nonces", owner)) as bigint;
+    if (nonceCache.size >= 100_000) nonceCache.delete(nonceCache.keys().next().value as string);
+    nonceCache.set(k, { n, at: clock() });
+    return { n, age: 0 };
+  }
+  const forgetNonce = (owner: Address) => nonceCache.delete(owner.toLowerCase());
 
   async function balance(): Promise<bigint> {
     return cfg.account ? pub.getBalance({ address: cfg.account.address }) : 0n;
@@ -153,13 +189,13 @@ export function createRelayer(cfg: RelayerConfig) {
   }
 
   /** R2: signer, deadline, nonce, simulation. Returns an item ready to queue or the refusal code. */
-  async function precheck(kind: Kind, args: AnyArgs, sig: Hex, data: Hex, id: Hex): Promise<Item | { code: Code; detail: string }> {
-    const ts = (await pub.getBlock()).timestamp;
+  async function precheck(kind: Kind, args: AnyArgs, sig: Hex, data: Hex, id: Hex, afterSig: (owner: Address) => boolean): Promise<Item | { code: Code; detail: string }> {
+    const ts = await chainTime();
     if ((args as any).deadline <= ts) return { code: "expired", detail: "deadline has passed" };
     let owner: Address;
     if (kind === "open") owner = getAddress((args as any).owner);
     else {
-      owner = await read("ownerOf", (args as any).vault);
+      owner = await ownerOfVault((args as any).vault);
       if (/^0x0{40}$/i.test(owner)) return { code: "bad_args", detail: "not a vault of this factory" };
     }
     // Per-owner cap on actions in flight, before any signature work: bounds both the queue one owner can build and
@@ -167,13 +203,18 @@ export function createRelayer(cfg: RelayerConfig) {
     const pending = pendingFor(owner);
     if (pending >= (isExit(kind) ? lim.exitPendingPerOwner : lim.openPendingPerOwner))
       return { code: "busy", detail: "this owner already has actions on the way; send again once they land" };
-    const n: bigint = await read("nonces", owner);
     const ahead = BigInt(pending);
-    let k = -1n;
-    for (let j = 0n; j <= ahead; j++) {
-      const s = await recoverSigner(kind, args, sig, cfg.chainId, cfg.factory, n + j).catch(() => undefined);
-      if (s && s.toLowerCase() === owner.toLowerCase()) { k = j; break; }
-    }
+    const match = async (n: bigint) => {
+      for (let j = 0n; j <= ahead; j++) {
+        const s = await recoverSigner(kind, args, sig, cfg.chainId, cfg.factory, n + j).catch(() => undefined);
+        if (s && s.toLowerCase() === owner.toLowerCase()) return j;
+      }
+      return -1n;
+    };
+    let { n, age } = await ownerNonce(owner);
+    let k = await match(n);
+    // A cached nonce may be behind (the owner sent something on chain): re-read once, at most every 200 ms per owner.
+    if (k < 0n && age >= 200) { n = (await ownerNonce(owner, 0)).n; k = await match(n); }
     if (k < 0n) {
       for (let j = 1n; j <= NONCE_LOOKBACK && j <= n; j++) {
         const s = await recoverSigner(kind, args, sig, cfg.chainId, cfg.factory, n - j).catch(() => undefined);
@@ -181,6 +222,9 @@ export function createRelayer(cfg: RelayerConfig) {
       }
       return { code: "bad_sig", detail: "signature does not match these fields and the owner" };
     }
+    // The per-vault / per-owner budget, charged once the owner's signature matched (nobody else's junk spends it) and
+    // before any further read, so a valid request replayed over budget costs no simulation.
+    if (!afterSig(owner)) return { code: "busy", detail: "too many requests for this vault; try again shortly" };
     let gas = DEFERRED_GAS[kind];
     const deferred = k > 0n; // queued behind this owner's earlier pending action; cannot be simulated until it lands
     // No-op exits change nothing on chain: the relayer does not pay for them (r1-relayer-01). Checked only after the
@@ -326,7 +370,7 @@ export function createRelayer(cfg: RelayerConfig) {
       if (preds.some((p) => p.state === "failed")) return resign(it);
       if (!preds.some((p) => p.state === "queued" || p.state === "sent")) {
         let n: bigint;
-        try { n = await read("nonces", it.owner); } catch { return retryLater(it, "rpc"); }
+        try { n = (await ownerNonce(it.owner, 0)).n; } catch { return retryLater(it, "rpc"); }
         if (n !== it.ownerNonce) return resign(it);
         it.deferred = false; // now first in line on chain: simulate like any other
       }
@@ -426,6 +470,7 @@ export function createRelayer(cfg: RelayerConfig) {
         it.state = r.status === "success" ? "mined" : "failed";
         if (r.status !== "success") it.code = "reverted";
         it.txHash = h; it.block = r.blockNumber;
+        forgetNonce(it.owner);
         mined.push({ ts: now(), costWei: r.gasUsed * r.effectiveGasPrice });
         if (mined.length > 1000) mined.splice(0, mined.length - 1000);
         lastMinedTs = Math.floor(now() / 1000);
@@ -523,8 +568,14 @@ export function createRelayer(cfg: RelayerConfig) {
     // separate buckets; an exit that is over budget gets the self-submit hint, since the same signature works on chain.
     const exit = isExit(kind);
     const ip = clientIp(c.req.raw, peerIp(c), cfg.region.trustedProxies);
+    // r2-relayer-03: exits are keyed by IPv4 address or IPv6 /64, and every /64 of a /48 also draws from that /48's
+    // bucket. A client whose address is unknown draws from one strict shared bucket of its own: never unlimited, and
+    // never one that a known client's exit uses.
+    const net48 = ip === undefined ? undefined : clientNet48(ip);
     const okIp = exit
-      ? ip === undefined || buckets.exitIp.take(opaque(clientPrefix(ip))) // unknown client: never pooled for exits
+      ? (ip === undefined
+        ? buckets.exitUnknown.take("unknown")
+        : buckets.exitIp.take(opaque(clientPrefix(ip))) && (net48 === undefined || buckets.exit48.take(opaque(net48))))
       : buckets.openIp.take(opaque(ip === undefined ? "unknown" : clientPrefix(ip)));
     if (!okIp) {
       log({ event: "refused", kind, code: "rate" });
@@ -541,12 +592,9 @@ export function createRelayer(cfg: RelayerConfig) {
       }
     }
     let r: Item | { code: Code; detail: string };
-    try { r = await precheck(kind, args, sig, data, id); }
+    const afterSig = (owner: Address) => (exit ? buckets.exitVault : buckets.openOwner).take(opaque((exit ? (args as any).vault : owner).toLowerCase()));
+    try { r = await precheck(kind, args, sig, data, id, afterSig); }
     catch { return c.json({ code: "rpc_down", detail: "chain unreachable; you can submit the same signature yourself", hint: "self-submit", guide }, 503); }
-    // The per-vault / per-owner budget is charged only once the owner's signature matched, so nobody else's junk
-    // can spend it.
-    if (!("detail" in r) && !(exit ? buckets.exitVault : buckets.openOwner).take(opaque((exit ? (args as any).vault : r.owner).toLowerCase())))
-      r = { code: "busy", detail: "too many requests for this vault; try again shortly" };
     if ("detail" in r) {
       log({ event: "refused", kind, id, code: r.code });
       if (r.code === "busy") return c.json({ code: r.code, detail: r.detail, ...(exit ? { hint: "self-submit", guide } : {}) }, 429);

@@ -11,6 +11,8 @@ export interface Rate { perMin: number; burst: number }
 
 export interface Limits {
   exitPerIp: Rate; exitPerVault: Rate; // exits: generous
+  exitPer48: Rate; // r2-relayer-03: all /64s of one IPv6 /48 together (a routed /48 is free to get)
+  exitUnknown: Rate; // r2-relayer-03: one strict shared bucket for clients whose address is unknown, never a known one's
   openPerIp: Rate; openPerOwner: Rate; // opens and venue-account changes
   exitPendingPerOwner: number; // queued + sent items of one owner, any kind, beyond which a new exit is not relayed
   openPendingPerOwner: number; // queued + sent items of one owner beyond which a new open/venueAccount is refused
@@ -21,6 +23,8 @@ export interface Limits {
 export const DEFAULT_LIMITS: Limits = {
   exitPerIp: { perMin: 60, burst: 60 },
   exitPerVault: { perMin: 20, burst: 20 },
+  exitPer48: { perMin: 240, burst: 240 },
+  exitUnknown: { perMin: 60, burst: 60 },
   openPerIp: { perMin: 6, burst: 6 },
   openPerOwner: { perMin: 4, burst: 4 },
   exitPendingPerOwner: 8,
@@ -67,6 +71,13 @@ export function clientPrefix(ip: string): string {
   const t = tail ? tail.split(":") : [];
   const full = ip.includes("::") ? [...h, ...Array(Math.max(0, 8 - h.length - t.length)).fill("0"), ...t] : h;
   return full.slice(0, 4).map((x) => x.replace(/^0+(?=.)/, "")).join(":") + "::/64";
+}
+
+/** The IPv6 /48 of an address (r2-relayer-03), or undefined for IPv4. */
+export function clientNet48(ip: string): string | undefined {
+  const p = clientPrefix(ip);
+  if (!p.endsWith("::/64")) return undefined;
+  return p.split(":").slice(0, 3).join(":") + "::/48";
 }
 
 /** Client address: the TCP peer, or, when the peer is one of our proxies, the right-most X-Forwarded-For hop that

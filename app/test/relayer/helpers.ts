@@ -108,6 +108,7 @@ export const PEER = { requestIP: () => ({ address: "127.0.0.1" }) };
 /** Budgets high enough that tests about other rules never meet a rate limit (rate-limits.test.ts sets its own). */
 export const LOOSE = {
   exitPerIp: { perMin: 1e6, burst: 1e6 }, exitPerVault: { perMin: 1e6, burst: 1e6 },
+  exitPer48: { perMin: 1e6, burst: 1e6 }, exitUnknown: { perMin: 1e6, burst: 1e6 },
   openPerIp: { perMin: 1e6, burst: 1e6 }, openPerOwner: { perMin: 1e6, burst: 1e6 },
   exitPendingPerOwner: 1000, openPendingPerOwner: 1000,
 };

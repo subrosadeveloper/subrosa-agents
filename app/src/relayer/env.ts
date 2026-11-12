@@ -11,7 +11,7 @@ export const KEYS = [
   "REGION_MODE", "REGION_TRUSTED_PROXIES", "REGION_COUNTRY_HEADER", "REGION_DBIP_CSV",
   "RELAYER_EXIT_PER_IP_MIN", "RELAYER_EXIT_PER_VAULT_MIN", "RELAYER_OPEN_PER_IP_MIN", "RELAYER_OPEN_PER_OWNER_MIN",
   "RELAYER_EXIT_PENDING_MAX", "RELAYER_OPEN_PENDING_MAX", "RELAYER_BODY_MAX_BYTES",
-  "RELAYER_GAS_PER_HOUR_M", "RELAYER_GAS_PER_DAY_M",
+  "RELAYER_GAS_PER_HOUR_M", "RELAYER_GAS_PER_DAY_M", "RELAYER_EXIT_PER_48_MIN", "RELAYER_EXIT_UNKNOWN_MIN",
 ] as const;
 const NAMESPACE = /^(RELAYER_|REGION_|OPS_|CHAIN_ID$|MAX_FEE_GWEI$)/;
 
@@ -43,6 +43,9 @@ export const EnvSchema = z.strictObject({
   // Global relayed-gas budget in millions of gas (r2-relayer-01). Past it exits answer self-submit; opens stop at half.
   RELAYER_GAS_PER_HOUR_M: pos("60"),
   RELAYER_GAS_PER_DAY_M: pos("600"),
+  // r2-relayer-03: exits per IPv6 /48 (all its /64s together) and the shared bucket for clients with no known address.
+  RELAYER_EXIT_PER_48_MIN: pos("240"),
+  RELAYER_EXIT_UNKNOWN_MIN: pos("60"),
 });
 export type Env = z.output<typeof EnvSchema>;
 
@@ -66,6 +69,7 @@ export function limitsFrom(e: Env): Limits {
   const r = (perMin: number) => ({ perMin, burst: perMin });
   return {
     exitPerIp: r(e.RELAYER_EXIT_PER_IP_MIN), exitPerVault: r(e.RELAYER_EXIT_PER_VAULT_MIN),
+    exitPer48: r(e.RELAYER_EXIT_PER_48_MIN), exitUnknown: r(e.RELAYER_EXIT_UNKNOWN_MIN),
     openPerIp: r(e.RELAYER_OPEN_PER_IP_MIN), openPerOwner: r(e.RELAYER_OPEN_PER_OWNER_MIN),
     exitPendingPerOwner: e.RELAYER_EXIT_PENDING_MAX, openPendingPerOwner: e.RELAYER_OPEN_PENDING_MAX,
     bodyMaxBytes: e.RELAYER_BODY_MAX_BYTES,
