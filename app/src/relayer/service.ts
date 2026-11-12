@@ -3,7 +3,8 @@
 // ceiling, no runway refusal. Exits have their own request budget (ratelimit.ts), far larger than the opens' one, so
 // a flood of opens never uses it up. Every vault has its own daily relayed-exit allowance (one revoke plus one withdraw
 // per listed token) and stopping a live agent is always relayed, so nobody else's traffic can use up an owner's exit
-// (r3-relayer-01). Whatever the relayer declines to pay for, the owner submits the same signature
+// (r3-relayer-01). All allowance-paid gas shares one global daily ceiling with an ops alert, and dust or moves into
+// another vault are never paid for (ER-2). Whatever the relayer declines to pay for, the owner submits the same signature
 // from any address (docs/EXIT.md); nothing here can stop that.
 import { Hono } from "hono";
 import {
@@ -39,7 +40,7 @@ export interface Check {
   gas: bigint; // the real estimate x1.2 once simulated; the kind's cap before
   moves?: { vault: Address; token: Address; amount: bigint }; // a withdraw's value, counted against later ones
   vault?: Address; slot?: string; // the vault and its daily allowance slot this exit uses
-  ownOnly?: boolean; // dust or vault-to-vault: paid only from the vault's own allowance, never the pool
+  ownOnly?: boolean; // dust or vault-to-vault: never paid by the relayer (allowance or pool); the owner self-submits
   liveAgent?: boolean; // a revoke that stops a live agent
 }
 
@@ -135,25 +136,52 @@ export function createRelayer(cfg: RelayerConfig) {
   }
   // Each vault's daily allowance: the slots ("revoke", "w:<token>") it used this UTC day. One entry per vault that
   // exists on chain, so its size grows only with vaults someone paid to create.
+  // ER-2: all allowance-paid gas, every vault together, is booked against one global ceiling per UTC day (reset with
+  // the allowances). Past it an exit falls to the shared pool, else gets the self-submit hint; ops get one alert a day.
   let allowDay = -1;
   const used = new Map<string, Set<string>>();
-  function slotFree(vault: Address, slot: string): boolean {
+  let allowLog: { gas: number }[] = [];
+  let ceilingAlerted = false;
+  function rollDay() {
     const d = Math.floor(now() / DAY_MS);
-    if (d !== allowDay) { allowDay = d; used.clear(); }
+    if (d !== allowDay) { allowDay = d; used.clear(); allowLog = []; ceilingAlerted = false; }
+  }
+  function allowSpent(): number { rollDay(); let g = 0; for (const e of allowLog) g += e.gas; return g; }
+  function slotFree(vault: Address, slot: string): boolean {
+    rollDay();
     return !used.get(vault.toLowerCase())?.has(slot);
   }
+  /** Why the last `pay` found nobody to pay: dust/vault-to-vault, the allowance ceiling, or the shared pool. */
+  let noPay: "ownOnly" | "ceiling" | "pool" = "pool";
   /** Who would pay for this action now; with `take` the payment is booked. undefined: nobody (exits: self-submit). */
   function pay(kind: Kind, c: Check, take: boolean): Item["paid"] | undefined {
     if (c.liveAgent) return { by: "agent" };
+    // ER-2: dust and moves into another vault never use the allowance or the pool (sybil recycling pays nothing).
+    if (c.ownOnly) { noPay = "ownOnly"; return undefined; }
     const vault = c.moves?.vault ?? c.vault;
+    let ceiling = false;
     if (c.slot && vault && slotFree(vault, c.slot)) {
-      if (take) { const k = vault.toLowerCase(); used.set(k, (used.get(k) ?? new Set()).add(c.slot)); }
-      return { by: "allowance" };
+      const entry = { gas: Number(c.gas) };
+      if (allowSpent() + entry.gas <= lim.allowanceGasPerDay) {
+        if (take) { const k = vault.toLowerCase(); used.set(k, (used.get(k) ?? new Set()).add(c.slot)); allowLog.push(entry); }
+        return { by: "allowance", entry };
+      }
+      ceiling = true;
     }
-    if (c.ownOnly || !budgetFits(c.gas, isExit(kind))) return undefined;
+    if (!budgetFits(c.gas, isExit(kind))) { noPay = ceiling ? "ceiling" : "pool"; return undefined; }
     const entry = { at: now(), gas: Number(c.gas) };
     if (take) spentLog.push(entry);
     return { by: "pool", entry };
+  }
+  /** One ops alert per cause: the allowance ceiling once per UTC day, the pool once until it pays again. */
+  async function alertNoPay() {
+    if (noPay === "ceiling" && !ceilingAlerted) {
+      ceilingAlerted = true;
+      try { await cfg.alert?.(`relayer allowance ceiling reached on chain ${cfg.chainId}: ${allowSpent()} of ${lim.allowanceGasPerDay} gas today; exits past it use the shared pool, then answer self-submit, until 00:00 UTC (runbook relayer.md)`); } catch {}
+    } else if (noPay === "pool" && !overAlerted) {
+      overAlerted = true;
+      try { await cfg.alert?.(`relayer gas pool used up on chain ${cfg.chainId}: exits past a vault's daily allowance answer self-submit until it refills (runbook relayer.md)`); } catch {}
+    }
   }
   /** An action that was charged but never broadcast gives its charge back. */
   function refund(it: Item) {
@@ -298,8 +326,8 @@ export function createRelayer(cfg: RelayerConfig) {
       if (a.amount !== MAX_UINT && a.amount > avail) return { code: "no_value", detail: "amount is above what the vault holds; nothing would move" };
       c.moves = { vault, token, amount: a.amount };
       c.slot = `w:${token.toLowerCase()}`;
-      // r3-relayer-01: dust (under 1/100 of a whole token) or a move into another vault of this factory is paid only
-      // from the vault's own allowance, so recycling a few wei between vaults never spends the shared pool.
+      // ER-2: dust (under 1/100 of a whole token) or a move into another vault of this factory is never paid for, by
+      // the allowance or the pool, so recycling a few wei between vaults costs the relayer nothing.
       const moved = a.amount === MAX_UINT ? avail : a.amount;
       c.ownOnly = moved * 100n < 10n ** BigInt(asset.decimals) || !/^0x0{40}$/i.test(await ownerOfVault(to));
     }
@@ -450,7 +478,7 @@ export function createRelayer(cfg: RelayerConfig) {
       try { c = await assess(it.kind, it.args, it.data, it.id, true); } catch { return retryLater(it, "rpc"); }
       if ("code" in c) return failUnsent(it, c.code);
       const paid = pay(it.kind, c, true);
-      if (!paid) return failUnsent(it, "busy");
+      if (!paid) { if (isExit(it.kind)) await alertNoPay(); return failUnsent(it, "busy"); }
       Object.assign(it, { chk: c, gas: c.gas, paid, deferred: false });
     } else {
       try { await pub.call({ account: acct.address, to: cfg.factory, data: it.data }); }
@@ -603,6 +631,10 @@ export function createRelayer(cfg: RelayerConfig) {
       `relayer_queue_depth{lane="exit"} ${lanes.exit.length}`, `relayer_queue_depth{lane="open"} ${lanes.open.length}`,
       "# HELP relayer_gas_budget_used Relayed gas charged against the global budget, per window.", "# TYPE relayer_gas_budget_used gauge",
       `relayer_gas_budget_used{window="hour"} ${spent().hour}`, `relayer_gas_budget_used{window="day"} ${spent().day}`,
+      "# HELP relayer_allowance_gas_used Gas paid from per-vault exit allowances this UTC day, all vaults together (ER-2).", "# TYPE relayer_allowance_gas_used gauge",
+      `relayer_allowance_gas_used{window="day"} ${allowSpent()}`,
+      "# HELP relayer_allowance_gas_ceiling Global daily ceiling on allowance-paid gas.", "# TYPE relayer_allowance_gas_ceiling gauge",
+      `relayer_allowance_gas_ceiling ${lim.allowanceGasPerDay}`,
       "# HELP relayer_last_mined_ts Unix time of the last mined relay.", "# TYPE relayer_last_mined_ts gauge", `relayer_last_mined_ts ${lastMinedTs}`,
       "",
     ].join("\n");
@@ -689,11 +721,9 @@ export function createRelayer(cfg: RelayerConfig) {
     if (!paid) {
       log({ event: "refused", kind, id, code: "gas_budget" });
       if (!exit) return c.json({ code: "busy", detail: "the relayer is not taking new accounts right now; try again later" }, 503);
-      if (!overAlerted && !r.chk.ownOnly) {
-        overAlerted = true;
-        try { await cfg.alert?.(`relayer gas pool used up on chain ${cfg.chainId}: exits past a vault's daily allowance answer self-submit until it refills (runbook relayer.md)`); } catch {}
-      }
-      return c.json({ code: "busy", detail: "this vault's relayed exits for today are used up; send this signature yourself", hint: "self-submit", guide }, 429, { "Retry-After": "600" });
+      if (noPay === "ownOnly") return c.json({ code: "busy", detail: "the relayer does not pay for dust or for moves into another vault; send this signature yourself", hint: "self-submit", guide }, 429);
+      await alertNoPay();
+      return c.json({ code: "busy", detail: "the relayer's paid exits for today are used up; send this signature yourself", hint: "self-submit", guide }, 429, { "Retry-After": "600" });
     }
     if (exit && paid.by === "pool") overAlerted = false;
     if (!r.deferred) r.paid = paid;

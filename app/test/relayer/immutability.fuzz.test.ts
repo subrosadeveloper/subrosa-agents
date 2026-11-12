@@ -6,7 +6,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { decodeErrorResult, type Address, type Hex } from "viem";
 import { encodeCall, FACTORY_ABI, parseRequest, type Kind } from "../../src/relayer/calls";
-import { deadline, deployStack, fund, mint, newHotWallet, newOwner, nonceOf, openDirect, policy, post, relayer, salt, signOpen, signRevoke, signVenue, signWithdraw, startAnvil, type Chain, type HotWallet, type Stack } from "./helpers";
+import { deadline, deployStack, fund, mint, newHotWallet, newOwner, nonceOf, openDirect, policy, post, relayer, salt, signOpen, signRevoke, signVenue, signWithdraw, startAnvil, type Chain, type HotWallet, type Stack, CENT } from "./helpers";
 
 const RUNS = 500;
 let ch: Chain, s: Stack, hw: HotWallet;
@@ -39,7 +39,7 @@ test(`R1 ${RUNS} single-field mutations: relayer refuses, factory reverts BadSig
   const fresh = newOwner();
   const build = async (k: Kind) => {
     if (k === "open") return signOpen(fresh, s, salt("fz"), policy(fresh.address), 0n, dl);
-    if (k === "withdraw") return signWithdraw(o, s, vault, s.token, o.address, 1000n, n, dl);
+    if (k === "withdraw") return signWithdraw(o, s, vault, s.token, o.address, 1000n * CENT, n, dl);
     if (k === "revoke") return signRevoke(o, s, vault, n, dl);
     return signVenue(o, s, vault, venue, rhex(32), n, dl);
   };

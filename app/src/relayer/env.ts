@@ -12,6 +12,7 @@ export const KEYS = [
   "RELAYER_EXIT_PER_IP_MIN", "RELAYER_EXIT_PER_VAULT_MIN", "RELAYER_OPEN_PER_IP_MIN", "RELAYER_OPEN_PER_OWNER_MIN",
   "RELAYER_EXIT_PENDING_MAX", "RELAYER_OPEN_PENDING_MAX", "RELAYER_BODY_MAX_BYTES",
   "RELAYER_GAS_PER_HOUR_M", "RELAYER_GAS_PER_DAY_M", "RELAYER_EXIT_PER_48_MIN", "RELAYER_EXIT_UNKNOWN_MIN",
+  "RELAYER_ALLOWANCE_GAS_PER_DAY_M",
 ] as const;
 const NAMESPACE = /^(RELAYER_|REGION_|OPS_|CHAIN_ID$|MAX_FEE_GWEI$)/;
 
@@ -43,6 +44,8 @@ export const EnvSchema = z.strictObject({
   // Shared relayed-gas pool in millions of gas (r3-relayer-01): pays only for exits past a vault's daily allowance and for opens (half).
   RELAYER_GAS_PER_HOUR_M: pos("60"),
   RELAYER_GAS_PER_DAY_M: pos("600"),
+  // ER-2: global ceiling, in millions of gas per UTC day, on what per-vault exit allowances pay, all vaults together.
+  RELAYER_ALLOWANCE_GAS_PER_DAY_M: pos("300"),
   // r2-relayer-03: exits per IPv6 /48 (all its /64s together) and the shared bucket for clients with no known address.
   RELAYER_EXIT_PER_48_MIN: pos("240"),
   RELAYER_EXIT_UNKNOWN_MIN: pos("60"),
@@ -74,6 +77,7 @@ export function limitsFrom(e: Env): Limits {
     exitPendingPerOwner: e.RELAYER_EXIT_PENDING_MAX, openPendingPerOwner: e.RELAYER_OPEN_PENDING_MAX,
     bodyMaxBytes: e.RELAYER_BODY_MAX_BYTES,
     gasPerHour: e.RELAYER_GAS_PER_HOUR_M * 1_000_000, gasPerDay: e.RELAYER_GAS_PER_DAY_M * 1_000_000,
+    allowanceGasPerDay: e.RELAYER_ALLOWANCE_GAS_PER_DAY_M * 1_000_000,
   };
 }
 

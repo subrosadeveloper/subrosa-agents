@@ -18,6 +18,7 @@ export interface Limits {
   openPendingPerOwner: number; // queued + sent items of one owner beyond which a new open/venueAccount is refused
   bodyMaxBytes: number;
   gasPerHour: number; gasPerDay: number; // shared relayed-gas pool (gas units): exits past a vault's allowance, and opens (half)
+  allowanceGasPerDay: number; // ER-2: global ceiling per UTC day on gas paid from per-vault exit allowances (gas units)
 }
 
 export const DEFAULT_LIMITS: Limits = {
@@ -31,6 +32,7 @@ export const DEFAULT_LIMITS: Limits = {
   openPendingPerOwner: 3,
   bodyMaxBytes: 8192,
   gasPerHour: 60_000_000, gasPerDay: 600_000_000,
+  allowanceGasPerDay: 300_000_000,
 };
 
 /** Token buckets keyed by an opaque string. Bounded: idle (full) buckets are dropped first when the map is full. */

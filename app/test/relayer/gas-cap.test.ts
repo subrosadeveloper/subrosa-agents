@@ -3,7 +3,7 @@
 // signature on chain themselves: the exit is never gated, the relayer just does not pay for running a token's code.
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { createWalletClient, http, type Address } from "viem";
-import { art, deadline, deployRaw, deployStack, fund, listToken, mint, newHotWallet, newOwner, nonceOf, openDirect, post, relayer, startAnvil, type Chain, type HotWallet, type Stack } from "./helpers";
+import { art, deadline, deployRaw, deployStack, fund, listToken, mint, newHotWallet, newOwner, nonceOf, openDirect, post, relayer, startAnvil, type Chain, type HotWallet, type Stack, CENT } from "./helpers";
 
 let ch: Chain, s: Stack, hw: HotWallet;
 beforeAll(async () => { ch = await startAnvil(); s = await deployStack(ch); hw = newHotWallet(); await fund(ch, hw.account.address); });
@@ -60,8 +60,8 @@ test("RC8 a listed token whose transfer burns gas is refused too_costly, nothing
 
 test("RC8 a normal listed-token withdraw is well under the cap and is relayed", async () => {
   const r = relayer(ch, s, { account: hw.account });
-  const u = newOwner(); const vault = await openDirect(ch, s, u); await mint(ch, s.token, vault, 10n);
-  const res = await post(r, await signWithdraw(u, vault, s.token, 10n));
+  const u = newOwner(); const vault = await openDirect(ch, s, u); await mint(ch, s.token, vault, 10n * CENT);
+  const res = await post(r, await signWithdraw(u, vault, s.token, 10n * CENT));
   expect(res.status).toBe(202);
   expect(r.items.get(res.json.id)!.gas).toBeLessThan(300_000n);
 });

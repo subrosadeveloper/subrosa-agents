@@ -2,7 +2,7 @@
 // /64s, an unknown client (proxy sent no client address) gets its own strict bucket that known clients' exits never
 // share, and the reads before the signature check are cached (block time, vault owner, owner nonce).
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { deadline, deployStack, fund, mint, newHotWallet, newOwner, nonceOf, openDirect, post, relayer, rpcProxy, salt, signRevoke, signWithdraw, startAnvil, LOOSE, type Chain, type HotWallet, type Stack } from "./helpers";
+import { deadline, deployStack, fund, mint, newHotWallet, newOwner, nonceOf, openDirect, post, relayer, rpcProxy, salt, signRevoke, signWithdraw, startAnvil, LOOSE, type Chain, type HotWallet, type Stack, CENT } from "./helpers";
 
 let ch: Chain, s: Stack, hw: HotWallet;
 beforeAll(async () => { ch = await startAnvil(); s = await deployStack(ch); hw = newHotWallet(); await fund(ch, hw.account.address); });
@@ -39,8 +39,8 @@ test("r2-relayer-03 an unknown client has its own strict exit bucket; known clie
   }
   expect(limited).toBeGreaterThan(0); // pooled and bounded, not unlimited
   // a known client's real exit still goes through
-  const u = newOwner(); const vu = await openDirect(ch, s, u, salt("known")); await mint(ch, s.token, vu, 5n);
-  const w = await post(r, await signWithdraw(u, s, vu, s.token, u.address, 5n, await nonceOf(ch, s, u.address), await deadline(ch)), { "X-Forwarded-For": "198.51.100.7" });
+  const u = newOwner(); const vu = await openDirect(ch, s, u, salt("known")); await mint(ch, s.token, vu, 5n * CENT);
+  const w = await post(r, await signWithdraw(u, s, vu, s.token, u.address, 5n * CENT, await nonceOf(ch, s, u.address), await deadline(ch)), { "X-Forwarded-For": "198.51.100.7" });
   expect(w.status).toBe(202);
   // an unknown client's real exit is never refused outright: queued, or answered with the self-submit hint
   const rv = await post(r, await signRevoke(o, s, vault, await nonceOf(ch, s, o.address), await deadline(ch)), {}, {});
@@ -50,13 +50,13 @@ test("r2-relayer-03 an unknown client has its own strict exit bucket; known clie
 test("r2-relayer-03 a valid exit replayed over the per-vault budget is refused before the simulation reads", async () => {
   const px = rpcProxy(ch.rpc);
   try {
-    const u = newOwner(); const vu = await openDirect(ch, s, u, salt("replay")); await mint(ch, s.token, vu, 5n);
+    const u = newOwner(); const vu = await openDirect(ch, s, u, salt("replay")); await mint(ch, s.token, vu, 5n * CENT);
     const r = relayer(ch, s, { rpcUrl: px.url, limits: { ...LOOSE, exitPerVault: { perMin: 1, burst: 1 } } });
     const n = await nonceOf(ch, s, u.address);
-    expect((await post(r, await signWithdraw(u, s, vu, s.token, u.address, 1n, n, await deadline(ch)))).status).toBe(202);
+    expect((await post(r, await signWithdraw(u, s, vu, s.token, u.address, 1n * CENT, n, await deadline(ch)))).status).toBe(202);
     const before = px.calls.length;
     for (let i = 0; i < 50; i++) {
-      const res = await post(r, await signWithdraw(u, s, vu, s.token, u.address, 1n, n + 1n, await deadline(ch, 7200 + i)));
+      const res = await post(r, await signWithdraw(u, s, vu, s.token, u.address, 1n * CENT, n + 1n, await deadline(ch, 7200 + i)));
       expect(res.status).toBe(429); expect(res.json.hint).toBe("self-submit");
     }
     expect(px.calls.filter((c, i) => i >= before && (c === "eth_call" || c === "eth_estimateGas")).length).toBe(0);

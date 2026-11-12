@@ -3,7 +3,7 @@
 // getting stuck. Faults are injected by a JSON-RPC proxy in front of anvil.
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { createWalletClient, http } from "viem";
-import { deadline, deployStack, fund, mint, newHotWallet, newOwner, nonceOf, openDirect, post, relayer, rpcProxy, settle, signWithdraw, startAnvil, type Chain, type HotWallet, type Stack } from "./helpers";
+import { deadline, deployStack, fund, mint, newHotWallet, newOwner, nonceOf, openDirect, post, relayer, rpcProxy, settle, signWithdraw, startAnvil, type Chain, type HotWallet, type Stack, CENT } from "./helpers";
 
 let ch: Chain, s: Stack, hw: HotWallet;
 beforeAll(async () => { ch = await startAnvil(); s = await deployStack(ch); hw = newHotWallet(); await fund(ch, hw.account.address); });
@@ -11,8 +11,8 @@ afterAll(() => { ch?.kill(); hw?.cleanup(); });
 
 const down = () => new Response("upstream down", { status: 503 });
 async function exitReq() {
-  const u = newOwner(); const vault = await openDirect(ch, s, u); await mint(ch, s.token, vault, 11n);
-  return signWithdraw(u, s, vault, s.token, u.address, 11n, await nonceOf(ch, s, u.address), await deadline(ch));
+  const u = newOwner(); const vault = await openDirect(ch, s, u); await mint(ch, s.token, vault, 11n * CENT);
+  return signWithdraw(u, s, vault, s.token, u.address, 11n * CENT, await nonceOf(ch, s, u.address), await deadline(ch));
 }
 
 test("RC7 a fee-estimate outage while an exit is at the head does not orphan it: it stays in line and mines", async () => {

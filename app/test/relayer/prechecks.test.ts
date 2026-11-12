@@ -1,7 +1,7 @@
 // R2: signer, deadline, nonce and simulation are checked before anything is sent; each failure returns its code and
 // the relayer wallet's nonce does not move.
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { deadline, deployStack, fund, newHotWallet, newOwner, nonceOf, openDirect, policy, post, relayer, salt, settle, signOpen, signRevoke, signWithdraw, startAnvil, type Chain, type HotWallet, type Stack } from "./helpers";
+import { deadline, deployStack, fund, newHotWallet, newOwner, nonceOf, openDirect, policy, post, relayer, salt, settle, signOpen, signRevoke, signWithdraw, startAnvil, type Chain, type HotWallet, type Stack, CENT } from "./helpers";
 
 let ch: Chain, s: Stack, hw: HotWallet;
 beforeAll(async () => { ch = await startAnvil(); s = await deployStack(ch); hw = newHotWallet(); await fund(ch, hw.account.address); });
@@ -46,7 +46,7 @@ test("R2 eth_call simulation reverts -> sim_revert", async () => {
   const o = newOwner();
   const vault = await openDirect(ch, s, o);
   // the vault holds no tokens: refused before simulation as moving nothing (r2-relayer-01), with the self-submit hint
-  const req = await signWithdraw(o, s, vault, s.token, o.address, 5n, await nonceOf(ch, s, o.address), await deadline(ch));
+  const req = await signWithdraw(o, s, vault, s.token, o.address, 5n * CENT, await nonceOf(ch, s, o.address), await deadline(ch));
   const res = await post(r, req);
   expect(res.status).toBe(400); expect(res.json.code).toBe("no_value"); expect(res.json.hint).toBe("self-submit");
   // opening the same salt twice: the vault exists, simulation reverts

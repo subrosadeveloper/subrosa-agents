@@ -78,6 +78,8 @@ export async function deployRaw(ch: Chain, bytecode: Hex): Promise<Address> {
   return (await ch.pub.waitForTransactionReceipt({ hash })).contractAddress as Address;
 }
 
+/** 1/100 of one whole 6-decimal test token: smaller withdraws are dust and never relayed (ER-2, D33). */
+export const CENT = 10_000n;
 export async function mint(ch: Chain, token: Address, to: Address, amount: bigint) {
   const w = createWalletClient({ transport: http(ch.rpc), account: ch.deployer, chain: null as any });
   const hash = await w.writeContract({ address: token, abi: art("MockERC20").abi, functionName: "mint", args: [to, amount], account: ch.deployer, chain: null } as any);

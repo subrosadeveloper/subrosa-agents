@@ -2,7 +2,7 @@
 // runway refusal applies to withdraw or revoke. Every gate is set to "closed" at once and both exits still mine.
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { deadline, deployStack, fund, mint, newHotWallet, newOwner, nonceOf, openDirect, policy, post, relayer, salt, settle, signOpen, signRevoke, signWithdraw, startAnvil, type Chain, type HotWallet, type Stack } from "./helpers";
+import { deadline, deployStack, fund, mint, newHotWallet, newOwner, nonceOf, openDirect, policy, post, relayer, salt, settle, signOpen, signRevoke, signWithdraw, startAnvil, type Chain, type HotWallet, type Stack, CENT } from "./helpers";
 import { EXIT_KINDS } from "../../src/relayer/calls";
 import { regionMiddleware } from "../../src/region/index";
 
@@ -18,10 +18,10 @@ test("R3 every gate closed: withdraw and revoke are accepted and mined; open is 
     openQueueMax: 0, // open lane "full"
     maxFeeWei: 1n, // fee far above the ceiling
   });
-  const u = newOwner(); const vault = await openDirect(ch, s, u); await mint(ch, s.token, vault, 42n);
+  const u = newOwner(); const vault = await openDirect(ch, s, u); await mint(ch, s.token, vault, 42n * CENT);
   const n = await nonceOf(ch, s, u.address);
   const hdr = { "CF-IPCountry": "US", "X-Forwarded-For": "198.51.100.9" };
-  const w = await post(r, await signWithdraw(u, s, vault, s.token, u.address, 42n, n, await deadline(ch)), hdr);
+  const w = await post(r, await signWithdraw(u, s, vault, s.token, u.address, 42n * CENT, n, await deadline(ch)), hdr);
   const v = await post(r, await signRevoke(u, s, vault, n + 1n, await deadline(ch)), hdr);
   expect(w.status).toBe(202); expect(v.status).toBe(202);
   expect(lookups).toBe(0); // the region source was never consulted for an exit

@@ -2,7 +2,7 @@
 // and stops paying past one global relayed-gas budget per hour and per day. Past it an exit is answered with the
 // self-submit hint (the same signature works on chain from any address); it is never refused outright.
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { deadline, deployStack, fund, mint, newHotWallet, newOwner, nonceOf, openDirect, policy, post, relayer, salt, settle, signOpen, signRevoke, signWithdraw, startAnvil, LOOSE, type Chain, type HotWallet, type Stack } from "./helpers";
+import { deadline, deployStack, fund, mint, newHotWallet, newOwner, nonceOf, openDirect, policy, post, relayer, salt, settle, signOpen, signRevoke, signWithdraw, startAnvil, LOOSE, type Chain, type HotWallet, type Stack, CENT } from "./helpers";
 
 let ch: Chain, s: Stack;
 const wallets: HotWallet[] = [];
@@ -21,7 +21,7 @@ test("r2-relayer-01 30 sybil vaults sending MAX-on-empty withdraws do not delay 
     expect(res.status).toBe(400); // moves nothing: the relayer does not pay for it
     expect(res.json.hint).toBe("self-submit"); // never refused outright: the owner may still send it
   }
-  const u = newOwner(); const vault = await openDirect(ch, s, u); await mint(ch, s.token, vault, 500n);
+  const u = newOwner(); const vault = await openDirect(ch, s, u); await mint(ch, s.token, vault, 500n * CENT);
   const w = await post(r, await signWithdraw(u, s, vault, s.token, u.address, MAX, await nonceOf(ch, s, u.address), await deadline(ch)));
   expect(w.status).toBe(202);
   expect(r.lanes.exit.length).toBe(1);
@@ -32,13 +32,13 @@ test("r2-relayer-01 30 sybil vaults sending MAX-on-empty withdraws do not delay 
 
 test("r2-relayer-01 no-op withdraws are refused with the hint: to == vault, amount above balance, pending withdraws counted", async () => {
   const r = relayer(ch, s, { account: (await hot()).account });
-  const u = newOwner(); const vault = await openDirect(ch, s, u, salt("noop")); await mint(ch, s.token, vault, 10n);
+  const u = newOwner(); const vault = await openDirect(ch, s, u, salt("noop")); await mint(ch, s.token, vault, 10n * CENT);
   const n = await nonceOf(ch, s, u.address);
-  const self = await post(r, await signWithdraw(u, s, vault, s.token, vault, 1n, n, await deadline(ch)));
+  const self = await post(r, await signWithdraw(u, s, vault, s.token, vault, 1n * CENT, n, await deadline(ch)));
   expect(self.status).toBe(400); expect(self.json.hint).toBe("self-submit");
-  const over = await post(r, await signWithdraw(u, s, vault, s.token, u.address, 11n, n, await deadline(ch)));
+  const over = await post(r, await signWithdraw(u, s, vault, s.token, u.address, 11n * CENT, n, await deadline(ch)));
   expect(over.status).toBe(400); expect(over.json.hint).toBe("self-submit");
-  const ok = await post(r, await signWithdraw(u, s, vault, s.token, u.address, 10n, n, await deadline(ch)));
+  const ok = await post(r, await signWithdraw(u, s, vault, s.token, u.address, 10n * CENT, n, await deadline(ch)));
   expect(ok.status).toBe(202);
   // queued behind the first: the vault will hold nothing once it lands
   const after = await post(r, await signWithdraw(u, s, vault, s.token, u.address, MAX, n + 1n, await deadline(ch)));
@@ -54,8 +54,8 @@ test("r2-relayer-01 exit lane is round-robin per owner: one owner's 8 queued exi
     const res = await post(r, await signWithdraw(a, s, va, s.token, a.address, UNIT, n + i, await deadline(ch)));
     expect(res.status).toBe(202); ids.push(res.json.id);
   }
-  const u = newOwner(); const vu = await openDirect(ch, s, u, salt("rr")); await mint(ch, s.token, vu, 3n);
-  const w = await post(r, await signWithdraw(u, s, vu, s.token, u.address, 3n, await nonceOf(ch, s, u.address), await deadline(ch)));
+  const u = newOwner(); const vu = await openDirect(ch, s, u, salt("rr")); await mint(ch, s.token, vu, 3n * CENT);
+  const w = await post(r, await signWithdraw(u, s, vu, s.token, u.address, 3n * CENT, await nonceOf(ch, s, u.address), await deadline(ch)));
   expect(w.status).toBe(202);
   await settle(r, [w.json.id, ...ids]);
   expect(r.items.get(w.json.id)!.state).toBe("mined");
@@ -91,7 +91,9 @@ test("r3-relayer-01 shared gas pool: pays only past a vault's allowance; past it
   // dust past the allowance is never paid from the pool, even with room in it
   const dust = await w(1n);
   expect(dust.status).toBe(429); expect(dust.json.hint).toBe("self-submit");
-  t += 86_400_000; // a new day: the vault's allowance is back, dust included
+  t += 86_400_000; // a new day: the vault's allowance is back, but dust never uses it (ER-2)
   const next = await w(1n);
-  expect(next.status).toBe(202);
+  expect(next.status).toBe(429); expect(next.json.hint).toBe("self-submit");
+  const whole = await w();
+  expect(whole.status).toBe(202);
 });
