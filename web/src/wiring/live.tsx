@@ -12,6 +12,7 @@ import { service } from "./env";
 import { exitAll } from "./exit";
 import { tokenBalance, vaultsOf } from "./factory";
 import { clear, currentMasters, derive, sessionVersion, subscribeSession } from "./session";
+import { keysFromStatus, type StatusKey } from "./live-map";
 import { loadStatements } from "./statements";
 import { getWallet, injectedWallet, setWallet, subscribeWallet } from "./wallet";
 import { useSyncExternalStore } from "react";
@@ -72,16 +73,16 @@ export function LiveProvider({ children, render }: { children?: ReactNode; rende
       for (const a of next.accounts) {
         try {
           const m = masters[a.index];
-          const s = await enclaveCall<{ killed: boolean; mandateHash: string | null; nextRunAt: number | null; keyExpiries: { venue: string; validUntilMs: number; expired: boolean }[] }>(m, "GET", `/v1/masters/${m.address.toLowerCase()}/status`);
+          const s = await enclaveCall<{ killed: boolean; mandateHash: string | null; nextRunAt: number | null; keys?: StatusKey[] }>(m, "GET", `/v1/masters/${m.address.toLowerCase()}/status`);
           next.killSwitch ||= s.killed;
           if (s.mandateHash) next.mandate = { template: "Saved", summary: "A mandate is set.", perOrderUsd: 0, grossUsd: 0 };
-          for (const k of s.keyExpiries) keys.push({ id: `${a.index}-${k.venue}`, venue: k.venue === "arcus" ? "Arcus" : "Hyperliquid (trade.xyz)", account: a.index, scope: "", expiresAtMs: k.validUntilMs, status: k.expired ? "expired" : "active" });
+          keys.push(...keysFromStatus(a.index, s.keys));
         } catch { /* enclave down */ }
       }
       next.keys = keys;
       next.exitSteps = [
         ...next.accounts.map((a) => ({ id: `v${a.index}`, group: "vault" as const, label: `Withdraw from the vault on ${a.label}` })),
-        ...keys.map((k) => ({ id: `k${k.id}`, group: "revoke" as const, label: `Revoke the ${k.venue} agent key` })),
+        ...keys.filter((k) => k.status !== "pending").map((k) => ({ id: `k${k.id}`, group: "revoke" as const, label: `Revoke the ${k.venue} agent key` })),
       ];
     }
     setState(next);
@@ -113,7 +114,7 @@ export function LiveProvider({ children, render }: { children?: ReactNode; rende
       return (await enclaveCall<{ code: string }>(m, "POST", `/v1/masters/${m.address.toLowerCase()}/tg-link`, {})).code;
     },
     async runExit(o, onStep) {
-      const keyExpiries = state.keys.filter((k) => k.expiresAtMs).map((k) => ({ venue: k.venue, expiresAtMs: k.expiresAtMs! }));
+      const keyExpiries = state.keys.filter((k) => k.expiresAtMs && k.status !== "pending").map((k) => ({ venue: k.venue, expiresAtMs: k.expiresAtMs! }));
       // r2-r2_web_exit-02: an aborted run (the user chose "send it myself") stops at once, even mid-step.
       const it = exitAll([...currentMasters()], { destination: o.destination as Address, confirmedDestination: o.confirmed, selfSubmit: o.selfSubmit, keyExpiries, signal: o.signal });
       const stop = new Promise<"stop">((r) => { if (o.signal?.aborted) r("stop"); o.signal?.addEventListener("abort", () => r("stop"), { once: true }); });

@@ -19,7 +19,7 @@ export function Accounts({ state }: { state: AppState }) {
           <h3>Venue keys</h3>
           <ul>
             {state.keys.filter((k) => k.account === a.index).map((k) => (
-              <li key={k.id}>{k.venue}: {k.status === "expired" ? "expired" : countdown(k.expiresAtMs, state.nowMs)}</li>
+              <li key={k.id}>{k.venue}: {k.status === "expired" ? "expired" : k.status === "pending" ? "waiting for your approval" : countdown(k.expiresAtMs, state.nowMs)}</li>
             ))}
             {state.keys.filter((k) => k.account === a.index).length === 0 && <li>No venue keys. <Link to="/agents">Approve one</Link></li>}
           </ul>

@@ -507,6 +507,12 @@ export function buildApi(d: ApiDeps): Hono {
   const expiries = (master: string, t: number) => d.vault.records(master).filter((r) => r.validUntilMs !== null).map((r) => ({
     venue: r.venue, validUntilMs: r.validUntilMs!, expired: r.validUntilMs! <= t, expiresSoon: r.validUntilMs! - t <= EXPIRY_WARN_MS,
   }));
+  // todo 29: every key this master has, so the page offers a requested key for approval and shows a new key's expiry
+  const keysOf = (master: string, t: number) => d.vault.records(master).map((r) => ({
+    venue: r.venue, validUntilMs: r.validUntilMs,
+    state: !r.active ? "pending" : r.validUntilMs !== null && r.validUntilMs <= t ? "expired" : "active",
+    expiresSoon: r.active && r.validUntilMs !== null && r.validUntilMs - t <= EXPIRY_WARN_MS,
+  }));
   const positionsOf = (master: string) => {
     const m = d.runner.master(master);
     const out: Record<string, number> = {};
@@ -518,7 +524,7 @@ export function buildApi(d: ApiDeps): Hono {
     const master = c.req.param("master").toLowerCase(), t = now();
     const m = d.runner.master(master);
     return c.json({ mandateHash: m?.mandate?.hash ?? null, positions: positionsOf(master), killed: d.runner.killed(master),
-      nextRunAt: d.runner.nextRunAt(t), keyExpiries: expiries(master, t).filter((k) => k.expiresSoon) });
+      nextRunAt: d.runner.nextRunAt(t), keyExpiries: expiries(master, t).filter((k) => k.expiresSoon), keys: keysOf(master, t) });
   });
 
   // r2-enclave-06: only a master with an active agent, a few per master, one live code per master (a new one replaces

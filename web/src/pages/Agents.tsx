@@ -31,19 +31,21 @@ export function Agents({ state }: { state: AppState }) {
       {venues.map((v) => {
         const key = state.keys.find((k) => k.venue === v.name);
         const expired = key?.status === "expired";
+        const renew = expired || (key?.status === "active" && key.expiresSoon === true);
+        const approved = key?.status === "active" || expired;
         return (
           <article key={v.name} className="card" aria-labelledby={`v-${v.name}`}>
             <h2 id={`v-${v.name}`}>{v.name}</h2>
             <p><strong>The key can:</strong> {v.can}</p>
             <p><strong>The key cannot:</strong> {v.cannot}</p>
             <p>
-              {key && key.expiresAtMs !== null
+              {approved && key && key.expiresAtMs !== null
                 ? <>Expiry: <time dateTime={isoDate(key.expiresAtMs)}>{isoDate(key.expiresAtMs)}</time>. ({timeLeft(key.expiresAtMs, state.nowMs)})</>
                 : "No key approved yet. A new key will expire 30 days after you approve it."}
             </p>
-            {expired
+            {renew
               ? <button className="btn" disabled={closed} onClick={approve(v.name)}>Approve a new key</button>
-              : key
+              : approved
                 ? <p className="muted">A key is active. Approve a new one after it expires.</p>
                 : <button className="btn" disabled={closed} onClick={approve(v.name)}>Approve key</button>}
           </article>

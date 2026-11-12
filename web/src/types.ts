@@ -1,7 +1,7 @@
 export type VenueName = "Hyperliquid (trade.xyz)" | "Arcus";
 
 export interface Account { index: number; label: string; master: string; vault: string; balances: { token: string; amount: string }[] }
-export interface VenueKey { id: string; venue: VenueName; account: number; scope: string; expiresAtMs: number | null; status: "active" | "expired" | "none" }
+export interface VenueKey { id: string; venue: VenueName; account: number; scope: string; expiresAtMs: number | null; status: "active" | "expired" | "pending" | "none"; expiresSoon?: boolean }
 export interface Statement { epoch: number; period: string; proof: "verified" | "pending" | "failed"; encrypted: boolean }
 export interface Position { market: string; side: "long" | "short"; notional: string; venue: VenueName }
 export interface ExitStep { id: string; group: "vault" | "venue" | "revoke"; label: string }
