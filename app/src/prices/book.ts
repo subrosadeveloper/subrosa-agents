@@ -17,7 +17,22 @@ export class QuoteBook implements PriceBook {
 
   constructor(limits: Partial<Limits> = {}) { this.limits = { ...DEFAULT_LIMITS, ...limits }; }
 
-  private quotes(symbol: string): Quote[] { return [...(this.last.get(symbol)?.values() ?? [])]; }
+  /** RC16: a short per-source history, oldest first, so an answer at nowMs uses the quote that existed then. */
+  private hist = new Map<string, Map<string, Quote[]>>(); // symbol -> source|instrument -> accepted, by tsMs
+  static readonly HISTORY = 16;
+
+  /** Per source, the newest quote not newer than nowMs + skew (the one in the book at nowMs); the latest when none
+   *  is, which then reads as not fresh. Without nowMs: the latest. */
+  private quotes(symbol: string, nowMs?: number): Quote[] {
+    const latest = [...(this.last.get(symbol)?.values() ?? [])];
+    if (nowMs === undefined) return latest;
+    const h = this.hist.get(symbol);
+    return latest.map((l) => {
+      const list = h?.get(keyOf(l)) ?? [];
+      for (let i = list.length - 1; i >= 0; i--) if (list[i].tsMs <= nowMs + this.limits.maxSkewMs) return list[i];
+      return l;
+    });
+  }
 
   private pending = new Map<string, { px: number; tsMs: number; n: number }>(); // source|instrument -> run of jumps
 
@@ -56,6 +71,12 @@ export class QuoteBook implements PriceBook {
     this.pending.delete(keyOf(q));
     bySym.set(keyOf(q), { ...q });
     this.last.set(q.symbol, bySym);
+    const h = this.hist.get(q.symbol) ?? new Map<string, Quote[]>();
+    const list = h.get(keyOf(q)) ?? [];
+    list.push({ ...q });
+    if (list.length > QuoteBook.HISTORY) list.shift();
+    h.set(keyOf(q), list);
+    this.hist.set(q.symbol, h);
     return { accepted: true };
   }
 
@@ -80,7 +101,7 @@ export class QuoteBook implements PriceBook {
 
   /** R1-R3 with the reason when refused. */
   check(symbol: string, nowMs: number, venue?: OrderVenue): Verdict {
-    const all = this.quotes(symbol);
+    const all = this.quotes(symbol, nowMs);
     if (!all.length) return { ok: false, reason: `no_quote ${symbol}` };
     const fresh = all.filter((q) => this.fresh(q, nowMs));
     if (!fresh.length) return { ok: false, reason: `stale ${symbol}` };
@@ -103,9 +124,9 @@ export class QuoteBook implements PriceBook {
     return v.ok ? v.quote : null;
   }
 
-  /** R4: the last known quote whatever its age; the venue's own when it has one, else the newest. */
-  forReduce(symbol: string, _nowMs: number, venue?: OrderVenue): Quote | null {
-    const all = this.quotes(symbol);
+  /** R4: the last known quote at nowMs whatever its age; the venue's own when it has one, else the newest. */
+  forReduce(symbol: string, nowMs: number, venue?: OrderVenue): Quote | null {
+    const all = this.quotes(symbol, nowMs);
     if (!all.length) return null;
     const own = venue ? all.filter((q) => q.source === VENUE_SOURCE[venue]) : [];
     return (own.length ? own : all).sort((a, b) => b.tsMs - a.tsMs)[0];
@@ -114,7 +135,7 @@ export class QuoteBook implements PriceBook {
   health(nowMs: number): Record<string, { fresh: boolean; sources: PriceSource[]; spreadBps: number | null }> {
     const out: Record<string, { fresh: boolean; sources: PriceSource[]; spreadBps: number | null }> = {};
     for (const symbol of [...this.last.keys()].sort()) {
-      const fresh = this.quotes(symbol).filter((q) => this.fresh(q, nowMs));
+      const fresh = this.quotes(symbol, nowMs).filter((q) => this.fresh(q, nowMs));
       const s = this.spread(fresh);
       const ok = (["hl-tradexyz", "arcus"] as OrderVenue[]).some((v) => this.check(symbol, nowMs, v).ok);
       out[symbol] = { fresh: ok, sources: [...new Set(fresh.map((q) => q.source))].sort(), spreadBps: s ? Math.round(s.bps * 10) / 10 : null };
