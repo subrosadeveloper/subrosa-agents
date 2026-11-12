@@ -3,7 +3,7 @@
 // venue adapter -> every step appended to the replay log. Exits are never gated: reduce-only intents pass the kill
 // switch, read failures and clock skew; only an expired key (which cannot sign) stops them, and status reports it.
 import { nyTime } from "../../../sdk/src/calendar";
-import type { BookState, Intent } from "../../../sdk/src/policy";
+import { posKey, type BookState, type Intent } from "../../../sdk/src/policy";
 import { compile, propose, type Rule, type RuleState } from "../mandate/rules";
 import type { Mandate } from "../mandate/parse";
 import { VENUE_MARKETS, venueMarketId, type Network, type PerpVenue } from "../mandate/markets";
@@ -159,14 +159,16 @@ export class Runner {
   }
 
   /** Conservative book view: a pending add counts, a pending reduction does not (it may fail). */
+  /** Keyed per venue and market (posKey): a long on one venue and a short on another are two positions, never netted. */
   private bookPositions(m: MasterState): Record<string, number> {
     const pos: Record<string, number> = {};
-    for (const byVenue of Object.values(m.posByVenue)) for (const [s, u] of Object.entries(byVenue)) pos[s] = (pos[s] ?? 0) + u;
+    for (const [venue, byVenue] of Object.entries(m.posByVenue)) for (const [s, u] of Object.entries(byVenue)) if (u !== 0) pos[posKey(venue, s)] = u;
     for (const p of m.pending) {
       const signed = (p.side === "long" ? 1 : -1) * p.usd;
-      const v = pos[p.market] ?? 0;
+      const k = posKey(p.venue, p.market);
+      const v = pos[k] ?? 0;
       if (p.reduceOnly) continue;
-      if (v === 0 || Math.sign(v) === Math.sign(signed)) pos[p.market] = v + signed;
+      if (v === 0 || Math.sign(v) === Math.sign(signed)) pos[k] = v + signed;
     }
     return pos;
   }

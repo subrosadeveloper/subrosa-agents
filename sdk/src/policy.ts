@@ -35,8 +35,17 @@ export interface BookState {
   equityUsd: number;
   peakEquityUsd: number;
   dayUsedUsd: number;
-  positions: Record<string, number>; // market -> signed notional (USD)
+  /** Signed notional (USD) per position, keyed `${venue}|${market}` (posKey). A bare `market` key is a position on an
+   *  unnamed venue (legacy callers); the runner always keys by venue, so positions on two venues are never netted. */
+  positions: Record<string, number>;
 }
+
+export const posKey = (venue: string, market: string): string => `${venue}|${market}`;
+/** Held on the intent's own venue: the venue-keyed entry, else a legacy bare-market entry. */
+export const heldOn = (p: Record<string, number>, venue: string, market: string): number => p[posKey(venue, market)] ?? p[market] ?? 0;
+/** |notional| on `market` summed over every venue (never netted across venues). */
+export const marketGross = (p: Record<string, number>, market: string): number =>
+  Object.entries(p).reduce((a, [k, u]) => a + (k === market || k.endsWith(`|${market}`) ? Math.abs(u) : 0), 0);
 
 export interface Decision {
   action: "allow" | "clip" | "reject";
@@ -64,7 +73,7 @@ export function dispose(i: Intent, s: BookState, c: PolicyConfig, nowMs: number)
 
   // Exits are never gated: reduce-only orders pass in every regime, even with the kill switch on,
   // capped only at the position actually held.
-  const held = s.positions[i.market] ?? 0;
+  const held = heldOn(s.positions, i.venue, i.market);
   if (i.reduceOnly) {
     const reducing = (held > 0 && i.side === "short") || (held < 0 && i.side === "long");
     if (!reducing) return reject("reduce_only_wrong_side");
@@ -83,16 +92,17 @@ export function dispose(i: Intent, s: BookState, c: PolicyConfig, nowMs: number)
   if (lev < 1) return reject("buffer_unreachable");
 
   const signed = i.side === "long" ? 1 : -1;
+  const elsewhere = marketGross(s.positions, i.market) - Math.abs(held); // the same market on other venues
   const caps = [
     i.notionalUsd,
     c.maxOrderUsd * lim.sizeMult,
     c.dayCapUsd - s.dayUsedUsd,
     c.maxGrossUsd - gross(s.positions),
-    c.maxMarketUsd - Math.abs(held), // conservative: treat any add as increasing exposure
+    c.maxMarketUsd - Math.abs(held) - elsewhere, // conservative: treat any add as increasing exposure
     s.equityUsd * lev, //              margin actually available
   ];
   // flipping through zero: the part that closes the existing position is not new risk
-  if (held !== 0 && Math.sign(held) !== signed) caps[4] = c.maxMarketUsd + Math.abs(held);
+  if (held !== 0 && Math.sign(held) !== signed) caps[4] = c.maxMarketUsd + Math.abs(held) - elsewhere;
   const n = Math.floor(Math.max(0, Math.min(...caps)) * 100) / 100;
   if (n < c.minOrderUsd) return reject("below_min_after_caps");
   if (n < i.notionalUsd) reasons.push("size_clipped");

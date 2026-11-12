@@ -2,7 +2,7 @@
 // state; it never reads a clock or a random source, so a statement can replay it. Sizing jitter and timing belong
 // to the slicer (todo 09), not here. Every close is reduce-only.
 import { nyTime } from "../../../sdk/src/calendar";
-import type { Intent } from "../../../sdk/src/policy";
+import { heldOn, type Intent } from "../../../sdk/src/policy";
 import { TEMPLATE_MMF, firstVenueListing, type PerpVenue } from "./markets";
 import type { Mandate, ProtectParams, QuietDipParams, WeekendHedgeParams } from "./parse";
 import { closeMinutes, isLastTradingDayOfWeek, isTradingDay, weekOf } from "./time";
@@ -12,7 +12,7 @@ export interface MarketView {
   prices: Record<string, number>;
   highs20d: Record<string, number>;
   stockExposureUsd: Record<string, number>;
-  positions: Record<string, number>; // market -> signed notional USD
+  positions: Record<string, number>; // `${venue}|${market}` (posKey) -> signed notional USD; never netted across venues
   weekSpentUsd: number;
 }
 
@@ -51,7 +51,7 @@ function weekendHedge(id: string, p: WeekendHedgeParams): Rule {
       if (openDate !== null) {
         // first tick of the next trading day's pre-market (04:00 ET) or later
         if (t.date > openDate && isTradingDay(t.date) && t.minutes >= 4 * 60) {
-          return { intents: [closeShort(p.venue, p.index, v.positions[p.index], s.notional as number)], next: { openDate: null, doneDate: s.doneDate, notional: 0 } };
+          return { intents: [closeShort(p.venue, p.index, heldOn(v.positions, p.venue, p.index), s.notional as number)], next: { openDate: null, doneDate: s.doneDate, notional: 0 } };
         }
         return { intents: [], next: s };
       }
@@ -77,7 +77,7 @@ function protect(id: string, p: ProtectParams, stock: string, venue: PerpVenue):
       if (s.hedged) {
         // recovered above high x (1 - drop/2), or nothing left to protect
         if (price * 200 > high * (200 - p.dropPct) || exposure <= 0) {
-          return { intents: [closeShort(venue, stock, v.positions[stock], s.notional as number)], next: { high, hedged: false, notional: 0 } };
+          return { intents: [closeShort(venue, stock, heldOn(v.positions, venue, stock), s.notional as number)], next: { high, hedged: false, notional: 0 } };
         }
         return { intents: [], next: { ...s, high } };
       }
