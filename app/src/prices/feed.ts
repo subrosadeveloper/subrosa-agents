@@ -29,38 +29,67 @@ export function resolveConfig(cfg: PriceConfig): Required<Pick<PriceConfig, "hl"
 
 export function createPriceFeed(cfg: PriceConfig, clock: () => number): PriceFeed {
   const book = new QuoteBook(cfg.limits);
-  const pacer = makePacer({ fetch: cfg.fetch, sleep: cfg.sleep, paceMs: cfg.paceMs });
+  const pacer = makePacer({ fetch: cfg.fetch, sleep: cfg.sleep, paceMs: cfg.paceMs, timeoutMs: cfg.timeoutMs, budgetMs: cfg.budgetMs });
   const src = resolveConfig(cfg);
   const chainlinkEvery = cfg.chainlinkPollMs ?? 60_000;
   let lastChainlink = -Infinity;
-  let timer: ReturnType<typeof setTimeout> | null = null;
+  let chainlinkBusy = false;
+  const timers = new Set<ReturnType<typeof setTimeout>>();
   let stopped = false;
 
-  async function pollOnce(): Promise<Quote[]> {
-    const reads: Promise<Quote[]>[] = [];
-    if (src.hl) reads.push(readHl(pacer, src.hl.url, src.hl.dex, cfg.network, cfg.symbols, clock));
-    if (src.arcus) reads.push(readArcus(pacer, src.arcus.url, cfg.network, cfg.symbols, clock));
-    if (src.chainlink && clock() - lastChainlink >= chainlinkEvery) {
-      lastChainlink = clock();
-      reads.push(readChainlink(pacer, src.chainlink.rpc, src.chainlink.feeds, cfg.symbols, clock));
+  /** RC15: each source is ingested the moment it answers, at that moment's clock, so a slow source never ages
+   *  the others' quotes. A jump dropped before its confirming source answered is retried once the round is in. */
+  async function round(readers: (() => Promise<Quote[]>)[]): Promise<Quote[]> {
+    const seen: Quote[] = [], accepted: Quote[] = [], jumps: Quote[] = [];
+    const take = async (got: Quote[]) => {
+      seen.push(...got);
+      const now = clock(), batch: Quote[] = [];
+      for (const q of got) { const r = book.ingest(q, now, { peers: seen }); if (r.accepted) batch.push(q); else if (r.reason === "jump") jumps.push(q); }
+      if (batch.length) { accepted.push(...batch); if (cfg.sink) await cfg.sink(batch, now); }
+    };
+    await Promise.allSettled(readers.map((read) => read().then(take)));
+    if (jumps.length) {
+      const now = clock(), batch: Quote[] = [];
+      for (const q of jumps) if (book.ingest(q, now, { peers: seen }).accepted) batch.push(q);
+      if (batch.length) { accepted.push(...batch); if (cfg.sink) await cfg.sink(batch, now); }
     }
-    const got = (await Promise.allSettled(reads)).flatMap((r) => (r.status === "fulfilled" ? r.value : []));
-    const now = clock();
-    // a jump confirmed by another source's raw read in this round stands (peers); a dropped jump gets one retry
-    // after the whole round is in
-    const accepted: Quote[] = [], jumps: Quote[] = [];
-    for (const q of got) { const r = book.ingest(q, now, { peers: got }); if (r.accepted) accepted.push(q); else if (r.reason === "jump") jumps.push(q); }
-    for (const q of jumps) if (book.ingest(q, now, { peers: got }).accepted) accepted.push(q);
-    if (accepted.length && cfg.sink) await cfg.sink(accepted, now);
     return accepted;
   }
 
-  const loop = async () => {
-    if (stopped) return;
-    try { await pollOnce(); } catch { /* a failed round leaves the last quotes; they age out of new risk */ }
-    if (!stopped) timer = setTimeout(loop, cfg.pollMs ?? 15_000);
+  const fast = (): (() => Promise<Quote[]>)[] => {
+    const r: (() => Promise<Quote[]>)[] = [];
+    if (src.hl) { const hl = src.hl; r.push(() => readHl(pacer, hl.url, hl.dex, cfg.network, cfg.symbols, clock)); }
+    if (src.arcus) { const ar = src.arcus; r.push(() => readArcus(pacer, ar.url, cfg.network, cfg.symbols, clock)); }
+    return r;
   };
-  return { book, pollOnce, stop() { stopped = true; if (timer) clearTimeout(timer); }, _loop: loop } as PriceFeed & { _loop: () => Promise<void> };
+  /** Chainlink when due and not already in flight (one read at a time, however slow the RPC is). */
+  const chainlink = (): (() => Promise<Quote[]>)[] => {
+    if (!src.chainlink || chainlinkBusy || clock() - lastChainlink < chainlinkEvery) return [];
+    const cl = src.chainlink;
+    lastChainlink = clock();
+    return [async () => {
+      chainlinkBusy = true;
+      try { return await readChainlink(pacer, cl.rpc, cl.feeds, cfg.symbols, clock); } finally { chainlinkBusy = false; }
+    }];
+  };
+
+  async function pollOnce(): Promise<Quote[]> { return round([...fast(), ...chainlink()]); }
+
+  // RC15: Hyperliquid and Arcus on one loop, Chainlink (a confirming source) on its own; neither waits for the other.
+  const every = (ms: number, readers: () => (() => Promise<Quote[]>)[]) => {
+    const tick = async () => {
+      if (stopped) return;
+      try { await round(readers()); } catch { /* a failed round leaves the last quotes; they age out of new risk */ }
+      if (!stopped) { const t = setTimeout(() => { timers.delete(t); void tick(); }, ms); timers.add(t); }
+    };
+    return tick;
+  };
+  const loop = async () => {
+    const runs = [every(cfg.pollMs ?? 15_000, fast)()];
+    if (src.chainlink) runs.push(every(chainlinkEvery, chainlink)());
+    await Promise.all(runs);
+  };
+  return { book, pollOnce, stop() { stopped = true; for (const t of timers) clearTimeout(t); timers.clear(); }, _loop: loop } as PriceFeed & { _loop: () => Promise<void> };
 }
 
 /** The interface in the todo: starts polling at once. */

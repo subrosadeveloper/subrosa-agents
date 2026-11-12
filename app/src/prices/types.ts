@@ -51,6 +51,8 @@ export interface PriceConfig {
   pollMs?: number; chainlinkPollMs?: number;
   /** Minimum gap between any two calls to one host (hyperliquid skill: about 250 ms). */
   paceMs?: number;
+  /** RC15: per-attempt fetch timeout (default 5 s) and per-call retry budget (default 20 s, below maxAgeMs). */
+  timeoutMs?: number; budgetMs?: number;
   hl?: { url: string; dex: string } | false;
   arcus?: { url: string } | false;
   chainlink?: { rpc: string; feeds: Record<string, ChainlinkFeed[]> } | false;
