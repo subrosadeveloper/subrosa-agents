@@ -1,0 +1,67 @@
+:root {
+  --bg: #fbfaf8;
+  --fg: #1d1a1f;
+  --muted: #5b5560;
+  --card: #ffffff;
+  --line: #d9d4d0;
+  --accent: #8a1c3c;
+  --on-accent: #ffffff;
+  --err: #a31515;
+  --warn-bg: #fff3d6;
+  --warn-fg: #4a3500;
+  --closed-bg: #efe6f5;
+  --closed-fg: #36204a;
+  --exit-bg: #14532d;
+  --on-exit: #ffffff;
+  font-family: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--bg); color: var(--fg); line-height: 1.55; overflow-x: hidden; }
+body { font-size: 16px; }
+main, footer, .banners, .top { max-width: 760px; margin: 0 auto; padding: 0 16px; width: 100%; }
+main { padding-bottom: 32px; }
+h1 { font-size: 1.7rem; line-height: 1.25; margin: 1.2rem 0 .6rem; }
+h2 { font-size: 1.25rem; margin: 1.6rem 0 .5rem; }
+h3 { font-size: 1.05rem; margin: 1rem 0 .3rem; }
+a { color: var(--accent); }
+.muted { color: var(--muted); }
+.err { color: var(--err); }
+.skip { position: absolute; left: -999px; }
+.skip:focus { left: 8px; top: 8px; background: var(--card); padding: 8px; z-index: 5; }
+.top { padding-top: 12px; border-bottom: 1px solid var(--line); }
+.bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.brand { font-weight: 700; color: var(--fg); text-decoration: none; font-size: 1.1rem; }
+.exit-link { background: var(--exit-bg); color: var(--on-exit); padding: 8px 14px; border-radius: 8px; text-decoration: none; font-weight: 600; min-height: 44px; display: inline-flex; align-items: center; }
+nav { display: flex; flex-wrap: wrap; gap: 4px 14px; padding: 8px 0 10px; }
+nav a { color: var(--fg); padding: 6px 0; text-decoration: none; }
+nav a.active { text-decoration: underline; text-underline-offset: 4px; font-weight: 600; }
+.notice { padding: 10px 14px; border-radius: 8px; margin: 12px 0; overflow-wrap: anywhere; }
+.notice.warn { background: var(--warn-bg); color: var(--warn-fg); }
+.notice.closed { background: var(--closed-bg); color: var(--closed-fg); }
+.notice a { color: inherit; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 12px 16px; margin: 12px 0; overflow-wrap: anywhere; }
+.card h2, .card h3 { margin-top: .2rem; }
+.grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 12px; }
+.price { font-weight: 700; font-size: 1.15rem; margin: .2rem 0; }
+.row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.btn { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 8px 16px; border-radius: 8px; border: 2px solid var(--accent); background: var(--accent); color: var(--on-accent); font: inherit; font-weight: 600; text-decoration: none; cursor: pointer; }
+.btn.secondary { background: transparent; color: var(--accent); }
+.btn:disabled { opacity: .55; cursor: not-allowed; }
+.exit-btn { background: var(--exit-bg); border-color: var(--exit-bg); color: var(--on-exit); font-size: 1.1rem; width: 100%; min-height: 56px; }
+.msg { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 12px; font-size: .9rem; }
+.addr, dd { overflow-wrap: anywhere; word-break: break-all; margin-left: 0; }
+dt { font-weight: 600; margin-top: .5rem; }
+.field { display: flex; flex-direction: column; gap: 4px; margin: 10px 0; }
+input[type="text"], input:not([type]), input[inputmode] { font: inherit; padding: 10px; border: 1px solid var(--muted); border-radius: 8px; width: 100%; max-width: 100%; min-height: 44px; background: var(--card); color: var(--fg); }
+.check { display: flex; gap: 8px; align-items: center; min-height: 44px; }
+.steps { padding-left: 1.2rem; }
+.steps li { margin: .5rem 0; }
+.claims { list-style: none; padding: 0; }
+.claims li { border-left: 3px solid var(--accent); padding: 2px 12px; margin: 12px 0; }
+.claims p { margin: 0 0 4px; }
+.list { list-style: none; padding: 0; }
+.warn-card { background: var(--warn-bg); color: var(--warn-fg); }
+footer { color: var(--muted); font-size: .9rem; padding-bottom: 32px; border-top: 1px solid var(--line); margin-top: 24px; }
+.hero h1 { font-size: 2rem; }
+.lead { font-size: 1.15rem; }
+@media (max-width: 420px) { .hero h1 { font-size: 1.6rem; } }

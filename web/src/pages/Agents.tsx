@@ -1,0 +1,48 @@
+import { RegionClosed } from "../components/Layout";
+import type { AppState } from "../types";
+import { HL_AGENT_ACTIONS, HL_USER_ONLY_ACTIONS, brand } from "../sdk";
+import { isoDate, timeLeft } from "../format";
+
+export function Agents({ state }: { state: AppState }) {
+  const closed = state.region === "closed";
+  const venues: { name: "Hyperliquid (trade.xyz)" | "Arcus"; can: string; cannot: string }[] = [
+    {
+      name: "Hyperliquid (trade.xyz)",
+      can: `Place, change and cancel orders; set leverage and isolated margin (${HL_AGENT_ACTIONS.length} order actions).`,
+      cannot: `Withdraw, send, transfer or approve anything (${HL_USER_ONLY_ACTIONS.length} actions only you can sign).`,
+    },
+    {
+      name: "Arcus",
+      can: "Trade on one sub-account only (scoped 0 to 9, never all).",
+      cannot: "Move funds out of your vault or pick another sub-account. Treat withdrawals from the scoped sub-account as possible and fund only that one.",
+    },
+  ];
+  return (
+    <>
+      <h1>Approve agent keys</h1>
+      {closed && <RegionClosed />}
+      <p>Each key lasts {brand.agentKeyDays.hyperliquid} days, then stops working. You can revoke it any time from Exit.</p>
+      {venues.map((v) => {
+        const key = state.keys.find((k) => k.venue === v.name);
+        const expired = key?.status === "expired";
+        return (
+          <article key={v.name} className="card" aria-labelledby={`v-${v.name}`}>
+            <h2 id={`v-${v.name}`}>{v.name}</h2>
+            <p><strong>The key can:</strong> {v.can}</p>
+            <p><strong>The key cannot:</strong> {v.cannot}</p>
+            <p>
+              {key && key.expiresAtMs !== null
+                ? <>Expiry: <time dateTime={isoDate(key.expiresAtMs)}>{isoDate(key.expiresAtMs)}</time>. ({timeLeft(key.expiresAtMs, state.nowMs)})</>
+                : "No key approved yet. A new key will expire 30 days after you approve it."}
+            </p>
+            {expired
+              ? <button className="btn" disabled={closed}>Approve a new key</button>
+              : key
+                ? <p className="muted">A key is active. Approve a new one after it expires.</p>
+                : <button className="btn" disabled={closed}>Approve key</button>}
+          </article>
+        );
+      })}
+    </>
+  );
+}
