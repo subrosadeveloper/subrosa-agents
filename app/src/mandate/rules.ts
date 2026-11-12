@@ -1,0 +1,151 @@
+// Mandate -> deterministic rules. A rule reads only the view and its own state and returns intents plus the next
+// state; it never reads a clock or a random source, so a statement can replay it. Sizing jitter and timing belong
+// to the slicer (todo 09), not here. Every close is reduce-only.
+import { nyTime } from "../../../sdk/src/calendar";
+import type { Intent } from "../../../sdk/src/policy";
+import { TEMPLATE_MMF, firstVenueListing, type PerpVenue } from "./markets";
+import type { Mandate, ProtectParams, QuietDipParams, WeekendHedgeParams } from "./parse";
+import { closeMinutes, isLastTradingDayOfWeek, isTradingDay, weekOf } from "./time";
+
+export interface MarketView {
+  nowMs: number;
+  prices: Record<string, number>;
+  highs20d: Record<string, number>;
+  stockExposureUsd: Record<string, number>;
+  positions: Record<string, number>; // market -> signed notional USD
+  weekSpentUsd: number;
+}
+
+export type Json = null | boolean | number | string | Json[] | { [k: string]: Json };
+export type RuleState = { readonly [k: string]: Json };
+
+export interface Rule {
+  id: string;
+  initial(): RuleState;
+  evaluate(v: MarketView, s: RuleState): { intents: Intent[]; next: RuleState };
+}
+
+export const PIECE_MAX_FRAC = 0.05; // quiet dip: largest piece, as a fraction of the weekly limit
+export const PIECE_MIN_FRAC = 0.01; // smallest piece; below this the week is treated as spent
+export const PIECE_GAP_MS = 30 * 60 * 1000;
+
+const cents = (x: number) => Math.floor(x * 100) / 100;
+const finitePos = (x: unknown): x is number => typeof x === "number" && Number.isFinite(x) && x > 0;
+
+function open(venue: PerpVenue, market: string, side: "long" | "short", usd: number): Intent {
+  return { venue, market, side, notionalUsd: usd, leverage: 1, reduceOnly: false, maintMarginFrac: TEMPLATE_MMF };
+}
+/** Close a position held short (a hedge): a reduce-only buy for what is held, or for what was opened if unknown. */
+function closeShort(venue: PerpVenue, market: string, held: number | undefined, opened: number): Intent {
+  const size = held !== undefined && held < 0 ? Math.abs(held) : opened;
+  return { venue, market, side: "long", notionalUsd: size, leverage: 1, reduceOnly: true, maintMarginFrac: TEMPLATE_MMF };
+}
+
+function weekendHedge(id: string, p: WeekendHedgeParams): Rule {
+  return {
+    id,
+    initial: () => ({ openDate: null, doneDate: null, notional: 0 }),
+    evaluate(v, s) {
+      const t = nyTime(v.nowMs);
+      const openDate = s.openDate as string | null;
+      if (openDate !== null) {
+        // first tick of the next trading day's pre-market (04:00 ET) or later
+        if (t.date > openDate && isTradingDay(t.date) && t.minutes >= 4 * 60) {
+          return { intents: [closeShort(p.venue, p.index, v.positions[p.index], s.notional as number)], next: { openDate: null, doneDate: s.doneDate, notional: 0 } };
+        }
+        return { intents: [], next: s };
+      }
+      if (s.doneDate !== t.date && isLastTradingDayOfWeek(t.date) && t.minutes >= closeMinutes(t.date)) {
+        const exposure = Object.values(v.stockExposureUsd).filter(finitePos).reduce((a, b) => a + b, 0);
+        const usd = cents(p.hedgeRatio * exposure);
+        if (usd > 0) return { intents: [open(p.venue, p.index, "short", usd)], next: { openDate: t.date, doneDate: t.date, notional: usd } };
+      }
+      return { intents: [], next: s };
+    },
+  };
+}
+
+function protect(id: string, p: ProtectParams, stock: string, venue: PerpVenue): Rule {
+  return {
+    id,
+    initial: () => ({ high: 0, hedged: false, notional: 0 }),
+    evaluate(v, s) {
+      const price = v.prices[stock];
+      if (!finitePos(price)) return { intents: [], next: s };
+      const high = Math.max(s.high as number, price);
+      const exposure = finitePos(v.stockExposureUsd[stock]) ? v.stockExposureUsd[stock] : 0;
+      if (s.hedged) {
+        // recovered above high x (1 - drop/2), or nothing left to protect
+        if (price * 200 > high * (200 - p.dropPct) || exposure <= 0) {
+          return { intents: [closeShort(venue, stock, v.positions[stock], s.notional as number)], next: { high, hedged: false, notional: 0 } };
+        }
+        return { intents: [], next: { ...s, high } };
+      }
+      if (exposure > 0 && price * 100 <= high * (100 - p.dropPct)) {
+        const usd = cents(p.coverRatio * exposure);
+        if (usd > 0) return { intents: [open(venue, stock, "short", usd)], next: { high, hedged: true, notional: usd } };
+      }
+      return { intents: [], next: { ...s, high } };
+    },
+  };
+}
+
+function quietDip(id: string, p: QuietDipParams): Rule {
+  const venue = p.venue as PerpVenue; // rhc-spot is refused at parse time
+  return {
+    id,
+    initial: () => ({ week: "", proposedUsd: 0, last: {} }),
+    evaluate(v, s) {
+      const week = weekOf(nyTime(v.nowMs).date);
+      const fresh = s.week !== week;
+      let proposed = fresh ? 0 : (s.proposedUsd as number);
+      const last: Record<string, number> = fresh ? {} : { ...(s.last as Record<string, number>) };
+      const intents: Intent[] = [];
+      for (const stock of p.watchlist) {
+        const spent = Math.max(finitePos(v.weekSpentUsd) ? v.weekSpentUsd : 0, proposed);
+        const remaining = p.weeklyLimitUsd - spent;
+        if (remaining < p.weeklyLimitUsd * PIECE_MIN_FRAC) break;
+        const price = v.prices[stock], high = v.highs20d[stock];
+        if (!finitePos(price) || !finitePos(high)) continue;
+        if (last[stock] !== undefined && v.nowMs - last[stock] < PIECE_GAP_MS) continue;
+        if (price * 100 > high * (100 - p.dipPct)) continue;
+        const usd = cents(Math.min(p.weeklyLimitUsd * PIECE_MAX_FRAC, remaining));
+        if (!(usd > 0)) continue;
+        intents.push(open(venue, stock, "long", usd));
+        proposed = spent + usd;
+        last[stock] = v.nowMs;
+      }
+      return { intents, next: { week, proposedUsd: proposed, last } };
+    },
+  };
+}
+
+export function compile(m: Mandate): Rule[] {
+  const tag = m.hash.slice(0, 10);
+  switch (m.template) {
+    case "weekend-hedge":
+      return [weekendHedge(`${tag}:weekend-hedge`, m.params as WeekendHedgeParams)];
+    case "protect": {
+      const p = m.params as ProtectParams;
+      return p.stocks.map((s) => {
+        const venue = firstVenueListing(m.network, s);
+        if (venue === undefined) throw new Error(`protect: no venue lists ${s}`); // parse already refused this
+        return protect(`${tag}:protect:${s}`, p, s, venue);
+      });
+    }
+    case "quiet-dip":
+      return [quietDip(`${tag}:quiet-dip`, m.params as QuietDipParams)];
+  }
+}
+
+/** Runs every rule once on the view. Input state is not mutated. */
+export function propose(rules: Rule[], v: MarketView, s: Record<string, RuleState>): { intents: Intent[]; state: Record<string, RuleState> } {
+  const intents: Intent[] = [];
+  const state: Record<string, RuleState> = { ...s };
+  for (const r of rules) {
+    const out = r.evaluate(v, s[r.id] ?? r.initial());
+    intents.push(...out.intents);
+    state[r.id] = out.next;
+  }
+  return { intents, state };
+}
