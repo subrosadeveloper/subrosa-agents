@@ -14,6 +14,8 @@ export interface MarketView {
   stockExposureUsd: Record<string, number>;
   positions: Record<string, number>; // `${venue}|${market}` (posKey) -> signed notional USD; never netted across venues
   weekSpentUsd: number;
+  /** D32: each stock token's current uiMultiplier (split factor), when the feed knows it. */
+  multipliers?: Record<string, number>;
 }
 
 export type Json = null | boolean | number | string | Json[] | { [k: string]: Json };
@@ -102,20 +104,26 @@ function protect(id: string, p: ProtectParams, stock: string, venue: PerpVenue):
       const s: RuleState = s0.closing === true ? { ...s0, closing: false } : s0;
       const price = v.prices[stock];
       if (!finitePos(price)) return { intents: [], next: s };
-      const high = Math.max(s.high as number, price);
+      // D32: a split or reverse split changes the uiMultiplier; the high-water mark moves to the new share basis
+      // (high x old/new), so a 2:1 split never reads as a 50% crash and a reverse split never hides a real drop.
+      const mult = v.multipliers?.[stock];
+      let high0 = s.high as number;
+      const seen: RuleState = finitePos(mult) ? { mult } : finitePos(s.mult) ? { mult: s.mult } : {};
+      if (finitePos(mult) && finitePos(s.mult) && mult !== s.mult) high0 = high0 * (s.mult / mult);
+      const high = Math.max(high0, price);
       const exposure = finitePos(v.stockExposureUsd[stock]) ? v.stockExposureUsd[stock] : 0;
       if (s.hedged) {
         // recovered above high x (1 - drop/2), or nothing left to protect
         if (price * 200 > high * (200 - p.dropPct) || exposure <= 0) {
-          return { intents: [closeShort(venue, stock, heldOn(v.positions, venue, stock), s.notional as number)], next: { high, hedged: false, notional: 0, closing: true } };
+          return { intents: [closeShort(venue, stock, heldOn(v.positions, venue, stock), s.notional as number)], next: { high, hedged: false, notional: 0, closing: true, ...seen } };
         }
-        return { intents: [], next: { ...s, high } };
+        return { intents: [], next: { ...s, high, ...seen } };
       }
       if (exposure > 0 && price * 100 <= high * (100 - p.dropPct)) {
         const usd = cents(p.coverRatio * exposure);
-        if (usd > 0) return { intents: [open(venue, stock, "short", usd)], next: { high, hedged: true, notional: usd } };
+        if (usd > 0) return { intents: [open(venue, stock, "short", usd)], next: { high, hedged: true, notional: usd, ...seen } };
       }
-      return { intents: [], next: { ...s, high } };
+      return { intents: [], next: { ...s, high, ...seen } };
     },
   };
 }
