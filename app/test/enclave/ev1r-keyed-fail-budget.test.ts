@@ -68,7 +68,7 @@ async function setup(o: { owner?: boolean } = {}) {
   return { register, junk, ownerBrake, braked, timers, quiet, drain, advance: (ms: number) => { t += ms; }, recoveries: () => recoveries };
 }
 const N = 5000;
-const BOUND1 = L.recoverFailsPerIpMasterPerMin + L.slowLanePerSource; // one source: its budget, then its lane share
+const BOUND1 = L.recoverFailsPerKeyedMasterPerMin + L.slowLanePerSource; // EV-1s: the master's own budget, then its own queue
 
 describe("EV-1r: a request key does not lift the failure budget", () => {
   test("5000 junk with the key holder's own MAC, one IP, one instant: recoveries bounded by the budget, the rest 429", async () => {
@@ -82,7 +82,7 @@ describe("EV-1r: a request key does not lift the failure budget", () => {
     const st = await Promise.all(all);
     const n429 = st.filter((r) => r.status === 429).length;
     console.log(`EV-1r: ${immediate} immediate, ${h.recoveries() - b} recoveries in all for ${N} junk, 429s ${n429}`);
-    expect(immediate).toBeLessThanOrEqual(L.recoverFailsPerIpMasterPerMin);
+    expect(immediate).toBeLessThanOrEqual(L.recoverFailsPerKeyedMasterPerMin);
     expect(h.recoveries() - b).toBeLessThanOrEqual(BOUND1);
     expect(st.every((r) => r.status === 401 || r.status === 429)).toBe(true);
     expect(n429).toBeGreaterThanOrEqual(N - BOUND1);
@@ -98,8 +98,8 @@ describe("EV-1r: a request key does not lift the failure budget", () => {
     await h.drain();
     const st = await Promise.all(all);
     expect(immediate).toBeLessThanOrEqual(L.recoverFailsPerKeyedMasterPerMin);
-    expect(h.recoveries() - b).toBeLessThanOrEqual(L.recoverFailsPerKeyedMasterPerMin + IPS * L.slowLanePerSource);
-    expect(st.filter((r) => r.status === 429).length).toBeGreaterThanOrEqual(N - L.recoverFailsPerKeyedMasterPerMin - IPS * L.slowLanePerSource);
+    expect(h.recoveries() - b).toBeLessThanOrEqual(BOUND1); // EV-1s: one queue per master, whatever the addresses
+    expect(st.filter((r) => r.status === 429).length).toBeGreaterThanOrEqual(N - BOUND1);
   }, 120_000);
 
   test("a repeat of one junk request costs one recovery (a failed signature stays in seen)", async () => {
@@ -136,14 +136,15 @@ describe("EV-1r: a request key does not lift the failure budget", () => {
     expect(h.braked()).toBe(true);
   }, 120_000);
 
-  test("past the key holder's own failure budget the owner's brake waits in the lane like an unkeyed master's, never refused", async () => {
+  test("past the key holder's own failure budget the owner's brake waits in its own queue, never refused", async () => {
     const h = await setup({ owner: true });
     expect((await h.register({ venue: "hl-tradexyz", reqKey: KEY }, "192.0.2.9")).status).toBe(200);
     const flood = Array.from({ length: L.recoverFailsPerKeyedMasterPerMin + 50 }, (_, k) => h.junk(k + 1, KEY, `198.51.100.${k % 10}`));
     await h.quiet();
     const r = await h.ownerBrake("192.0.2.9");
     expect(r.status).toBe(200);
-    expect(r.pumps).toBeLessThanOrEqual(10 * L.slowLanePerSource + 1);
+    expect(r.pumps).toBeGreaterThan(0);
+    expect(r.pumps).toBeLessThanOrEqual(L.slowLanePerSource); // its own queue only: the newest of at most slowLanePerSource
     expect(h.braked()).toBe(true);
     await h.drain(); await Promise.all(flood);
   }, 120_000);

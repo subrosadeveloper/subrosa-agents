@@ -17,6 +17,8 @@ contract, the steps to reproduce and the impact. We will acknowledge the report 
 - The enclave protects the strategy and keys from a remote or dishonest operator. It does not protect against someone
   with physical access to the server (published attacks on trusted execution hardware exist). Safety therefore rests on
   the vault and venue rules, and enclave guarantees come second.
+- The enclave's brake (reduce-only) is a convenience. The owner can always revoke the agent at the venue or on chain
+  from their own wallet; that path never passes through the enclave and nothing in it can gate or delay it.
 
 ## What each key can and cannot do
 

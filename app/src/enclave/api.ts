@@ -160,9 +160,22 @@ export function buildApi(d: ApiDeps): Hono {
     if (await d.sealer.has(REQ_KEYS)) for (const [m, k] of Object.entries(JSON.parse(fromUtf8(await d.sealer.unseal(REQ_KEYS))) as Record<string, string>)) out.set(m, Buffer.from(k, "hex"));
     return out;
   })().catch((e) => { reqKeysP = null; throw e; }));
-  const setReqKey = async (m: string, hex: string) => {
+  // EV-1s (todo 28): at most keyedMastersMax masters hold a key, so the per-master failure budgets sum to a fixed
+  // total with no shared gate on recoveries (arithmetic in limits.ts). Worst case of this cap: a stranger registers
+  // masters until it is full. No existing keyed master is touched by that. A key is taken back only from a master
+  // with nothing to brake (no active agent, no runner state) and past the pending window, so never from an owner who
+  // has an agent or is mid-setup; failing that, the newcomer stays unkeyed (the unkeyed rules, its call still works).
+  const keyedAt = new Map<string, number>(); // in memory: after a restart every key counts as old (pendings are gone too)
+  const setReqKey = async (m: string, hex: string, t: number) => {
     const keys = await reqKeys();
+    if (!keys.has(m) && keys.size >= lim.keyedMastersMax) {
+      let spare: string | null = null;
+      for (const k of keys.keys()) if (!live(k) && t - (keyedAt.get(k) ?? -Infinity) > lim.pendingTtlMs) { spare = k; break; }
+      if (!spare) return;
+      keys.delete(spare); keyedAt.delete(spare);
+    }
     keys.set(m, Buffer.from(hex.slice(2), "hex"));
+    keyedAt.set(m, t);
     const o: Record<string, string> = {};
     for (const [k, v] of keys) o[k] = v.toString("hex");
     await d.sealer.seal(REQ_KEYS, utf8(JSON.stringify(o)));
@@ -211,9 +224,8 @@ export function buildApi(d: ApiDeps): Hono {
     await next();
   });
 
-  // ---- EV-1 / R1: the slow lane. A master with a request key reaches it only after its key holder's own correct-MAC
-  // failures spent that master's failure budgets (EV-1r, todo 26); strangers' junk is refused at the MAC. Recoveries
-  // past the failure budget run one per slowLaneIntervalMs at most, so a flood
+  // ---- EV-1 / R1: the slow lane, for masters WITHOUT a request key (keyed masters have their own ring, below).
+  // Recoveries past the failure budget run one per slowLaneIntervalMs at most, so a flood
   // of strangers' signatures costs the event loop (shared with the runner) a bounded share. Nothing about the request
   // is trusted here: the body is unsigned until recovery, so a brake waits like any other request. Each source (client,
   // master) has its own queue of at most slowLanePerSource waiters, and the sources are served in turn, so one
@@ -239,9 +251,31 @@ export function buildApi(d: ApiDeps): Hono {
     if (q.length === 0) lanes.delete(src);
     w(false);
   };
+  // ---- EV-1s (todo 28): the keyed ring. A keyed master whose OWN failure budget is spent waits in its own queue,
+  // keyed by master alone (no address in the key: behind the gateway every client may share one).
+  //   Who can put a waiter in master M's queue: only a holder of M's key (the MAC is checked before this).
+  //   Whose waiters a full queue drops: M's own oldest, never another master's; the ring has no total cap to displace
+  //   anyone at (it holds at most `share` per keyed master, and keyed masters are capped by keyedMastersMax).
+  //   How long M can wait: the masters are served in turn, one waiter each, and the pump alternates between this ring
+  //   and the unkeyed lane, so M's turn comes within 2 x (keyed masters waiting) x slowLaneIntervalMs. Only masters
+  //   that spent their own budget are ever here; a master with budget left never enters and never waits.
+  // The pump still does one recovery per slowLaneIntervalMs in all, so both rings together cost what the lane did.
+  const ring = new Map<string, Waiter[]>(); // insertion order is the service order: a served master moves to the back
+  let keyedTurn = false;
   const pump = () => {
+    const useRing = ring.size > 0 && (lanes.size === 0 || keyedTurn);
+    if (useRing) {
+      const [km, kq] = ring.entries().next().value as [string, Waiter[]];
+      const w = kq.shift()!;
+      ring.delete(km);
+      if (kq.length > 0) ring.set(km, kq);
+      keyedTurn = false;
+      w(true);
+      return void schedule(pump, lim.slowLaneIntervalMs);
+    }
     const first = lanes.entries().next();
     if (first.done) { pumping = false; return; }
+    keyedTurn = true;
     const [src, q] = first.value;
     const w = q.shift()!;
     waiting--; relen(src, q.length + 1, q.length);
@@ -251,6 +285,13 @@ export function buildApi(d: ApiDeps): Hono {
     schedule(pump, lim.slowLaneIntervalMs);
   };
   const share = Math.max(1, Math.min(lim.slowLanePerSource, lim.slowLaneMax));
+  const keyedLane = (m: string): Promise<boolean> => new Promise<boolean>((res) => {
+    let q = ring.get(m);
+    if (!q) ring.set(m, (q = []));
+    if (q.length >= share) q.shift()!(false); // its own oldest gives way to its own newest
+    q.push(res);
+    if (!pumping) { pumping = true; schedule(pump, lim.slowLaneIntervalMs); }
+  });
   const slowLane = (src: string): Promise<boolean> | null => {
     const mine = lanes.get(src)?.length ?? 0;
     if (mine >= share) dropOldest(src);
@@ -278,15 +319,11 @@ export function buildApi(d: ApiDeps): Hono {
     ["pa-all", lim.preAuthGlobalPerMin], [`pf|${ip}|${m}`, lim.recoverFailsPerIpMasterPerMin],
   ];
 
-  // EV-1r: separate keys from the unkeyed ones, so strangers' failures counted before the master was keyed never carry over.
-  // EV-1r tiers (todo 27): plus keyed per-client, per-/48 and global budgets, so one key holder's many self-registered
-  // keyed masters cannot multiply the per-master budgets. Own names, apart from the pre-auth tiers: only a request past
-  // a master's MAC check reaches them, so strangers without a key never spend them.
-  const keyedFailKeys = (ip: string, m: string): [string, number][] => [
-    [`kpf|${ip}|${m}`, lim.recoverFailsPerIpMasterPerMin], [`kf|${m}`, lim.recoverFailsPerKeyedMasterPerMin],
-    [`k-ip|${ip}`, lim.keyedFailsPerIpPerMin], [`k-48|${net48(ip)}`, lim.keyedFailsPerNet48PerMin],
-    ["k-all", lim.keyedFailsGlobalPerMin],
-  ];
+  // EV-1s (todo 28): a keyed master past its MAC check reserves ONE budget, its own. The key is separate from the
+  // unkeyed ones, so strangers' failures counted before the master was keyed never carry over. The per-client,
+  // per-/48 and global keyed tiers of todo 27 are gone: each could be spent by one key holder's other masters and
+  // then delayed every keyed owner (rescore 5).
+  const keyedFailKey = (m: string): string => `kf|${m}`;
 
   // ---- master auth (R9) ----
   app.use("/v1/masters/:master/*", async (c, next) => {
@@ -299,8 +336,8 @@ export function buildApi(d: ApiDeps): Hono {
     const path = new URL(c.req.url).pathname;
     const msg = `${c.req.method}\n${path}\n${sha256Hex(body)}\n${ts}`;
     // Todo 25: a master with a request key: a missing or wrong MAC is refused here, before any queue or recovery (it
-    // spends only the pre-auth budget, like an unknown master); a correct one reserves only the key holder's own
-    // failure budgets (EV-1r) and skips the pre-auth tiers strangers can spend.
+    // spends only the pre-auth budget, like an unknown master, and that only picks its answer, 401 or 429); a correct
+    // one reserves only that master's own failure budget (EV-1s) and reads no budget anyone else can spend.
     const reqKey = c.get("reqKey" as never) as Buffer | undefined;
     if (reqKey && !macOk(reqKey, `${msg}\n${sig}`, c.req.header("x-subrosa-mac") ?? "")) return unauthorized(c);
     // r2-enclave-01: prune at most once a second, so a flood of fresh signatures does not make every request O(seen)
@@ -321,18 +358,27 @@ export function buildApi(d: ApiDeps): Hono {
     const isLive = !!c.get("liveMaster" as never);
     let reserved: [string, number][] | null = null;
     if (isLive) {
-      // a live master without a request key yet (approved before todo 25): the pre-auth tiers and its (client, master)
-      // budget. EV-1r (todo 26): a keyed master past its MAC check reserves only budgets key holders alone can spend
-      // (per (client, master), per master, and the keyed per-client, per-/48 and global tiers of todo 27), so strangers
-      // still cannot slow the owner; past any of them, the same slow lane.
-      const keys = reqKey ? keyedFailKeys(ipOf(c), m) : failKeys(ipOf(c), m);
-      if (keys.every(([k, max]) => !win.full(k, max, t))) { for (const [k, max] of keys) win.take(k, max, 60_000, t); reserved = keys; }
-      else {
-        // R1: nothing is read from the unsigned body here; the queue is per (client block, master) and always bounded
-        // the source is the client's /48 (IPv6) or address (IPv4), so one cheap block of /64s counts once
-        const wait = slowLane(`${net48(ipOf(c))}|${m}`);
-        if (!wait || !(await wait)) return limited(c);
-        if (Math.abs(now() - ts) > AUTH_WINDOW_MS) return c.json({ error: "unauthorized" }, 401);
+      if (reqKey) {
+        // EV-1s: budget left -> straight to recovery, whatever any other master or address is doing. Spent (by this
+        // master's key holder alone) -> its own queue; never refused for the ring being busy, only its own overflow.
+        const kf = keyedFailKey(m);
+        if (win.take(kf, lim.recoverFailsPerKeyedMasterPerMin, 60_000, t)) reserved = [[kf, lim.recoverFailsPerKeyedMasterPerMin]];
+        else {
+          if (!(await keyedLane(m))) return limited(c);
+          if (Math.abs(now() - ts) > AUTH_WINDOW_MS) return c.json({ error: "unauthorized" }, 401);
+        }
+      } else {
+        // a live master without a request key (approved before todo 25, or past keyedMastersMax): the pre-auth tiers
+        // and its (client, master) budget; past any of them, the slow lane.
+        const keys = failKeys(ipOf(c), m);
+        if (keys.every(([k, max]) => !win.full(k, max, t))) { for (const [k, max] of keys) win.take(k, max, 60_000, t); reserved = keys; }
+        else {
+          // R1: nothing is read from the unsigned body here; the queue is per (client block, master) and always bounded
+          // the source is the client's /48 (IPv6) or address (IPv4), so one cheap block of /64s counts once
+          const wait = slowLane(`${net48(ipOf(c))}|${m}`);
+          if (!wait || !(await wait)) return limited(c);
+          if (Math.abs(now() - ts) > AUTH_WINDOW_MS) return c.json({ error: "unauthorized" }, 401);
+        }
       }
     }
     if (seen.has(sig)) return reserved || reqKey ? c.json({ error: "unauthorized" }, 401) : (isLive ? limited(c) : unauthorized(c));
@@ -373,7 +419,7 @@ export function buildApi(d: ApiDeps): Hono {
       win.take(`new-ip|${ip}`, lim.newMastersPerIpPerDay, 86_400_000, t); win.take("new-all", lim.newMastersPerHour, HOUR, t);
     }
     win.take(`agents-m|${master}`, lim.agentsPerMasterPerHour, HOUR, t); if (!known) win.take(`agents-ip|${ip}`, lim.agentsPerIpPerHour, HOUR, t);
-    if (typeof b.reqKey === "string") await setReqKey(master, b.reqKey.toLowerCase());
+    if (typeof b.reqKey === "string") await setReqKey(master, b.reqKey.toLowerCase(), t);
     if (venue === "arcus") {
       const accountIndex = b.accountIndex === undefined ? 1 : b.accountIndex;
       const { publicKeyHex } = await d.vault.newEd25519Agent(master, "arcus", t, accountIndex);

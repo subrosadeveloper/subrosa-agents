@@ -1,16 +1,16 @@
 // EV-1r tiers (todo 27, rescore 4): the keyed failure budget was per (client, master) and per master only, so one
 // attacker who self-registered many keyed masters multiplied it: 500 keyed masters (registered within every limit),
 // junk signatures with the correct MAC from two addresses = 120,000 recoveries, zero 429 (unkeyed control: 1,200).
-// Now a correct-MAC recovery also reserves one unit of a keyed per-client, per-/48 and global budget (own names, so
-// strangers without a key never spend them); past any of them, the same bounded slow lane. And an unrelated honest
-// keyed owner's request during that flood still succeeds through its own slow-lane share, within a bounded time.
+// Todo 27 bounded it with keyed per-client, per-/48 and global tiers; those let the same attacker delay every keyed
+// owner (rescore 5). EV-1s (todo 28): each keyed master has only its own small budget and its own queue, the number of
+// keyed masters is capped, and an unrelated honest keyed owner's request during the flood is answered at once.
 // Ported from the rescore-4 PoC (zz-rescore4-multi). The API clock and the lane timer are injected (ApiDeps.schedule).
 import { describe, expect, test } from "bun:test";
 import { createHmac } from "node:crypto";
 import { recoverMessageAddress } from "viem";
-import { AUTH_WINDOW_MS, buildApi } from "../../src/enclave/api";
+import { buildApi } from "../../src/enclave/api";
 import { sha256Hex } from "../../src/enclave/canon";
-import { DEFAULT_LIMITS } from "../../src/enclave/limits";
+import { DEFAULT_LIMITS, keyedBudgetWorstCase } from "../../src/enclave/limits";
 import { addMaster, makeEnv, newUser, testClock, TEST_REGION, TEST_T0 } from "./helpers";
 
 const KEY = "0x" + "7c".repeat(32);
@@ -68,11 +68,12 @@ async function flood(h: Awaited<ReturnType<typeof setup>>, keyed: boolean, ips =
   return { ok, all, b, immediate: h.recoveries() - b };
 }
 
-// the keyed tiers for two IPv4 senders (each its own /48): min(per client, per /48) each, capped by the global tier
-const KEYED_TIERS = Math.min(IPS.length * Math.min(L.keyedFailsPerIpPerMin, L.keyedFailsPerNet48PerMin), L.keyedFailsGlobalPerMin);
+// EV-1s (todo 28): the keyed per-client, per-/48 and global tiers are gone (they let one key holder delay every keyed
+// owner, rescore 5). The total is each master's own budget times the masters, and the masters are capped.
+const KEYED_FAST = M * L.recoverFailsPerKeyedMasterPerMin, KEYED_QUEUED = M * L.slowLanePerSource;
 
-describe("EV-1r tiers: the keyed failure budget is bounded per client, per /48 and in total, whatever the masters", () => {
-  test("rescore 4 PoC: 500 keyed masters, correct-MAC junk from two addresses: recoveries bounded by the tiers + slow lane", async () => {
+describe("EV-1r/EV-1s: the keyed failure budget is bounded per master and by the number of keyed masters", () => {
+  test("rescore 4 PoC: 500 keyed masters, correct-MAC junk from two addresses: recoveries bounded by masters x own budget + own queues", async () => {
     const h = await setup();
     const r = await flood(h, true);
     await h.drain();
@@ -80,11 +81,14 @@ describe("EV-1r tiers: the keyed failure budget is bounded per client, per /48 a
     const total = h.recoveries() - r.b, c = count(st);
     console.log(`EV-1r tiers KEYED: registered ${r.ok}/${M}, sent ${r.all.length}, immediate ${r.immediate}, total ${total}, statuses ${JSON.stringify(c)}`);
     expect(r.ok).toBe(M);
-    expect(r.immediate).toBeLessThanOrEqual(KEYED_TIERS);
-    // past the tiers: one slow-lane recovery per waiter at most, and the lane never holds more than slowLaneMax
-    expect(total).toBeLessThanOrEqual(KEYED_TIERS + L.slowLaneMax);
+    expect(r.immediate).toBeLessThanOrEqual(KEYED_FAST);
+    // the same arithmetic as limits.ts, at this attacker's size and at the cap: under 10% of one core for a minute
+    expect(KEYED_FAST).toBeLessThanOrEqual(keyedBudgetWorstCase(L).recoveriesPerMin);
+    expect(keyedBudgetWorstCase(L).coreShare).toBeLessThan(0.1);
+    // past its own budget each master holds at most its own queue, recovered one per lane interval
+    expect(total).toBeLessThanOrEqual(KEYED_FAST + KEYED_QUEUED);
     expect(st.every((x) => x.status === 401 || x.status === 429)).toBe(true);
-    expect(c[429] ?? 0).toBeGreaterThanOrEqual(r.all.length - KEYED_TIERS - L.slowLaneMax);
+    expect(c[429] ?? 0).toBeGreaterThanOrEqual(r.all.length - KEYED_FAST - KEYED_QUEUED);
   }, 600_000);
 
   test("control: the same masters without a request key are bounded the same way (pre-auth tiers + slow lane)", async () => {
@@ -99,31 +103,23 @@ describe("EV-1r tiers: the keyed failure budget is bounded per client, per /48 a
     expect(total).toBeLessThanOrEqual(IPS.length * L.preAuthPerIpPerMin + L.slowLaneMax);
   }, 600_000);
 
-  test("an unrelated honest keyed owner's brake during that flood succeeds through its own lane share, in bounded time", async () => {
+  test("an unrelated honest keyed owner's brake during that flood succeeds at once: no lane, no wait (EV-1s)", async () => {
     const h = await setup();
     const owner = newUser(), OWNER_IP = "192.0.2.9";
     await addMaster(h.env, TEST_T0, "quiet-dip", QD, "hl-tradexyz", owner.address);
     expect((await h.register(owner, OWNER_IP, { venue: "hl-tradexyz", reqKey: OWNER_KEY })).status).toBe(200);
-    // enough sender addresses to spend the keyed global tier too, so the owner's correct request cannot reserve a unit
-    const SENDERS = Array.from({ length: Math.ceil(L.keyedFailsGlobalPerMin / L.keyedFailsPerIpPerMin) + 2 }, (_, i) => `203.0.113.${100 + i}`);
+    const SENDERS = Array.from({ length: 12 }, (_, i) => `203.0.113.${100 + i}`);
     const r = await flood(h, true, SENDERS, 10);
-    expect(r.immediate).toBeLessThanOrEqual(L.keyedFailsGlobalPerMin);
-    expect(h.timers.length).toBeGreaterThan(0); // the lane is busy with attacker waiters
+    expect(r.immediate).toBeLessThanOrEqual(KEYED_FAST);
+    expect(h.timers.length).toBeGreaterThan(0); // the keyed ring is busy with attacker waiters
     const t0 = h.now();
-    let status = 0, pumps = 0;
+    let status = 0;
     void h.send(OWNER_IP, await h.signed(owner, "reduce-only", { on: true }, OWNER_KEY)).then((x: Response) => { status = x.status; });
     await h.quiet();
-    while (status === 0 && pumps < 2 * L.slowLaneMax) { const f = h.timers.shift(); if (!f) break; f(); pumps++; for (let i = 0; i < 5; i++) await Bun.sleep(0); }
-    const waited = h.now() - t0;
-    console.log(`EV-1r tiers OWNER: status ${status} after ${pumps} lane pumps, ${waited} ms of lane time`);
+    console.log(`EV-1r tiers OWNER: status ${status} with no lane pump, ${h.now() - t0} ms of lane time`);
     expect(status).toBe(200);
-    expect(pumps).toBeGreaterThan(0); // it really waited in the lane (the global tier was spent), and was still served
+    expect(h.now() - t0).toBe(0);
     expect(h.env.runner.master(owner.address.toLowerCase())?.userBrake).toBe(true);
-    // served in turn: at most one pump per source ahead of it (every source holds a waiter), plus its own
-    const sources = SENDERS.length * M;
-    expect(pumps).toBeLessThanOrEqual(Math.min(sources, L.slowLaneMax) + 1);
-    expect(waited).toBeLessThanOrEqual((Math.min(sources, L.slowLaneMax) + 1) * L.slowLaneIntervalMs);
-    expect(waited).toBeLessThan(AUTH_WINDOW_MS);
     await h.drain(); await Promise.all(r.all);
   }, 600_000);
 });
