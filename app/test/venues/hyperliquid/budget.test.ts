@@ -22,7 +22,7 @@ async function world() {
     return v.fetch(url, init);
   }) as unknown as typeof fetch;
   const budget = new HlBudget({ now: clock.now, sleep: clock.sleep });
-  const mk = (i: number) => new HyperliquidAdapter({ net: "testnet", dex: "xyz", master: addr(i), agent: freshSigner(), fetch: f, sleep: clock.sleep, budget } as any);
+  const mk = (i: number) => new HyperliquidAdapter({ net: "testnet", dex: "xyz", master: addr(i), agent: freshSigner(), fetch: f, sleep: clock.sleep, budget });
   const maxWindow = () => {
     let max = 0;
     for (const a of log) max = Math.max(max, log.filter((b) => b.t >= a.t && b.t < a.t + 60_000).reduce((s, b) => s + b.w, 0));
@@ -63,7 +63,7 @@ describe("RC10 shared request budget", () => {
     let t = 0, calls = 0;
     const budget = new HlBudget({ now: () => t, sleep: async (ms) => { t += ms; } });
     const f = (async () => (++calls === 1 ? new Response("", { status: 429 }) : Response.json({ ok: 1 }))) as unknown as typeof fetch;
-    const a = new HyperliquidAdapter({ net: "testnet", dex: "xyz", master: addr(1), agent: freshSigner(), fetch: f, sleep: async (ms) => { t += ms; }, budget } as any);
+    const a = new HyperliquidAdapter({ net: "testnet", dex: "xyz", master: addr(1), agent: freshSigner(), fetch: f, sleep: async (ms: number) => { t += ms; }, budget });
     await a.info({ type: "exchangeStatus" });
     const t0 = t;
     expect(t0).toBeGreaterThanOrEqual(250);
