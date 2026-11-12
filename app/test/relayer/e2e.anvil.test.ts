@@ -8,7 +8,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { getAddress, type Address, type Hex } from "viem";
 import { factoryFor } from "../../src/relayer/env";
-import { art, CONTRACTS, fund, newHotWallet, newOwner, policy, post, relayer, salt, settle, signOpen, signRevoke, signVenue, signWithdraw, startAnvil, type Chain, type HotWallet, type Stack } from "./helpers";
+import { art, listToken, CONTRACTS, fund, newHotWallet, newOwner, policy, post, relayer, salt, settle, signOpen, signRevoke, signVenue, signWithdraw, startAnvil, type Chain, type HotWallet, type Stack } from "./helpers";
 
 let ch: Chain, s: Stack, hw: HotWallet, usdg: Address, tmp: string;
 const generated = JSON.parse(fs.readFileSync(new URL("../../src/generated/contracts.json", import.meta.url), "utf8"))["31337"].addresses;
@@ -30,6 +30,14 @@ beforeAll(async () => {
   expect(getAddress(addrs.AgentVaultFactory)).toBe(getAddress(generated.AgentVaultFactory));
   s = { factory: factoryFor(31337), registry: getAddress(generated.AgentRegistry), token: getAddress(generated.MockUSDG), vaultAbi: art("AgentVault").abi, tokenAbi: art("MockUSDG").abi };
   usdg = s.token;
+  // The deploy lists no asset; the owner Safe lists USDG through the timelock. The relayer pays only for withdrawals
+  // of listed tokens (r1-relayer-02), so list it here the same way (queue, wait out the delay, apply).
+  if (!((await ch.pub.readContract({ address: s.registry, abi: art("AgentRegistry").abi, functionName: "asset", args: [usdg] })) as any).listed) {
+    const owner = (await ch.pub.readContract({ address: s.registry, abi: art("AgentRegistry").abi, functionName: "owner" })) as Address;
+    await ch.rpcReq("anvil_impersonateAccount", [owner]); await fund(ch, owner);
+    await listToken({ ...ch, deployer: owner }, s, usdg, 6);
+    await ch.rpcReq("anvil_stopImpersonatingAccount", [owner]);
+  }
   hw = newHotWallet(); await fund(ch, hw.account.address);
 }, 120_000);
 afterAll(() => { ch?.kill(); hw?.cleanup(); if (tmp) fs.rmSync(tmp, { recursive: true, force: true }); });

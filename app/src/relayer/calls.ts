@@ -30,6 +30,7 @@ export const FACTORY_ABI = [
     inputs: [{ name: "vault", type: "address" }, { name: "venue", type: "address" }, { name: "account", type: "bytes32" }, { name: "deadline", type: "uint256" }, { name: "sig", type: "bytes" }] },
   { type: "function", name: "nonces", stateMutability: "view", inputs: [{ type: "address" }], outputs: [{ type: "uint256" }] },
   { type: "function", name: "ownerOf", stateMutability: "view", inputs: [{ type: "address" }], outputs: [{ type: "address" }] },
+  { type: "function", name: "registry", stateMutability: "view", inputs: [], outputs: [{ type: "address" }] },
   { type: "error", name: "Expired", inputs: [] },
   { type: "error", name: "BadSigner", inputs: [] },
   { type: "error", name: "NotVault", inputs: [] },

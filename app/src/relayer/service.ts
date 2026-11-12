@@ -17,7 +17,7 @@ import { promNum, runwayFrom, type Mined } from "./runway";
 
 export type State = "queued" | "sent" | "mined" | "failed";
 export type Lane = "exit" | "open";
-export type Code = "bad_sig" | "expired" | "nonce_used" | "sim_revert" | "bad_args" | "busy" | "not_relayed" | "rpc_down";
+export type Code = "bad_sig" | "expired" | "nonce_used" | "sim_revert" | "bad_args" | "busy" | "not_relayed" | "too_costly" | "rpc_down";
 
 export interface Item {
   id: Hex; kind: Kind; lane: Lane; data: Hex; gas: bigint;
@@ -36,6 +36,7 @@ export interface RelayerConfig {
   openQueueMax?: number; // cap on the OPEN lane only
   guideUrl?: string; // self-submit guide (todo 18)
   alert?: (text: string) => unknown; // ops alert hook (runway low)
+  gasCaps?: Partial<Record<Kind, bigint>>; // most gas the relayer pays per kind (r1-relayer-02)
   limits?: Partial<Limits>; // request budgets (r1-relayer-01/03); exits get their own, larger ones
   log?: Logger;
   now?: () => number; // ms clock, injectable for tests
@@ -45,6 +46,14 @@ export interface RelayerConfig {
 
 const GATED: ReadonlySet<Kind> = new Set<Kind>(["open", "venueAccount"]);
 const DEFERRED_GAS: Record<Kind, bigint> = { open: 800_000n, withdraw: 300_000n, revoke: 300_000n, venueAccount: 300_000n };
+// Most gas the relayer pays for one action (estimate x1.2). A listed token's transfer is far below the withdraw cap; a
+// token that burns gas is refused and left to the owner, who can always send the same signature themselves.
+export const GAS_CAPS: Record<Kind, bigint> = { open: 1_500_000n, withdraw: 300_000n, revoke: 150_000n, venueAccount: 200_000n };
+const REGISTRY_ABI = [
+  { type: "function", name: "asset", stateMutability: "view", inputs: [{ type: "address" }], outputs: [{ type: "tuple", components: [
+    { name: "listed", type: "bool" }, { name: "fixedUsd", type: "bool" }, { name: "isStock", type: "bool" }, { name: "multiplierEmbedded", type: "bool" },
+    { name: "decimals", type: "uint8" }, { name: "maxStale", type: "uint32" }, { name: "actionGuard", type: "uint32" }, { name: "feed", type: "address" }] }] },
+] as const;
 const NONCE_LOOKBACK = 4n; // bounded: each step is one signature recovery on the event loop (r1-relayer-03)
 const ZERO = "0x0000000000000000000000000000000000000000";
 const VAULT_ABI = [
@@ -71,6 +80,15 @@ export function createRelayer(cfg: RelayerConfig) {
   let pumping: Promise<void> | undefined;
   let timer: ReturnType<typeof setInterval> | undefined;
   const gate = regionMiddleware("open", cfg.region);
+  const caps: Record<Kind, bigint> = { ...GAS_CAPS, ...(cfg.gasCaps ?? {}) };
+  let registry: Address | undefined;
+  /** Relayed withdraws only for tokens the registry lists (r1-relayer-02); any other token stays withdrawable by the
+   *  owner directly, the relayer just does not pay for running its code. */
+  async function listed(token: Address): Promise<boolean> {
+    registry ??= (await pub.readContract({ address: cfg.factory, abi: FACTORY_ABI, functionName: "registry" })) as Address;
+    const a = (await pub.readContract({ address: registry, abi: REGISTRY_ABI, functionName: "asset", args: [token] })) as { listed: boolean };
+    return !!a.listed;
+  }
   const lim: Limits = { ...DEFAULT_LIMITS, ...(cfg.limits ?? {}) };
   const buckets = {
     exitIp: new Buckets(lim.exitPerIp, now), exitVault: new Buckets(lim.exitPerVault, now),
@@ -141,6 +159,8 @@ export function createRelayer(cfg: RelayerConfig) {
     // No-op exits change nothing on chain: the relayer does not pay for them (r1-relayer-01). Checked only after the
     // signature matched, so a mutated field still reads bad_sig.
     if (kind === "withdraw" && (args as any).amount === 0n) return { code: "bad_args", detail: "amount is 0; nothing to withdraw" };
+    if (kind === "withdraw" && !(await listed((args as any).token)))
+      return { code: "not_relayed", detail: "the relayer pays only for withdrawals of listed tokens; send this signature yourself" };
     if (kind === "revoke" && !deferred) {
       const p = (await pub.readContract({ address: (args as any).vault, abi: VAULT_ABI, functionName: "policy" })) as readonly unknown[];
       if (String(p[0]).toLowerCase() === ZERO) return { code: "bad_args", detail: "this vault has no agent to revoke" };
@@ -153,6 +173,7 @@ export function createRelayer(cfg: RelayerConfig) {
       } catch (e) {
         return { code: "sim_revert", detail: revertName(e) };
       }
+      if (gas > caps[kind]) return { code: "too_costly", detail: "this action needs more gas than the relayer pays; send this signature yourself" };
     }
     return { id, kind, lane: isExit(kind) ? "exit" : "open", data, gas, owner, ownerNonce: n + k, deferred, state: "queued", hashes: [] };
   }
@@ -336,6 +357,7 @@ export function createRelayer(cfg: RelayerConfig) {
     if ("detail" in r) {
       log({ event: "refused", kind, id, code: r.code });
       if (r.code === "busy") return c.json({ code: r.code, detail: r.detail, ...(exit ? { hint: "self-submit", guide } : {}) }, 429);
+      if (r.code === "not_relayed" || r.code === "too_costly") return c.json({ code: r.code, detail: r.detail, ...(exit ? { hint: "self-submit", guide } : {}) }, 400);
       return c.json({ code: r.code, detail: r.detail }, 400);
     }
 

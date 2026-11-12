@@ -50,7 +50,32 @@ export async function deployStack(ch: Chain): Promise<Stack> {
   const registry = await dep("AgentRegistry", [ch.deployer, 86400n]);
   const factory = await dep("AgentVaultFactory", [registry]);
   const token = await dep("MockERC20", ["Test USD", "TUSD", 6]);
-  return { factory, registry, token, vaultAbi: art("AgentVault").abi, tokenAbi: art("MockERC20").abi };
+  const st = { factory, registry, token, vaultAbi: art("AgentVault").abi, tokenAbi: art("MockERC20").abi };
+  await listToken(ch, st, token); // the relayer pays only for withdrawals of listed tokens (r1-relayer-02)
+  return st;
+}
+
+/** Lists `token` in the registry as a fixed-USD asset: queue, wait out the delay on anvil, apply. */
+export async function listToken(ch: Chain, s: { registry: Address }, token: Address, decimals = 6) {
+  const w = createWalletClient({ transport: http(ch.rpc), account: ch.deployer, chain: null as any });
+  const abi = art("AgentRegistry").abi;
+  const cfg = { listed: true, fixedUsd: true, isStock: false, multiplierEmbedded: false, decimals, maxStale: 0, actionGuard: 0, feed: "0x0000000000000000000000000000000000000000" };
+  const tx = async (functionName: string, args: unknown[]) => {
+    const hash = await w.writeContract({ address: s.registry, abi, functionName, args, account: ch.deployer, chain: null, gas: 1_000_000n } as any);
+    const r = await ch.pub.waitForTransactionReceipt({ hash });
+    if (r.status !== "success") throw new Error(`${functionName} reverted`);
+  };
+  await tx("queueAsset", [token, cfg]);
+  const delay = Number(await ch.pub.readContract({ address: s.registry, abi, functionName: "delay" }));
+  await ch.rpcReq("evm_increaseTime", [delay + 1]); await ch.rpcReq("evm_mine");
+  await tx("applyAsset", [token]);
+}
+
+/** Deploys raw creation bytecode from the deployer; returns the contract address. */
+export async function deployRaw(ch: Chain, bytecode: Hex): Promise<Address> {
+  const w = createWalletClient({ transport: http(ch.rpc), account: ch.deployer, chain: null as any });
+  const hash = await w.sendTransaction({ data: bytecode, account: ch.deployer, chain: null, gas: 1_000_000n } as any);
+  return (await ch.pub.waitForTransactionReceipt({ hash })).contractAddress as Address;
 }
 
 export async function mint(ch: Chain, token: Address, to: Address, amount: bigint) {
