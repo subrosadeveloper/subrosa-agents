@@ -23,6 +23,19 @@ export interface Rule {
   id: string;
   initial(): RuleState;
   evaluate(v: MarketView, s: RuleState): { intents: Intent[]; next: RuleState };
+  /** RC5: the state to keep when only some of `out.intents` were accepted (accepted[i]; reduce-only is always true).
+   *  Default: every intent accepted -> out.next, otherwise the previous state, so a refused open is retried. */
+  settle?(prev: RuleState, out: { intents: Intent[]; next: RuleState }, accepted: boolean[]): RuleState;
+  /** Positions this rule opened that must still be closed if the mandate is replaced. */
+  obligations?(s: RuleState): { venue: PerpVenue; market: string }[];
+}
+
+export type Obligation = { venue: PerpVenue; market: string };
+
+/** RC5: commits a rule's next state only for what was accepted (see Rule.settle). */
+export function settleRule(r: Rule, prev: RuleState, out: { intents: Intent[]; next: RuleState }, accepted: boolean[]): RuleState {
+  if (r.settle) return r.settle(prev, out, accepted);
+  return out.intents.every((i, k) => i.reduceOnly || accepted[k]) ? out.next : prev;
 }
 
 export const PIECE_MAX_FRAC = 0.05; // quiet dip: largest piece, as a fraction of the weekly limit
@@ -41,17 +54,30 @@ function closeShort(venue: PerpVenue, market: string, held: number | undefined, 
   return { venue, market, side: "long", notionalUsd: size, leverage: 1, reduceOnly: true, maintMarginFrac: TEMPLATE_MMF };
 }
 
+/** RC5: a close is level-triggered. While `closing`, the rule re-emits the reduce-only close every tick the view still
+ *  shows the short on its venue, and clears `closing` only once that position reads flat. A refused, failed or dropped
+ *  close is therefore retried until done. Returns null once flat (the caller then evaluates normally). */
+function stillClosing(v: MarketView, s: RuleState, venue: PerpVenue, market: string): Intent | null {
+  if (s.closing !== true) return null;
+  const held = heldOn(v.positions, venue, market);
+  return held < 0 ? closeShort(venue, market, held, 0) : null;
+}
+
 function weekendHedge(id: string, p: WeekendHedgeParams): Rule {
   return {
     id,
     initial: () => ({ openDate: null, doneDate: null, notional: 0 }),
-    evaluate(v, s) {
+    obligations: (s) => (s.openDate !== null || s.closing === true ? [{ venue: p.venue, market: p.index }] : []),
+    evaluate(v, s0) {
+      const again = stillClosing(v, s0, p.venue, p.index);
+      if (again) return { intents: [again], next: s0 };
+      const s: RuleState = s0.closing === true ? { ...s0, closing: false } : s0;
       const t = nyTime(v.nowMs);
       const openDate = s.openDate as string | null;
       if (openDate !== null) {
         // first tick of the next trading day's pre-market (04:00 ET) or later
         if (t.date > openDate && isTradingDay(t.date) && t.minutes >= 4 * 60) {
-          return { intents: [closeShort(p.venue, p.index, heldOn(v.positions, p.venue, p.index), s.notional as number)], next: { openDate: null, doneDate: s.doneDate, notional: 0 } };
+          return { intents: [closeShort(p.venue, p.index, heldOn(v.positions, p.venue, p.index), s.notional as number)], next: { openDate: null, doneDate: s.doneDate, notional: 0, closing: true } };
         }
         return { intents: [], next: s };
       }
@@ -69,7 +95,11 @@ function protect(id: string, p: ProtectParams, stock: string, venue: PerpVenue):
   return {
     id,
     initial: () => ({ high: 0, hedged: false, notional: 0 }),
-    evaluate(v, s) {
+    obligations: (s) => (s.hedged === true || s.closing === true ? [{ venue, market: stock }] : []),
+    evaluate(v, s0) {
+      const again = stillClosing(v, s0, venue, stock);
+      if (again) return { intents: [again], next: s0 };
+      const s: RuleState = s0.closing === true ? { ...s0, closing: false } : s0;
       const price = v.prices[stock];
       if (!finitePos(price)) return { intents: [], next: s };
       const high = Math.max(s.high as number, price);
@@ -77,7 +107,7 @@ function protect(id: string, p: ProtectParams, stock: string, venue: PerpVenue):
       if (s.hedged) {
         // recovered above high x (1 - drop/2), or nothing left to protect
         if (price * 200 > high * (200 - p.dropPct) || exposure <= 0) {
-          return { intents: [closeShort(venue, stock, heldOn(v.positions, venue, stock), s.notional as number)], next: { high, hedged: false, notional: 0 } };
+          return { intents: [closeShort(venue, stock, heldOn(v.positions, venue, stock), s.notional as number)], next: { high, hedged: false, notional: 0, closing: true } };
         }
         return { intents: [], next: { ...s, high } };
       }
@@ -116,6 +146,19 @@ function quietDip(id: string, p: QuietDipParams): Rule {
         last[stock] = v.nowMs;
       }
       return { intents, next: { week, proposedUsd: proposed, last } };
+    },
+    settle(prev, out, accepted) {
+      // only accepted pieces use the week's budget and start their gap; a refused piece is retried next tick
+      const n = out.next as { week: string; proposedUsd: number; last: Record<string, number> };
+      const base = prev.week === n.week ? (prev.last as Record<string, number>) : {};
+      const last = { ...n.last };
+      let proposedUsd = n.proposedUsd;
+      out.intents.forEach((i, k) => {
+        if (accepted[k]) return;
+        proposedUsd -= i.notionalUsd;
+        if (base[i.market] !== undefined) last[i.market] = base[i.market]; else delete last[i.market];
+      });
+      return { week: n.week, proposedUsd: Math.max(0, cents(proposedUsd)), last };
     },
   };
 }

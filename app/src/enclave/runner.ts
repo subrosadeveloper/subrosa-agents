@@ -3,8 +3,8 @@
 // venue adapter -> every step appended to the replay log. Exits are never gated: reduce-only intents pass the kill
 // switch, read failures and clock skew; only an expired key (which cannot sign) stops them, and status reports it.
 import { nyTime } from "../../../sdk/src/calendar";
-import { posKey, type BookState, type Intent } from "../../../sdk/src/policy";
-import { compile, propose, type Rule, type RuleState } from "../mandate/rules";
+import { heldOn, posKey, type BookState, type Intent } from "../../../sdk/src/policy";
+import { compile, settleRule, type Obligation, type Rule, type RuleState } from "../mandate/rules";
 import type { Mandate } from "../mandate/parse";
 import { VENUE_MARKETS, venueMarketId, type Network, type PerpVenue } from "../mandate/markets";
 import { weekOf } from "../mandate/time";
@@ -43,6 +43,8 @@ export interface MasterState {
   /** Whether every active venue's equity was known on the last tick (RC4). Absent = unknown until the first tick. */
   equityKnown?: boolean;
   pending: Pending[]; resting: Resting[];
+  /** RC5: shorts opened by a replaced mandate's rules, closed (reduce-only, every tick) until they read flat. */
+  mustClose?: Obligation[];
 }
 
 export interface FeedSnapshot {
@@ -118,6 +120,10 @@ export class Runner {
   /** A new mandate (signed by the user) also resets the drawdown peak: the user's reset for drawdown_kill. */
   async setMandate(masterId: string, mandate: Mandate): Promise<void> {
     const m = this.ensureMaster(masterId);
+    // RC5: a hedge the old rules opened is never abandoned: carry it as a must-close into the new mandate
+    const carry: Obligation[] = [...(m.mustClose ?? [])];
+    for (const r of this.ruleSet(m)) for (const o of r.obligations?.(m.ruleState[r.id] ?? r.initial()) ?? []) carry.push(o);
+    m.mustClose = carry.filter((o, i) => carry.findIndex((x) => x.venue === o.venue && x.market === o.market) === i);
     m.mandate = mandate; m.ruleState = {}; m.peakEquityUsd = m.lastEquityUsd;
     await this.persist();
   }
@@ -261,27 +267,60 @@ export class Runner {
     if (killed) await this.cancelNewRisk(m, nowMs, "kill_switch", res);
     for (const v of venues) if (expired[v]) await this.dropVenue(m, v, nowMs, "key_expired", res);
 
+    const seed = sliceSeed(this.seedKey!, m.masterId, nowMs);
+    const g = { killed, readFailed, expired, skew };
+    // RC5: closes owed by a replaced mandate go first, every tick, until the position reads flat (never price-gated)
+    const owed = new Set<string>();
+    for (const o of m.mustClose ?? []) {
+      const held = heldOn(this.bookPositions(m), o.venue, o.market);
+      if (!(held < 0)) continue;
+      owed.add(posKey(o.venue, o.market));
+      await this.closeOnce(m, { venue: o.venue, market: o.market, side: "long", notionalUsd: Math.abs(held), leverage: 1, reduceOnly: true, maintMarginFrac: 0 }, nowMs, cfgHash, seed, g, res);
+    }
+    if (m.mustClose) m.mustClose = m.mustClose.filter((o) => owed.has(posKey(o.venue, o.market)));
+
     if (m.mandate && feed) {
-      const pos = this.bookPositions(m);
-      const out = propose(this.ruleSet(m), { nowMs, prices: feed.prices, highs20d: feed.highs20d, stockExposureUsd: feed.stockExposureUsd, positions: pos, weekSpentUsd: m.weekSpentUsd }, m.ruleState);
-      m.ruleState = out.state;
-      const seed = sliceSeed(this.seedKey!, m.masterId, nowMs);
-      for (const intent of out.intents) {
-        const refused = intent.reduceOnly ? null : (feed.refuseNewRisk?.(intent.venue as AgentVenue, intent.market) ?? null);
-        if (refused) {
-          res.intents++; res.reject++;
-          await this.o.log.append({ nowMs, masterId: m.masterId, kind: "event", inputs: null, decision: null, children: [],
-            venueResults: [{ venue: intent.venue, market: intent.market, side: intent.side, refused: `price: ${refused}` }] });
-          continue;
+      const view = { nowMs, prices: feed.prices, highs20d: feed.highs20d, stockExposureUsd: feed.stockExposureUsd, positions: this.bookPositions(m), weekSpentUsd: m.weekSpentUsd };
+      for (const r of this.ruleSet(m)) {
+        const prev = m.ruleState[r.id] ?? r.initial();
+        const out = r.evaluate(view, prev);
+        const accepted: boolean[] = [];
+        for (const intent of out.intents) {
+          if (intent.reduceOnly) { accepted.push(true); await this.closeOnce(m, intent, nowMs, cfgHash, seed, g, res); continue; }
+          // RC5 (r1-prices-03): the price gate and the decision run before the rule's state is committed
+          const refused = owed.has(posKey(intent.venue, intent.market)) ? "closing a replaced mandate's position"
+            : (feed.refuseNewRisk?.(intent.venue as AgentVenue, intent.market) ?? null);
+          if (refused) {
+            res.intents++; res.reject++; accepted.push(false);
+            await this.o.log.append({ nowMs, masterId: m.masterId, kind: "event", inputs: null, decision: null, children: [],
+              venueResults: [{ venue: intent.venue, market: intent.market, side: intent.side, refused: owed.has(posKey(intent.venue, intent.market)) ? refused : `price: ${refused}` }] });
+            continue;
+          }
+          accepted.push(await this.decideOne(m, intent, nowMs, cfgHash, seed, g, res));
         }
-        await this.decideOne(m, intent, nowMs, cfgHash, seed, { killed, readFailed, expired, skew }, res);
+        m.ruleState = { ...m.ruleState, [r.id]: settleRule(r, prev, out, accepted) };
       }
     }
     await this.sendDue(m, nowMs, res);
   }
 
+  /** A reduce-only close, level-triggered by its rule: skipped while an earlier close for the same venue and market is
+   *  still queued; queued new-risk children that would re-open that position are dropped first. */
+  private async closeOnce(m: MasterState, intent: Intent, nowMs: number, cfgHash: `0x${string}`, seed: string, g: Parameters<Runner["decideOne"]>[5], res: TickResult): Promise<void> {
+    const same = (p: Pending) => p.venue === intent.venue && p.market === intent.market;
+    if (m.pending.some((p) => p.reduceOnly && same(p))) return;
+    const stale = m.pending.filter((p) => !p.reduceOnly && same(p) && p.side !== intent.side);
+    if (stale.length) {
+      m.pending = m.pending.filter((p) => !stale.includes(p));
+      res.cancelled += stale.length;
+      await this.o.log.append({ nowMs, masterId: m.masterId, kind: "cancel", inputs: null, decision: null, children: [], venueResults: stale.map((p) => ({ clientId: p.clientId, dropped: "closing" })) });
+    }
+    await this.decideOne(m, intent, nowMs, cfgHash, seed, g, res);
+  }
+
+  /** True when the intent was allowed or clipped and planned into at least one child. */
   private async decideOne(m: MasterState, intent: Intent, nowMs: number, cfgHash: `0x${string}`, seed: string,
-    g: { killed: boolean; readFailed: Partial<Record<AgentVenue, boolean>>; expired: Partial<Record<AgentVenue, boolean>>; skew: (v: AgentVenue) => boolean }, res: TickResult): Promise<void> {
+    g: { killed: boolean; readFailed: Partial<Record<AgentVenue, boolean>>; expired: Partial<Record<AgentVenue, boolean>>; skew: (v: AgentVenue) => boolean }, res: TickResult): Promise<boolean> {
     res.intents++;
     const v = intent.venue as AgentVenue;
     const hasKey = this.keyState(m, v, nowMs) === "ok";
@@ -304,6 +343,7 @@ export class Runner {
       m.pending.push(p);
     });
     for (const k of Object.keys(m.newRiskByDay)) if (k < utcDay(nowMs - 2 * 86_400_000)) delete m.newRiskByDay[k];
+    return children.length > 0;
   }
 
   private async cancelNewRisk(m: MasterState, nowMs: number, why: string, res: TickResult): Promise<void> {
