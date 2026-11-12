@@ -2,6 +2,9 @@
 // `${method}\n${path}\n${sha256(body)}\n${tsMs}` (sha256 as 0x-hex of the raw body), headers x-subrosa-ts and
 // x-subrosa-sig, 60 s window, each signature accepted once (R9). No route returns key bytes (R1); errors are generic.
 // The enclave has no withdraw, transfer or revoke route: exits go wallet -> relayer or chain directly (R7).
+// Todo 25: a master that sent a request key (inside its signed /agents call) must also send x-subrosa-mac, an
+// HMAC-SHA256 under that key of `${method}\n${path}\n${sha256(body)}\n${tsMs}\n${sig}` (lowercase hex). It is checked
+// before any queueing or recovery and only decides cost and order; the signature is still verified on every request.
 import { createHmac, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
 import { Hono, type Context } from "hono";
 import { isAddress, recoverMessageAddress, verifyTypedData } from "viem";
@@ -74,7 +77,18 @@ export interface ApiDeps {
   region: RegionConfig;
   /** The slow lane's timer (setTimeout by default); tests inject a manual one so pacing never depends on wall time. */
   schedule?: (fn: () => void, ms: number) => void;
+  /** EIP-191 recovery (viem by default); tests inject a counting wrapper to prove junk never reaches it. */
+  recover?: (a: { message: string; signature: `0x${string}` }) => Promise<string>;
 }
+
+/** Todo 25: the request MAC, constant-time. `key` is the master's request key, `mac` the header (64 lowercase hex). */
+export function macOk(key: Buffer, msg: string, mac: string): boolean {
+  if (!/^[0-9a-f]{64}$/.test(mac)) return false;
+  const want = createHmac("sha256", key).update(msg).digest();
+  return timingSafeEqual(want, Buffer.from(mac, "hex"));
+}
+const REQ_KEYS = "reqkeys/index";
+const REQ_KEY_RE = /^0x[0-9a-fA-F]{64}$/;
 
 /** Sealed: linkId -> master only. r2-enclave-06: link codes live in memory (10 minutes; a restart just drops them). */
 interface Links { links: Record<string, string> }
@@ -139,6 +153,21 @@ export function buildApi(d: ApiDeps): Hono {
   // address can never block the owner, r2-enclave-04); only its failures are counted, and a failure answers 429 once
   // the budget is spent, so the answer never tells a stranger whether an address is a live master.
   const live = (m: string): boolean => d.vault.hasActive(m) || !!d.runner.master(m);
+  // Todo 25: request keys, sealed as one index (master -> key), loaded once and held in memory; never logged or returned.
+  let reqKeysP: Promise<Map<string, Buffer>> | null = null;
+  const reqKeys = (): Promise<Map<string, Buffer>> => (reqKeysP ??= (async () => {
+    const out = new Map<string, Buffer>();
+    if (await d.sealer.has(REQ_KEYS)) for (const [m, k] of Object.entries(JSON.parse(fromUtf8(await d.sealer.unseal(REQ_KEYS))) as Record<string, string>)) out.set(m, Buffer.from(k, "hex"));
+    return out;
+  })().catch((e) => { reqKeysP = null; throw e; }));
+  const setReqKey = async (m: string, hex: string) => {
+    const keys = await reqKeys();
+    keys.set(m, Buffer.from(hex.slice(2), "hex"));
+    const o: Record<string, string> = {};
+    for (const [k, v] of keys) o[k] = v.toString("hex");
+    await d.sealer.seal(REQ_KEYS, utf8(JSON.stringify(o)));
+  };
+  const recover = d.recover ?? ((a: { message: string; signature: `0x${string}` }) => recoverMessageAddress(a));
   const preAuthTake = (c: Context, t: number): boolean => {
     const ip = ipOf(c);
     return win.take(`pa-ip|${ip}`, lim.preAuthPerIpPerMin, 60_000, t)
@@ -152,9 +181,12 @@ export function buildApi(d: ApiDeps): Hono {
   app.use("/v1/masters/:master/*", async (c, next) => {
     const master = (c.req.param("master") ?? "").toLowerCase();
     if (!isAddress(master)) return c.json({ error: "unauthorized" }, 401);
-    const isLive = live(master);
+    // a master with a request key is judged by its MAC (below), never by budgets strangers can spend
+    const keyed = (await reqKeys()).get(master);
+    const isLive = live(master) || !!keyed;
     if (!isLive && !preAuthTake(c, now())) return limited(c);
     c.set("liveMaster" as never, isLive as never);
+    c.set("reqKey" as never, keyed as never);
     await next();
   });
 
@@ -179,7 +211,8 @@ export function buildApi(d: ApiDeps): Hono {
     await next();
   });
 
-  // ---- EV-1 / R1: the slow lane. Recoveries past the failure budget run one per slowLaneIntervalMs at most, so a flood
+  // ---- EV-1 / R1: the slow lane, now only for a live master with no request key yet (todo 25: a master with one is
+  // decided by its MAC and never queues). Recoveries past the failure budget run one per slowLaneIntervalMs at most, so a flood
   // of strangers' signatures costs the event loop (shared with the runner) a bounded share. Nothing about the request
   // is trusted here: the body is unsigned until recovery, so a brake waits like any other request. Each source (client,
   // master) has its own queue of at most slowLanePerSource waiters, and the sources are served in turn, so one
@@ -251,13 +284,18 @@ export function buildApi(d: ApiDeps): Hono {
     const ts = Number(c.req.header("x-subrosa-ts")), sig = (c.req.header("x-subrosa-sig") ?? "").toLowerCase();
     const t = now();
     if (!Number.isSafeInteger(ts) || Math.abs(t - ts) > AUTH_WINDOW_MS || !canonicalSig(sig)) return unauthorized(c);
+    const body = c.req.method === "GET" ? "" : ((c.get("body" as never) as string) ?? "");
+    const path = new URL(c.req.url).pathname;
+    const msg = `${c.req.method}\n${path}\n${sha256Hex(body)}\n${ts}`;
+    // Todo 25: a master with a request key: a missing or wrong MAC is refused here, before any queue or recovery (it
+    // spends only the pre-auth budget, like an unknown master); a correct one skips the reservation and the slow lane.
+    const reqKey = c.get("reqKey" as never) as Buffer | undefined;
+    if (reqKey && !macOk(reqKey, `${msg}\n${sig}`, c.req.header("x-subrosa-mac") ?? "")) return unauthorized(c);
     // r2-enclave-01: prune at most once a second, so a flood of fresh signatures does not make every request O(seen)
     if (t - lastPrune >= 1000) { lastPrune = t; for (const [s, exp] of seen) if (exp < t) seen.delete(s); }
     else { const e = seen.get(sig); if (e !== undefined && e < t) seen.delete(sig); }
     // EV-3: a canonical signature has exactly one spelling, so this key cannot be dodged by rewriting v or s
     if (seen.has(sig)) return unauthorized(c);
-    const body = c.req.method === "GET" ? "" : ((c.get("body" as never) as string) ?? "");
-    const path = new URL(c.req.url).pathname;
     // r2-enclave-04: bounds count signed requests only, so unsigned junk cannot fill them. Behind the dstack gateway
     // every client may share one address, so a master with an active agent is bounded per master and never by an IP
     // bucket it shares with strangers. The brake (reduce-only, part of every exit) is never limited here.
@@ -270,7 +308,8 @@ export function buildApi(d: ApiDeps): Hono {
     if (post && win.full(post[0], post[1], t)) return limited(c);
     const isLive = !!c.get("liveMaster" as never);
     let reserved: [string, number][] | null = null;
-    if (isLive) {
+    if (isLive && !reqKey) {
+      // a live master without a request key yet (approved before todo 25): the bounded slow lane below
       const keys = failKeys(ipOf(c), m);
       if (keys.every(([k, max]) => !win.full(k, max, t))) { for (const [k, max] of keys) win.take(k, max, 60_000, t); reserved = keys; }
       else {
@@ -279,18 +318,16 @@ export function buildApi(d: ApiDeps): Hono {
         const wait = slowLane(`${net48(ipOf(c))}|${m}`);
         if (!wait || !(await wait)) return limited(c);
         if (Math.abs(now() - ts) > AUTH_WINDOW_MS) return c.json({ error: "unauthorized" }, 401);
-        if (Math.abs(now() - ts) > AUTH_WINDOW_MS) return c.json({ error: "unauthorized" }, 401);
       }
     }
-    if (seen.has(sig)) return reserved ? c.json({ error: "unauthorized" }, 401) : (isLive ? limited(c) : unauthorized(c));
+    if (seen.has(sig)) return reserved || reqKey ? c.json({ error: "unauthorized" }, 401) : (isLive ? limited(c) : unauthorized(c));
     seen.set(sig, ts + 2 * AUTH_WINDOW_MS); // held across the recovery, so a concurrent copy cannot pass the check too
-    const msg = `${c.req.method}\n${path}\n${sha256Hex(body)}\n${ts}`;
     let who = "";
-    try { who = await recoverMessageAddress({ message: msg, signature: sig as `0x${string}` }); } catch { who = ""; }
+    try { who = await recover({ message: msg, signature: sig as `0x${string}` }); } catch { who = ""; }
     if (who.toLowerCase() !== m) {
       seen.delete(sig);
       // a live master's failure spent its reserved units (401); past the budget it answers 429, like an unknown master
-      if (isLive) return reserved ? c.json({ error: "unauthorized" }, 401) : limited(c);
+      if (isLive) return reserved || reqKey ? c.json({ error: "unauthorized" }, 401) : limited(c);
       return unauthorized(c);
     }
     if (reserved) { const t2 = now(); for (const [k] of reserved) win.give(k, t2); }
@@ -307,6 +344,8 @@ export function buildApi(d: ApiDeps): Hono {
     const b = bodyOf(c);
     const venue = venueOf(b?.venue);
     if (!venue) return c.json({ error: "bad_venue" }, 400);
+    // todo 25: the request key rides inside this signed call (set, or rotated by a renewal); never echoed back
+    if (b.reqKey !== undefined && (typeof b.reqKey !== "string" || !REQ_KEY_RE.test(b.reqKey) || /^0x0+$/.test(b.reqKey))) return c.json({ error: "bad_req_key" }, 400);
     const t = now(), ip = ipOf(c);
     for (const [k, v] of pending) if (t - v.atMs > lim.pendingTtlMs) pending.delete(k);
     // RC3: a few agent requests per master and per IP, and a bounded number of brand-new masters per IP and overall
@@ -317,6 +356,7 @@ export function buildApi(d: ApiDeps): Hono {
       win.take(`new-ip|${ip}`, lim.newMastersPerIpPerDay, 86_400_000, t); win.take("new-all", lim.newMastersPerHour, HOUR, t);
     }
     win.take(`agents-m|${master}`, lim.agentsPerMasterPerHour, HOUR, t); if (!known) win.take(`agents-ip|${ip}`, lim.agentsPerIpPerHour, HOUR, t);
+    if (typeof b.reqKey === "string") await setReqKey(master, b.reqKey.toLowerCase());
     if (venue === "arcus") {
       const accountIndex = b.accountIndex === undefined ? 1 : b.accountIndex;
       const { publicKeyHex } = await d.vault.newEd25519Agent(master, "arcus", t, accountIndex);

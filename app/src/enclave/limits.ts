@@ -22,6 +22,8 @@ export interface ApiLimits {
   preAuthPerNet48PerMin: number; //   per IPv6 /48
   preAuthGlobalPerMin: number; //     across every client
   getsPerMasterPerMin: number; //     signed GETs of a master with a live agent, after auth
+  // Todo 25: none of the EV-1 budgets below apply to a master with a request key: its MAC is checked first, junk is
+  // refused before any recovery and a correct MAC goes straight to recovery. They remain for live masters without one.
   // EV-1: a request naming a live master reserves one unit of every pre-auth budget above plus this per-(client,
   // master) budget before its signature is recovered; a success gives the units back, so only failures spend them.
   // Once any of them is spent the recovery waits in the slow lane: one recovery per slowLaneIntervalMs at most, at

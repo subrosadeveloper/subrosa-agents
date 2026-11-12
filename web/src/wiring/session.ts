@@ -4,7 +4,10 @@
 import { privateKeyToAccount, type PrivateKeyAccount } from "viem/accounts";
 import type { Address, Hex } from "viem";
 import { DERIVE_MESSAGE, brand } from "../sdk";
-import { deriveMaster, receiptSecret, rootFromSignature } from "../../../sdk/src/derive";
+import { hmac } from "@noble/hashes/hmac.js";
+import { sha256 } from "@noble/hashes/sha2.js";
+import { bytesToHex, hexToBytes, utf8ToBytes } from "@noble/hashes/utils.js";
+import { deriveMaster, receiptSecret, requestKey, rootFromSignature } from "../../../sdk/src/derive";
 import { getWallet } from "./wallet";
 
 export interface Master { readonly index: number; readonly address: Address }
@@ -62,6 +65,15 @@ export function masterSigner(m: Master): PrivateKeyAccount {
 export function receiptSecretFor(m: Master): Hex {
   if (!root) throw new Error("locked: derive your accounts again");
   return receiptSecret(root, m.index);
+}
+/** Todo 25: the master's request key, sent once inside the signed agent approval (never stored by the page). */
+export function requestKeyFor(m: Master): Hex {
+  if (!root) throw new Error("locked: derive your accounts again");
+  return requestKey(root, m.index);
+}
+/** HMAC-SHA256 under the master's request key (lowercase hex), the enclave's x-subrosa-mac. */
+export function requestMacFor(m: Master, message: string): string {
+  return bytesToHex(hmac(sha256, hexToBytes(requestKeyFor(m).slice(2)), utf8ToBytes(message)));
 }
 export function withRoot<T>(fn: (root: Hex) => T): T {
   if (!root) throw new Error("locked: derive your accounts again");

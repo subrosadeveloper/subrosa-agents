@@ -1,7 +1,7 @@
 // HL and Arcus agent approvals (R3). The enclave issues the key; the master signs the approval; the page refuses an
 // agent address it saw before, an HL expiry beyond 30 days, and any Arcus index outside 0-9 (255 means every sub-account).
 import { enclaveCall } from "./auth";
-import { masterSigner, withRoot, type Master } from "./session";
+import { masterSigner, requestKeyFor, withRoot, type Master } from "./session";
 import { reviveTypedData, type TypedData } from "./typed";
 import { concat, keccak256, stringToHex, type Address, type Hex } from "viem";
 
@@ -26,7 +26,7 @@ export const _resetSeenForTests = () => seen.clear();
 
 export async function approveHl(m: Master, now: () => number = Date.now): Promise<void> {
   loadSeen();
-  const r = await enclaveCall<{ agentAddress: Address; typedData: TypedData }>(m, "POST", `/v1/masters/${m.address.toLowerCase()}/agents`, { venue: "hl-tradexyz" });
+  const r = await enclaveCall<{ agentAddress: Address; typedData: TypedData }>(m, "POST", `/v1/masters/${m.address.toLowerCase()}/agents`, { venue: "hl-tradexyz", reqKey: requestKeyFor(m) });
   if (seen.has(tag(r.agentAddress))) throw new Error("the service offered an agent key address that was used before; refusing");
   const td = reviveTypedData(r.typedData);
   const until = /valid_until (\d+)/.exec(String(td.message.agentName ?? ""))?.[1];
@@ -40,7 +40,7 @@ export async function approveHl(m: Master, now: () => number = Date.now): Promis
 
 export async function approveArcus(m: Master, subaccount: number, now: () => number = Date.now): Promise<void> {
   if (!Number.isInteger(subaccount) || subaccount < 0 || subaccount > 9) throw new Error("Arcus sub-account must be 0 to 9");
-  const r = await enclaveCall<{ typedData: TypedData }>(m, "POST", `/v1/masters/${m.address.toLowerCase()}/agents`, { venue: "arcus", accountIndex: subaccount });
+  const r = await enclaveCall<{ typedData: TypedData }>(m, "POST", `/v1/masters/${m.address.toLowerCase()}/agents`, { venue: "arcus", accountIndex: subaccount, reqKey: requestKeyFor(m) });
   const td = reviveTypedData(r.typedData);
   if (Number(td.message.accountIndex) !== subaccount) throw new Error("approval names a different sub-account; refusing");
   const t = now(), vu = Number(td.message.validUntil);

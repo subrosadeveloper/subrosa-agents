@@ -28,3 +28,10 @@ export function deriveMaster(root: Hex, index: number) {
 export function receiptSecret(root: Hex, index: number): Hex {
   return keccak256(concat([toHex("receipt/v1"), root, toHex(index, { size: 4 })]));
 }
+
+/** Per-master request key (todo 25): the enclave stores it at the owner's signed agent approval and then checks an
+ *  HMAC-SHA256 under it on every request for that master before any signature recovery. Domain-separated from the
+ *  master key and the receipt secret; it only decides cost and order, the owner signature is still required. */
+export function requestKey(root: Hex, index: number): Hex {
+  return keccak256(concat([toHex("request-mac/v1"), root, toHex(index, { size: 4 })]));
+}

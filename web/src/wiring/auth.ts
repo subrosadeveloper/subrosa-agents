@@ -1,8 +1,8 @@
 // Enclave auth (todo 09): EIP-191 over `${method}\n${path}\n${sha256(body)}\n${tsMs}`, signed by the MASTER key.
-// The wallet address is never sent; only the master address appears (in the path), as the enclave requires.
+// Every call also carries x-subrosa-mac (todo 25). The wallet address is never sent; only the master address appears (in the path), as the enclave requires.
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
-import { masterSigner, type Master } from "./session";
+import { masterSigner, requestMacFor, type Master } from "./session";
 import { service } from "./env";
 
 export class ApiError extends Error {
@@ -14,10 +14,13 @@ export const sha256Hex = (s: string): `0x${string}` => `0x${bytesToHex(sha256(ut
 export async function enclaveCall<T>(m: Master, method: "GET" | "POST", path: string, body?: unknown, now: () => number = Date.now): Promise<T> {
   const raw = method === "GET" ? "" : JSON.stringify(body ?? {});
   const ts = now();
-  const signature = await masterSigner(m).signMessage({ message: `${method}\n${path}\n${sha256Hex(raw)}\n${ts}` });
+  const message = `${method}\n${path}\n${sha256Hex(raw)}\n${ts}`;
+  const signature = await masterSigner(m).signMessage({ message });
+  // todo 25: the request MAC lets the enclave drop junk before any recovery; the signature is still checked
+  const mac = requestMacFor(m, `${message}\n${signature.toLowerCase()}`);
   const res = await fetch(`${service("enclave")}${path}`, {
     method,
-    headers: { "x-subrosa-ts": String(ts), "x-subrosa-sig": signature, ...(method === "POST" ? { "content-type": "application/json" } : {}) },
+    headers: { "x-subrosa-ts": String(ts), "x-subrosa-sig": signature, "x-subrosa-mac": mac, ...(method === "POST" ? { "content-type": "application/json" } : {}) },
     ...(method === "POST" ? { body: raw } : {}),
     credentials: "omit", referrerPolicy: "no-referrer",
   });
