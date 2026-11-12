@@ -121,5 +121,55 @@ rpc_logs() {
   done
 }
 
+# ── reads (r3-r3_web_exit-01): every on-chain or API read ends in exactly one of three states ──
+#   0  value     RV (chain) or AV (API body) holds the answer
+#   1  none      a definite negative from the chain: the call reverted
+#   3  answered  the API answered 4xx (not 429): the caller decides whether it is the venue's documented not-found
+#   2  unknown   RPC or transport error, timeout, 429, 5xx, or an answer that does not parse
+# Callers write `rc=0; rd ... || rc=$?` and branch on rc. Nothing here turns an error into a zero or an empty value,
+# and no read runs inside [ ]. READ_TRIES (default 3) and READ_ARGS (extra cast flags, e.g. --rpc-timeout 5) bound
+# a read; the untrusted unlisted candidates are read once with a short timeout.
+rd() { # <cmd...>: RV = the command's stdout
+  local n=0 tries="${READ_TRIES:-3}"
+  RV=""
+  while [ "$n" -lt "$tries" ]; do
+    if RV="$("$@" 2>"$R3_TMP")"; then return 0; fi
+    RV=""
+    if grep -qi "revert" "$R3_TMP"; then return 1; fi
+    n=$((n + 1)); [ "$n" -ge "$tries" ] || sleep "$n"
+  done
+  return 2
+}
+rd_word() { # <check> <cmd...>: rd, then RV = the first word of the first line, which must pass <check>
+  local check="$1" rc=0; shift
+  rd "$@" || rc=$?
+  [ "$rc" = 0 ] || return "$rc"
+  RV="$(printf '%s\n' "$RV" | awk 'NR==1{print $1}')"
+  if "$check" "$RV"; then return 0; fi
+  printf 'unexpected answer: %s\n' "$RV" > "$R3_TMP"; RV=""
+  return 2
+}
+rd_uint() { rd_word is_uint "$@"; }
+rd_addr() { rd_word is_addr "$@"; }
+API_CODE=""
+api() { # <url> [curl args...]: AV = the body; API_CODE = the HTTP status (000 = no answer)
+  local url="$1" n=0 tries="${READ_TRIES:-3}"; shift
+  while [ "$n" -lt "$tries" ]; do
+    AV=""; API_CODE=000
+    if API_CODE="$("$CURL" -sS --max-time "${READ_TIMEOUT:-20}" -o "$R3_TMP.body" -w '%{http_code}' "$@" "$url" 2>"$R3_TMP")"; then
+      AV="$(cat "$R3_TMP.body")"
+      case "$API_CODE" in 2??) return 0 ;; 429) ;; 4??) return 3 ;; esac
+    else API_CODE=000; fi
+    printf 'HTTP %s from %s\n' "$API_CODE" "${url%%\?*}" >> "$R3_TMP"
+    n=$((n + 1)); [ "$n" -ge "$tries" ] || sleep "$n"
+  done
+  return 2
+}
+jget() { # <json> <jq filter>: the value, or nothing when the JSON does not parse (callers treat nothing as unknown)
+  local out
+  if out="$(printf '%s' "$1" | "$JQ" -r "$2" 2>/dev/null)"; then printf '%s' "$out"; fi
+}
+
 pad32() { printf '0x000000000000000000000000%s' "$(lower "${1#0x}")"; }
+# cnum: for the test helpers only (an error reads as empty here); exit.sh reads through rd_uint.
 cnum() { "$CAST" call "$@" | awk '{print $1}'; }

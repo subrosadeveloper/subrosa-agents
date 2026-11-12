@@ -27,6 +27,8 @@ Bun.serve({ port, hostname: "127.0.0.1", async fetch(req) {
   log.push(`${req.method} ${u.pathname}${u.search}`);
   if (u.pathname === "/log") return j(log);
   if (u.pathname === "/control") { Object.assign(state, body); return j({ ok: true }); }
+  // state.fail: { "<path>": <HTTP status> } answers that status (a rate limit, an outage) for that path
+  if (state.fail?.[u.pathname]) return j({ error: "injected failure" }, Number(state.fail[u.pathname]));
   if (u.pathname === "/info" && body.type === "clearinghouseState") return j({ withdrawable: state.hl[lc(body.user)] ?? "0.0", marginSummary: {} });
   if (u.pathname === "/exchange") {
     const a = body.action;

@@ -9,7 +9,8 @@
 # Per strategy account (master): find its vaults (factory logs), revoke the agent, withdraw every token to --to,
 # then with --venues: Hyperliquid withdraw3 to --to, Arcus and Lighter withdrawals (they pay only the master itself),
 # and finally sweep whatever the master holds to --to. Every step reads chain or venue state first and skips what
-# is already done, so it is safe to run again; a second run after a full exit prints "nothing left".
+# is already done, so it is safe to run again; a second run after a full exit prints "nothing left" (exit 0). A read
+# that fails (RPC or venue error) prints "could not check ..., run again" and exits 2; a failed step exits 1.
 # Tokens: every token the registry ever listed, USDG, the vault's own swap outputs and each --token ADDR are withdrawn.
 # Any other token sent to a vault (anyone can send one) is only listed; --token ADDR or --include-unlisted withdraws
 # it, after every listed token of every account. --vault ADDR limits the run to that vault (repeatable).
@@ -53,7 +54,7 @@ while [ $# -gt 0 ]; do
     --lighter-api) LIGHTER_API="${2:-}"; shift 2 ;;
     --lighter-contract) LIGHTER_CONTRACT="${2:-}"; shift 2 ;;
     --usdg) USDG="${2:-}"; shift 2 ;;
-    -h|--help) sed -n '2,15p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,16p' "$0"; exit 0 ;;
     *) die "unknown option $1 (see --help)" ;;
   esac
 done
@@ -91,6 +92,21 @@ if [ "$MODE" = "self" ] || [ "$TOPUP" = 1 ]; then
 fi
 case "$RELAYER" in ''|https://*|http://127.0.0.1:*|http://localhost:*) ;; *) die "--relayer must be an https URL" ;; esac
 
+mkdir -p "$OUT/$CHAIN/state"
+RUN_TS="$(date -u +%Y%m%dT%H%M%SZ)"
+RPC_ERR_FILE="$OUT/$CHAIN/state/rpc-errors-$RUN_TS.txt"; : > "$RPC_ERR_FILE"; R3_TMP="$OUT/$CHAIN/state/read-err-$RUN_TS.txt"
+SUMMARY="$OUT/$CHAIN/summary-$RUN_TS.txt"
+: > "$SUMMARY"
+note() { say "$*"; printf '%s\n' "$*" >> "$SUMMARY"; }
+# UNKNOWN counts reads that ended unknown (lib.sh rd/api). Any at the end: "could not check X, run again", exit 2.
+UNKNOWN=0; UNKNOWN_LIST=""
+unknown() { # <what>
+  note "  could not check $1 ($(tr '\n' ' ' < "$R3_TMP" | cut -c1-120)); run again"
+  UNKNOWN=$((UNKNOWN + 1)); UNKNOWN_LIST="$UNKNOWN_LIST
+$1"
+}
+early_unknown() { say "could not check $1 ($(tr '\n' ' ' < "$R3_TMP" | cut -c1-120)); run again"; exit 2; }
+
 # ── where the contracts are (a file in this repo, or --factory; never a website) ──
 [ -n "$DEPLOYMENTS" ] || DEPLOYMENTS="$ROOT/contracts/deployments/$CHAIN.json"
 if [ -z "$FACTORY" ]; then
@@ -99,8 +115,9 @@ if [ -z "$FACTORY" ]; then
   [ -n "$USDG" ] || USDG="$("$JQ" -r '.addresses.USDG // .addresses.MockUSDG // empty' "$DEPLOYMENTS")"
 fi
 is_addr "$FACTORY" || die "factory address missing"
-[ "$("$CAST" codesize "$FACTORY" --rpc-url "$RPC")" != "0" ] || die "no contract at factory $FACTORY on chain $CHAIN"
-LATEST="$("$CAST" block-number --rpc-url "$RPC")"
+rc=0; rd_uint "$CAST" codesize "$FACTORY" --rpc-url "$RPC" || rc=$?
+[ "$rc" = 0 ] || early_unknown "the factory $FACTORY"
+[ "$RV" != 0 ] || die "no contract at factory $FACTORY on chain $CHAIN"
 # Address-filtered log queries scan from block 0 by default (a few dozen queries on the public RPC). The block in the
 # deployments file is not used: on Arbitrum-style chains a recorded block.number is the L1 number, not this chain's.
 [ -n "$FROM_BLOCK" ] || FROM_BLOCK=0
@@ -113,12 +130,6 @@ if [ "$ARCUS_CHAIN" = 46630 ]; then : "${ARCUS_API:=https://api.testnet.arcus.xy
 : "${LIGHTER_API:=https://api.rh.lighter.xyz}"
 : "${LIGHTER_CONTRACT:=0x94bAB9693Ba2f6358507eFfcbd372b0660AFfF9d}"
 
-mkdir -p "$OUT/$CHAIN/state"
-RUN_TS="$(date -u +%Y%m%dT%H%M%SZ)"
-RPC_ERR_FILE="$OUT/$CHAIN/state/rpc-errors-$RUN_TS.txt"; : > "$RPC_ERR_FILE"; R3_TMP="$OUT/$CHAIN/state/read-err-$RUN_TS.txt"
-SUMMARY="$OUT/$CHAIN/summary-$RUN_TS.txt"
-: > "$SUMMARY"
-note() { say "$*"; printf '%s\n' "$*" >> "$SUMMARY"; }
 PLANNED=0; DONE=0; STUCK=0; WAITING=0
 # FAILED counts steps that went wrong on chain or at the relayer. Each one used to stop the whole run; now the other
 # tokens, vaults, masters and venues still run, and the script exits 1 at the end so a caller still sees the failure.
@@ -138,13 +149,21 @@ if [ "$EXECUTE" = 1 ]; then
   [ "$(lower "$typed")" = "$want" ] || die "confirmation did not match the destination; nothing was sent"
 fi
 
-LATEST="$("$CAST" block-number --rpc-url "$RPC")"
+rc=0; rd_uint "$CAST" block-number --rpc-url "$RPC" || rc=$?
+[ "$rc" = 0 ] || early_unknown "the latest block"
+LATEST="$RV"
 T_OPENED="$("$CAST" keccak 'VaultOpened(address,address,bytes32)')"
 T_TRANSFER="$("$CAST" keccak 'Transfer(address,address,uint256)')"
 
 T_SWAPPED="$("$CAST" keccak 'Swapped(address,address,uint256,uint256)')"
 T_ASSETSET="$("$CAST" keccak 'AssetSet(address)')"
-REGISTRY="$("$CAST" call "$FACTORY" 'registry()(address)' --rpc-url "$RPC" 2>/dev/null || true)"
+REGISTRY=""
+rc=0; rd_addr "$CAST" call "$FACTORY" 'registry()(address)' --rpc-url "$RPC" || rc=$?
+case "$rc" in
+  0) REGISTRY="$RV" ;;
+  1) note "  ok:   this factory has no token registry" ;;
+  *) unknown "the token registry (the tokens it listed may be missing from this run)" ;;
+esac
 # every token the registry EVER listed (from past logs, so a later delisting changes nothing), read once
 EVER_LISTED=""
 if is_addr "$REGISTRY"; then
@@ -170,52 +189,63 @@ received_tokens() {
   fi
 }
 
-# held <token> <holder> [unlisted]: sets HELD to the holder's balance. r2-r2_web_exit-01: "cannot read" is never
-# "not a token". Each read is tried 3 times. Only a definite answer (no code, decimals() reverts) skips a token; an RPC
-# error leaves HELD=0 and HELD_ERR=1, counts as STUCK and FAILED, and the run ends with "could not check ..., run
-# again" and exit 1. A Transfer-log-only candidate ([unlisted]) that cannot be read is listed but not counted, since
-# it is never withdrawn by default and anyone can create one.
-UNREAD=0; UNREAD_LIST=""
-read3() { # <cmd...>: runs it up to 3 times; stdout of the first success; R3_ERR holds the last error text
-  local n=0 o
-  while [ $n -lt 3 ]; do
-    if o="$("$@" 2>"$R3_TMP")"; then printf '%s' "$o"; return 0; fi
-    n=$((n + 1)); [ $n -ge 3 ] || sleep "$n"
-  done
-  return 1
-}
-unread() { # <token> <holder> <what> [unlisted]
-  HELD=0; HELD_ERR=1
-  if [ "${4:-}" = unlisted ]; then note "  unlisted: could not read $3 of $1 for $2 (RPC error); it is not withdrawn by default"; return 0; fi
-  note "  STUCK: could not check token $1 in $2 ($3 failed at the RPC: $(tr '\n' ' ' < "$R3_TMP" | cut -c1-120)); run again"
-  UNREAD=$((UNREAD + 1)); UNREAD_LIST="$UNREAD_LIST $1"; STUCK=$((STUCK + 1)); FAILED=$((FAILED + 1))
-}
+# held <token> <holder> [unlisted]: sets HELD to the holder's balance. "cannot read" is never "not a token": only a
+# definite answer (no code, decimals() reverts) skips a token. An unknown read leaves HELD=0 and HELD_ERR=1 and is
+# counted as unknown (exit 2, "could not check ..., run again"). A Transfer-log-only candidate ([unlisted]) is read
+# once with a short timeout; when it cannot be read it is listed, and counted only with --include-unlisted (anyone
+# can create one, and it is never withdrawn by default).
 held() {
-  local t="$1" h="$2" kind="${3:-}" b cs
+  local t="$1" h="$2" kind="${3:-}" rc READ_TRIES="${READ_TRIES:-3}" RA=""
+  if [ "$kind" = unlisted ]; then READ_TRIES=1; RA="--rpc-timeout 5"; fi
   HELD=0; HELD_ERR=0
-  cs="$(read3 "$CAST" codesize "$t" --rpc-url "$RPC")" || { unread "$t" "$h" "codesize" "$kind"; return 0; }
-  if [ "$cs" = 0 ]; then note "  skip: $t has no contract code, so it is not a token"; return 0; fi
-  if ! read3 "$CAST" call "$t" 'decimals()(uint8)' --rpc-url "$RPC" >/dev/null; then
-    if grep -qi "revert" "$R3_TMP"; then note "  skip: $t reverts on decimals(), so it is not a token"; return 0; fi
-    unread "$t" "$h" "decimals()" "$kind"; return 0
+  # shellcheck disable=SC2086
+  rc=0; rd_uint "$CAST" codesize "$t" --rpc-url "$RPC" $RA || rc=$?
+  [ "$rc" = 0 ] || { held_unknown "$t" "$h" codesize "$kind"; return 0; }
+  if [ "$RV" = 0 ]; then note "  skip: $t has no contract code, so it is not a token"; return 0; fi
+  # shellcheck disable=SC2086
+  rc=0; rd "$CAST" call "$t" 'decimals()(uint8)' --rpc-url "$RPC" $RA || rc=$?
+  if [ "$rc" = 1 ]; then note "  skip: $t reverts on decimals(), so it is not a token"; return 0; fi
+  [ "$rc" = 0 ] || { held_unknown "$t" "$h" "decimals()" "$kind"; return 0; }
+  # shellcheck disable=SC2086
+  rc=0; rd_uint "$CAST" call "$t" 'balanceOf(address)(uint256)' "$h" --rpc-url "$RPC" $RA || rc=$?
+  [ "$rc" = 0 ] || { held_unknown "$t" "$h" balanceOf "$kind"; return 0; }
+  HELD="$RV"
+}
+held_unknown() { # <token> <holder> <what> [unlisted]
+  HELD=0; HELD_ERR=1
+  if [ "${4:-}" = unlisted ] && [ "$UNLISTED" = 0 ]; then
+    note "  unlisted: could not read $3 of $1 for $2; it is not withdrawn by default"; return 0
   fi
-  b="$(read3 "$CAST" call "$t" 'balanceOf(address)(uint256)' "$h" --rpc-url "$RPC")" || { unread "$t" "$h" "balanceOf" "$kind"; return 0; }
-  b="$(printf '%s' "$b" | awk '{print $1}')"
-  if ! is_uint "$b"; then note "  skip: $t does not answer balanceOf with a number, so it is not a token"; return 0; fi
-  HELD="$b"
+  unknown "token $1 in $2 ($3 failed at the RPC)"
 }
 
-ok_receipt() { [ -n "$1" ] && [ "$("$CAST" receipt "$1" --json --rpc-url "$RPC" 2>/dev/null | "$JQ" -r .status 2>/dev/null)" = 0x1 ]; }
+ok_receipt() { # <hash>: success only when the receipt is read and its status is 0x1
+  local rc=0
+  [ -n "$1" ] || return 1
+  rd "$CAST" receipt "$1" --json --rpc-url "$RPC" || rc=$?
+  [ "$rc" = 0 ] || { unknown "the receipt of $1"; return 1; }
+  [ "$(jget "$RV" .status)" = 0x1 ]
+}
 bc_ge() { [ "$(printf '%s >= %s\n' "$1" "$2" | /usr/bin/bc)" = 1 ]; }
 
 # master_tx <index> <master> <to> <calldata> [value]: a transaction signed offline by the master, sent raw.
 master_tx() {
-  local i="$1" m="$2" to="$3" data="$4" value="${5:-0}" nonce gp gas need bal raw h
-  nonce="$("$CAST" nonce "$m" --rpc-url "$RPC")"
-  gp="$("$CAST" gas-price --rpc-url "$RPC")"; gp=$((gp + gp / 5))
-  gas="$("$CAST" estimate --from "$m" --value "$value" "$to" "$data" --rpc-url "$RPC" 2>/dev/null)" || { note "  STUCK: the chain refuses this call from $m to $to"; STUCK=$((STUCK + 1)); return 1; }
+  local i="$1" m="$2" to="$3" data="$4" value="${5:-0}" nonce gp gas need bal raw h out
+  local rc=0
+  rd_uint "$CAST" nonce "$m" --rpc-url "$RPC" || rc=$?
+  [ "$rc" = 0 ] || { unknown "the nonce of master $m"; return 1; }
+  nonce="$RV"
+  rd_uint "$CAST" gas-price --rpc-url "$RPC" || rc=$?
+  [ "$rc" = 0 ] || { unknown "the gas price"; return 1; }
+  gp="$RV"; gp=$((gp + gp / 5))
+  rd_uint "$CAST" estimate --from "$m" --value "$value" "$to" "$data" --rpc-url "$RPC" || rc=$?
+  if [ "$rc" = 1 ]; then note "  STUCK: the chain refuses this call from $m to $to"; STUCK=$((STUCK + 1)); return 1; fi
+  [ "$rc" = 0 ] || { unknown "the gas for a call from $m to $to"; return 1; }
+  gas="$RV"
   gas=$((gas + gas / 4 + 10000)); need="$(printf '%s*%s+%s\n' "$gas" "$gp" "$value" | /usr/bin/bc)"
-  bal="$("$CAST" balance "$m" --rpc-url "$RPC")"
+  rd_uint "$CAST" balance "$m" --rpc-url "$RPC" || rc=$?
+  [ "$rc" = 0 ] || { unknown "the gas balance of master $m"; return 1; }
+  bal="$RV"
   if ! bc_ge "$bal" "$need"; then
     if [ "$TOPUP" = 1 ] && [ -n "$SEND_ARGS" ]; then
       note "  top-up: sending $(printf '%s-%s\n' "$need" "$bal" | /usr/bin/bc) wei of gas money from your wallet to master $m"
@@ -228,7 +258,8 @@ master_tx() {
     fi
   fi
   raw="$(signer "{\"op\":\"tx\",\"index\":$i,\"expect\":\"$m\",\"tx\":{\"chainId\":$CHAIN,\"to\":\"$to\",\"data\":\"$data\",\"value\":\"$value\",\"nonce\":\"$nonce\",\"gas\":\"$gas\",\"gasPrice\":\"$gp\"}}" | "$JQ" -r .raw)"
-  h="$("$CAST" publish "$raw" --rpc-url "$RPC" 2>/dev/null | "$JQ" -r '.transactionHash // empty' 2>/dev/null || true)"
+  h=""
+  if out="$("$CAST" publish "$raw" --rpc-url "$RPC" 2>/dev/null)"; then h="$(jget "$out" '.transactionHash // empty')"; fi
   [ -n "$h" ] || h="$("$CAST" keccak "$raw")"
   "$CAST" receipt "$h" --rpc-url "$RPC" > /dev/null 2>&1 || true
   ok_receipt "$h" || { note "  STUCK: transaction $h failed on chain (to $to); the next steps still run"; STUCK=$((STUCK + 1)); FAILED=$((FAILED + 1)); return 1; }
@@ -237,9 +268,14 @@ master_tx() {
 
 # bysig <index> <master> <withdraw|revoke> <vault> [token]: owner-signed action, submitted by your wallet or a relayer
 bysig() {
-  local i="$1" m="$2" kind="$3" v="$4" t="${5:-}" n now dl sig body id st tries h
-  n="$(cnum "$FACTORY" 'nonces(address)(uint256)' "$m" --rpc-url "$RPC")"
-  now="$("$CAST" block latest -f timestamp --rpc-url "$RPC")"; dl=$((now + 3600))
+  local i="$1" m="$2" kind="$3" v="$4" t="${5:-}" n now dl sig body id st tries h res
+  local rc=0
+  rd_uint "$CAST" call "$FACTORY" 'nonces(address)(uint256)' "$m" --rpc-url "$RPC" || rc=$?
+  [ "$rc" = 0 ] || { unknown "the signing nonce of master $m"; return 1; }
+  n="$RV"
+  rd_uint "$CAST" block latest -f timestamp --rpc-url "$RPC" || rc=$?
+  [ "$rc" = 0 ] || { unknown "the latest block time"; return 1; }
+  now="$RV"; dl=$((now + 3600))
   if [ "$kind" = withdraw ]; then
     sig="$(signer "{\"op\":\"withdraw\",\"index\":$i,\"expect\":\"$m\",\"params\":{\"factory\":\"$FACTORY\",\"chainId\":$CHAIN,\"vault\":\"$v\",\"token\":\"$t\",\"to\":\"$TO\",\"amount\":\"$MAXUINT\",\"nonce\":\"$n\",\"deadline\":\"$dl\"}}" | "$JQ" -r .signature)"
     body="{\"kind\":\"withdraw\",\"args\":{\"vault\":\"$v\",\"token\":\"$t\",\"to\":\"$TO\",\"amount\":\"$MAXUINT\",\"deadline\":\"$dl\"},\"sig\":\"$sig\"}"
@@ -257,11 +293,13 @@ bysig() {
     fi
     ok_receipt "$h" || { note "  STUCK: the $kind on $v${t:+ of $t} failed on chain (${h:-not sent}); the next steps still run"; STUCK=$((STUCK + 1)); FAILED=$((FAILED + 1)); return 1; }
   else
-    id="$("$CURL" -sS --max-time 30 -X POST -H 'content-type: application/json' -d "$body" "$RELAYER/v1/relay" | "$JQ" -r '.id // empty')" || true
+    id=""
+    if res="$("$CURL" -sS --max-time 30 -X POST -H 'content-type: application/json' -d "$body" "$RELAYER/v1/relay" 2>/dev/null)"; then id="$(jget "$res" '.id // empty')"; fi
     [ -n "$id" ] || { note "  STUCK: the relayer did not accept it. Re-run with --self-submit --wallet ... (your wallet pays the gas). Step: $kind on $v${t:+ of $t}"; STUCK=$((STUCK + 1)); FAILED=$((FAILED + 1)); return 1; }
     tries=0; st=""; h=""
     while [ $tries -lt 90 ]; do
-      st="$("$CURL" -sS --max-time 10 "$RELAYER/v1/relay/$id" | "$JQ" -r '.state + " " + (.txHash // "")')" || st=""
+      st=""; rc=0; READ_TRIES=1 READ_TIMEOUT=10 api "$RELAYER/v1/relay/$id" || rc=$?
+      [ "$rc" != 0 ] || st="$(jget "$AV" '.state + " " + (.txHash // "")')"
       case "$st" in mined*) h="${st#mined }"; break ;; failed*) note "  STUCK: the relayer reports failed for $id ($kind on $v${t:+ of $t}); re-run with --self-submit"; STUCK=$((STUCK + 1)); FAILED=$((FAILED + 1)); return 1 ;; esac
       tries=$((tries + 1)); sleep 2
     done
@@ -271,32 +309,52 @@ bysig() {
 }
 
 vault_step() { # <index> <master> <vault> [since block]
-  local i="$1" m="$2" v="$3" agent t bal
+  local i="$1" m="$2" v="$3" agent t bal rc=0
   note "  vault $v"
-  agent="$("$CAST" call "$v" 'policy()(address,uint64,uint64,uint64,uint16)' --rpc-url "$RPC" | sed -n 1p)"
-  if [ "$(lower "$agent")" != "$ZERO" ]; then
+  rd_addr "$CAST" call "$v" 'policy()(address,uint64,uint64,uint64,uint16)' --rpc-url "$RPC" || rc=$?
+  agent="$RV"
+  if [ "$rc" != 0 ]; then unknown "the agent of vault $v (policy() failed at the RPC)"
+  elif [ "$(lower "$agent")" != "$ZERO" ]; then
     plan "revoke agent $agent on $v"
     if [ "$EXECUTE" = 1 ]; then
       if [ "$MODE" = direct ]; then master_tx "$i" "$m" "$v" "$("$CAST" calldata 'revoke()')" || true; else bysig "$i" "$m" revoke "$v" || true; fi
     fi
   else note "  ok:   agent already revoked"; fi
   for t in $(received_tokens "$v" "${4:-}"); do
-    case "$t" in u:*) unlisted_token "$i" "$m" "$v" "${t#u:}"; continue ;; esac
+    case "$t" in u:*) candidate "$i" "$m" "$v" "${t#u:}"; continue ;; esac
     withdraw_token "$i" "$m" "$v" "$t"
   done
 }
 
-# unlisted_token <index> <master> <holder> <token>: a Transfer-log-only candidate. Listed with its balance; with
-# --include-unlisted queued to run after every listed token of every account (r2-r2_web_exit-03).
-DEFERRED=""
+# candidate <index> <master> <holder> <token>: a Transfer-log-only candidate (anyone can emit such a log). Nothing is
+# read here (r3-r3_web_exit-02): it is queued and read only after every vault, venue and master is done, once, with a
+# short timeout, and at most UNLISTED_CAP per holder.
+CANDS=""; CAND_HOLDER=""; CAND_N=0; UNLISTED_CAP=20
+candidate() {
+  if [ "$CAND_HOLDER" != "$3" ]; then CAND_HOLDER="$3"; CAND_N=0; fi
+  CAND_N=$((CAND_N + 1))
+  if [ "$CAND_N" -gt "$UNLISTED_CAP" ]; then
+    [ "$CAND_N" != $((UNLISTED_CAP + 1)) ] || note "  unlisted: more than $UNLISTED_CAP unlisted candidates were sent to $3; the rest are not checked (name one with --token ADDR)"
+    return 0
+  fi
+  CANDS="$CANDS $1,$2,$3,$4"
+}
+
+# unlisted_token <index> <master> <holder> <token>: listed with its balance; withdrawn only with --include-unlisted
 unlisted_token() {
   held "$4" "$3" unlisted
   [ "$HELD" != 0 ] || return 0
-  if [ "$UNLISTED" = 1 ]; then
-    note "  unlisted: token $4 holds $HELD in $3; it is withdrawn at the end (--include-unlisted)"
-    DEFERRED="$DEFERRED $1,$2,$3,$4"
-  else
+  if [ "$UNLISTED" = 0 ]; then
     note "  unlisted: token $4 holds $HELD in $3; not withdrawn by default (anyone can send a token). Add --token $4 or --include-unlisted to withdraw it"
+    return 0
+  fi
+  note "  unlisted: token $4 holds $HELD in $3; withdrawn now (--include-unlisted)"
+  if [ "$3" = "$2" ]; then
+    plan "move $HELD of unlisted token $4 from the master $2 to $TO"
+    [ "$EXECUTE" = 1 ] || return 0
+    master_tx "$1" "$2" "$4" "$("$CAST" calldata 'transfer(address,uint256)' "$TO" "$HELD")" < /dev/null || return 0
+  else
+    withdraw_token "$1" "$2" "$3" "$4" < /dev/null
   fi
 }
 
@@ -321,27 +379,35 @@ recent() { # <state file> <max age s>: a venue withdrawal we already sent and th
 }
 
 hl_step() { # Hyperliquid: withdraw3 to --to, signed by the master (the only signer HL accepts for it)
-  local i="$1" m="$2" w units body res chain
-  w="$("$CURL" -sS --max-time 20 -X POST -H 'content-type: application/json' -d "{\"type\":\"clearinghouseState\",\"user\":\"$m\"}" "$HL_API/info" | "$JQ" -r '.withdrawable // empty' 2>/dev/null)" || w=""
-  [ -n "$w" ] || { note "  hyperliquid: could not read the account (try again later)"; STUCK=$((STUCK + 1)); return 0; }
+  local i="$1" m="$2" w units body res chain rc=0
+  api "$HL_API/info" -X POST -H 'content-type: application/json' -d "{\"type\":\"clearinghouseState\",\"user\":\"$m\"}" || rc=$?
+  [ "$rc" = 0 ] || { unknown "the hyperliquid account of $m (HTTP $API_CODE)"; return 0; }
+  w="$(jget "$AV" '.withdrawable // empty')"
+  [ -n "$w" ] || { unknown "the hyperliquid account of $m (no withdrawable in the answer)"; return 0; }
   units="$(dec_units "$w" 6)"
   if [ "$units" -le 1000000 ]; then note "  ok:   hyperliquid withdrawable $w USDC (nothing above the 1 USDC fee)"; return 0; fi
   plan "hyperliquid withdraw3 of $w USDC to $TO (arrives on Arbitrum, minus the 1 USDC fee)"
   [ "$EXECUTE" = 1 ] || return 0
   chain=true; [ "$HL_TESTNET" = 0 ] || chain=false
   body="$(signer "{\"op\":\"hl\",\"index\":$i,\"expect\":\"$m\",\"params\":{\"destination\":\"$TO\",\"amount\":\"$w\",\"time\":\"$(date +%s)000\",\"mainnet\":$chain}}" | "$JQ" -c .body)"
-  res="$("$CURL" -sS --max-time 30 -X POST -H 'content-type: application/json' -d "$body" "$HL_API/exchange")" || res=""
-  if [ "$(printf '%s' "$res" | "$JQ" -r '.status // empty' 2>/dev/null)" = ok ]; then note "  sent: hyperliquid accepted the withdrawal"; DONE=$((DONE + 1))
+  res="(no answer)"
+  if res="$("$CURL" -sS --max-time 30 -X POST -H 'content-type: application/json' -d "$body" "$HL_API/exchange" 2>&1)"; then :; fi
+  if [ "$(jget "$res" '.status // empty')" = ok ]; then note "  sent: hyperliquid accepted the withdrawal"; DONE=$((DONE + 1))
   else note "  STUCK: hyperliquid answered: $res"; STUCK=$((STUCK + 1)); fi
 }
 
 arcus_step() { # Arcus: wallet-signed withdraw; Arcus pays only the master's own address, the sweep then moves it
-  local i="$1" m="$2" a res fc units st body
+  local i="$1" m="$2" a res fc units st body rc
   [ -n "$ARCUS_BRIDGE" ] || { note "  arcus: pass --arcus-bridge (BridgeVault from docs.arcus.xyz submit-withdrawal page)"; return 0; }
   for a in $ARCUS_ACCOUNTS; do
-    res="$("$CURL" -sS --max-time 20 "$ARCUS_API/v1/account?address=$m&accountIndex=$a")" || res=""
-    fc="$(printf '%s' "$res" | "$JQ" -r '.freeCollateral // empty' 2>/dev/null)" || fc=""
-    if [ -z "$fc" ]; then [ "$a" != 0 ] || note "  arcus sub-account 0: $(printf '%s' "$res" | "$JQ" -r '.error // "no account"' 2>/dev/null || echo unreadable)"; continue; fi
+    rc=0; api "$ARCUS_API/v1/account?address=$m&accountIndex=$a" || rc=$?
+    # the documented "never deposited" answer is HTTP 404 {"error":"no activity"}; anything else is unknown
+    if [ "$rc" = 3 ] && [ "$API_CODE" = 404 ] && [ "$(jget "$AV" '.error // empty')" = "no activity" ]; then
+      [ "$a" != 0 ] || note "  ok:   no arcus sub-account 0 for $m"; continue
+    fi
+    [ "$rc" = 0 ] || { unknown "arcus sub-account $a of $m (HTTP $API_CODE)"; continue; }
+    fc="$(jget "$AV" '.freeCollateral // empty')"
+    [ -n "$fc" ] || { unknown "arcus sub-account $a of $m (no freeCollateral in the answer)"; continue; }
     units="$(dec_units "$fc" 9)"
     [ "${#units}" -ge 10 ] || { [ "$a" != 0 ] || note "  ok:   arcus sub-account $a free collateral $fc (below the 1 USDG minimum)"; continue; }
     st="$OUT/$CHAIN/state/arcus-$(lower "$m")-$a"
@@ -349,8 +415,9 @@ arcus_step() { # Arcus: wallet-signed withdraw; Arcus pays only the master's own
     plan "arcus withdraw $fc USDG from sub-account $a to the master $m (close open positions first to free all of it)"
     [ "$EXECUTE" = 1 ] || continue
     body="$(signer "{\"op\":\"arcus\",\"index\":$i,\"expect\":\"$m\",\"params\":{\"chainId\":$ARCUS_CHAIN,\"bridgeVault\":\"$ARCUS_BRIDGE\",\"accountIndex\":$a,\"amount\":\"$units\",\"nonce\":\"$(date +%s)000000000\"}}" | "$JQ" -c .body)"
-    res="$("$CURL" -sS --max-time 30 -X POST -H 'content-type: application/json' -d "$body" "$ARCUS_API/v1/withdraw")" || res=""
-    if [ -n "$(printf '%s' "$res" | "$JQ" -r '.withdrawalId // empty' 2>/dev/null)" ]; then
+    res="(no answer)"
+    if res="$("$CURL" -sS --max-time 30 -X POST -H 'content-type: application/json' -d "$body" "$ARCUS_API/v1/withdraw" 2>&1)"; then :; fi
+    if [ -n "$(jget "$res" '.withdrawalId // empty')" ]; then
       printf '%s\n%s\n' "$(date +%s)" "$(date -u '+%Y-%m-%d %H:%M UTC') id $(printf '%s' "$res" | "$JQ" -r .withdrawalId)" > "$st"
       note "  sent: arcus withdrawal $(printf '%s' "$res" | "$JQ" -r .withdrawalId)"; DONE=$((DONE + 1))
     else note "  STUCK: arcus answered: $res"; STUCK=$((STUCK + 1)); fi
@@ -358,32 +425,44 @@ arcus_step() { # Arcus: wallet-signed withdraw; Arcus pays only the master's own
 }
 
 lighter_step() { # Lighter RH: L1 withdraw request from the master (pays only the owner), then claim the pending balance
-  local i="$1" m="$2" res acct col units st pend
-  res="$("$CURL" -sS --max-time 20 "$LIGHTER_API/api/v1/account?by=l1_address&value=$m")" || res=""
-  acct="$(printf '%s' "$res" | "$JQ" -r '.accounts[0].index // .accounts[0].account_index // empty' 2>/dev/null)" || acct=""
-  if [ -n "$acct" ]; then
-    col="$(printf '%s' "$res" | "$JQ" -r '.accounts[0].collateral // "0"')"; units="$(dec_units "$col" 6)"
-    st="$OUT/$CHAIN/state/lighter-$(lower "$m")"
-    if [ "${#units}" -lt 7 ]; then note "  ok:   lighter account $acct collateral $col (below the 1 USDG minimum)"
-    elif recent "$st" 86400 && ok_receipt "$(sed -n 3p "$st")"; then note "  wait: lighter withdrawal requested $(sed -n 2p "$st"), Lighter is processing it"; WAITING=$((WAITING + 1))
+  local i="$1" m="$2" acct col units st rc=0 code
+  api "$LIGHTER_API/api/v1/account?by=l1_address&value=$m" || rc=$?
+  acct=""; code=""
+  if [ "$rc" = 0 ] || [ "$rc" = 3 ]; then code="$(jget "$AV" '.code // empty')"; fi
+  if [ "$code" = 21100 ]; then note "  ok:   no lighter account for $m" # the documented "account not found"
+  elif [ "$rc" != 0 ]; then unknown "the lighter account of $m (HTTP $API_CODE)"
+  else
+    acct="$(jget "$AV" '.accounts[0].index // .accounts[0].account_index // empty')"
+    col="$(jget "$AV" '.accounts[0].collateral // empty')"
+    if [ -z "$acct" ] || [ -z "$col" ]; then unknown "the lighter account of $m (no account or collateral in the answer)"
     else
-      plan "lighter withdraw $col USDG from account $acct to the master $m (close open positions first)"
-      if [ "$EXECUTE" = 1 ] && master_tx "$i" "$m" "$LIGHTER_CONTRACT" "$("$CAST" calldata 'withdraw(uint48,uint16,uint8,uint64)' "$acct" 3 0 "$units")"; then
-        printf '%s\n%s\n%s\n' "$(date +%s)" "$(date -u '+%Y-%m-%d %H:%M UTC')" "$LAST_TX" > "$st"
+      units="$(dec_units "$col" 6)"
+      st="$OUT/$CHAIN/state/lighter-$(lower "$m")"
+      if [ "${#units}" -lt 7 ]; then note "  ok:   lighter account $acct collateral $col (below the 1 USDG minimum)"
+      elif recent "$st" 86400 && ok_receipt "$(sed -n 3p "$st")"; then note "  wait: lighter withdrawal requested $(sed -n 2p "$st"), Lighter is processing it"; WAITING=$((WAITING + 1))
+      else
+        plan "lighter withdraw $col USDG from account $acct to the master $m (close open positions first)"
+        if [ "$EXECUTE" = 1 ] && master_tx "$i" "$m" "$LIGHTER_CONTRACT" "$("$CAST" calldata 'withdraw(uint48,uint16,uint8,uint64)' "$acct" 3 0 "$units")"; then
+          printf '%s\n%s\n%s\n' "$(date +%s)" "$(date -u '+%Y-%m-%d %H:%M UTC')" "$LAST_TX" > "$st"
+        fi
       fi
     fi
-  else note "  ok:   no lighter account for $m"; fi
-  pend="$(cnum "$LIGHTER_CONTRACT" 'getPendingBalance(address,uint16)(uint128)' "$m" 3 --rpc-url "$RPC" 2>/dev/null || echo 0)"
-  if [ -n "$pend" ] && [ "$pend" != 0 ]; then
-    plan "claim $pend USDG units Lighter has ready for $m"
-    [ "$EXECUTE" = 1 ] && master_tx "$i" "$m" "$LIGHTER_CONTRACT" "$("$CAST" calldata 'withdrawPendingBalance(address,uint16,uint128)' "$m" 3 "$pend")" || true
+  fi
+  rc=0; rd_uint "$CAST" codesize "$LIGHTER_CONTRACT" --rpc-url "$RPC" || rc=$?
+  if [ "$rc" != 0 ]; then unknown "the Lighter contract $LIGHTER_CONTRACT"; return 0; fi
+  if [ "$RV" = 0 ]; then note "  ok:   no Lighter contract on chain $CHAIN, so no pending balance"; return 0; fi
+  rc=0; rd_uint "$CAST" call "$LIGHTER_CONTRACT" 'getPendingBalance(address,uint16)(uint128)' "$m" 3 --rpc-url "$RPC" || rc=$?
+  if [ "$rc" != 0 ]; then unknown "the Lighter pending balance of $m (getPendingBalance failed at the RPC)"; return 0; fi
+  if [ "$RV" != 0 ]; then
+    plan "claim $RV USDG units Lighter has ready for $m"
+    [ "$EXECUTE" = 1 ] && master_tx "$i" "$m" "$LIGHTER_CONTRACT" "$("$CAST" calldata 'withdrawPendingBalance(address,uint16,uint128)' "$m" 3 "$RV")" || true
   fi
 }
 
 sweep_step() { # <index> <master> [since]: whatever the master itself holds (venue payouts land here) goes to --to
   local i="$1" m="$2" t bal
   for t in $(received_tokens "$m" "${3:-}"); do
-    case "$t" in u:*) unlisted_token "$i" "$m" "$m" "${t#u:}"; continue ;; esac
+    case "$t" in u:*) candidate "$i" "$m" "$m" "${t#u:}"; continue ;; esac
     held "$t" "$m"; bal="$HELD"
     [ "$bal" != 0 ] || continue
     plan "move $bal of token $t from the master $m to $TO"
@@ -399,13 +478,16 @@ for m in $MASTERS; do
   note ""
   note "master $i: $m"
   if [ -n "$VAULTS" ]; then
-    vs=""; for v in $VAULTS; do
-      [ "$(lower "$("$CAST" call "$FACTORY" 'ownerOf(address)(address)' "$v" --rpc-url "$RPC")")" = "$(lower "$m")" ] && vs="$vs $v" || note "  skip: $v is not a vault of this master"
+    vs=""; vu=0; for v in $VAULTS; do
+      rc=0; rd_addr "$CAST" call "$FACTORY" 'ownerOf(address)(address)' "$v" --rpc-url "$RPC" || rc=$?
+      if [ "$rc" != 0 ]; then unknown "whether $v is a vault of master $m (ownerOf failed at the RPC)"; vu=1
+      elif [ "$(lower "$RV")" = "$(lower "$m")" ]; then vs="$vs $v"
+      else note "  skip: $v is not a vault of this master"; fi
     done
   else
-    vs="$(rpc_logs "$FROM_BLOCK" "$LATEST" "[\"$T_OPENED\",null,\"$(pad32 "$m")\"]" "$FACTORY" | "$JQ" -r '.topics[1] + " " + (.blockNumber)' | sed 's/^0x000000000000000000000000/0x/' | sort -u)"
+    vu=0; vs="$(rpc_logs "$FROM_BLOCK" "$LATEST" "[\"$T_OPENED\",null,\"$(pad32 "$m")\"]" "$FACTORY" | "$JQ" -r '.topics[1] + " " + (.blockNumber)' | sed 's/^0x000000000000000000000000/0x/' | sort -u)"
   fi
-  [ -n "$vs" ] || note "  ok:   no vaults"
+  [ -n "$vs" ] || [ "$vu" = 1 ] || note "  ok:   no vaults"
   # vs holds "vault [openedAtBlockHex]" lines; tokens sent to a vault are looked for from ~1 day before it opened
   first=""
   while read -r v ob; do
@@ -423,28 +505,23 @@ EOF
   sweep_step "$i" "$m" "$first"
 done
 
-# --include-unlisted: the unlisted candidates, only now that every listed token of every account is done
-for d in $DEFERRED; do
+# the unlisted candidates, only now that every vault, venue and master is done (r3-r3_web_exit-02)
+for d in $CANDS; do
   di="${d%%,*}"; d="${d#*,}"; dm="${d%%,*}"; d="${d#*,}"; dh="${d%%,*}"; dt="${d#*,}"
-  note ""
-  note "unlisted token $dt in $dh (master $di)"
-  if [ "$dh" = "$dm" ]; then
-    held "$dt" "$dm" unlisted; [ "$HELD" != 0 ] || continue
-    plan "move $HELD of unlisted token $dt from the master $dm to $TO"
-    [ "$EXECUTE" = 1 ] || continue
-    master_tx "$di" "$dm" "$dt" "$("$CAST" calldata 'transfer(address,uint256)' "$TO" "$HELD")" < /dev/null || continue
-  else
-    withdraw_token "$di" "$dm" "$dh" "$dt" < /dev/null
-  fi
+  unlisted_token "$di" "$dm" "$dh" "$dt"
 done
 
 note ""
 # r2-r2_web_exit-01: a read that failed anywhere in the run (a token, or a log query in a subshell) means this run
 # cannot know it is complete: say what could not be checked, never "nothing left", and exit non-zero.
 LOGERR=0; [ ! -s "$RPC_ERR_FILE" ] || LOGERR="$(wc -l < "$RPC_ERR_FILE" | tr -d ' ')"
-if [ "$LOGERR" != 0 ]; then note "could not check: $LOGERR log queries failed at the RPC (vaults or tokens may be missing from this run); run again"; STUCK=$((STUCK + 1)); FAILED=$((FAILED + 1)); fi
-for t in $UNREAD_LIST; do note "could not check $t, run again"; done
-if [ "$PLANNED" = 0 ] && [ "$WAITING" = 0 ] && [ "$STUCK" = 0 ]; then
+if [ "$LOGERR" != 0 ]; then UNKNOWN=$((UNKNOWN + 1)); UNKNOWN_LIST="$UNKNOWN_LIST
+$LOGERR log queries (vaults or tokens may be missing from this run)"; fi
+if [ "$UNKNOWN" != 0 ]; then
+  printf '%s\n' "$UNKNOWN_LIST" | while IFS= read -r x; do if [ -n "$x" ]; then note "could not check $x, run again"; fi; done
+fi
+# "nothing left" only when every read was a definite answer and nothing is planned, waiting or stuck
+if [ "$PLANNED" = 0 ] && [ "$WAITING" = 0 ] && [ "$STUCK" = 0 ] && [ "$UNKNOWN" = 0 ]; then
   note "nothing left$([ "$VENUES" = 1 ] || echo " on chain $CHAIN (add --venues to check Hyperliquid, Arcus and Lighter)")"
 elif [ "$EXECUTE" = 1 ]; then
   note "done: $DONE sent, $WAITING still processing at a venue, $STUCK need you (see STUCK lines). Run again to check."
@@ -452,4 +529,5 @@ else
   note "dry run: $PLANNED to do, $WAITING processing, $STUCK need you. Add --execute and a way to send (see --help) to do it."
 fi
 note "summary saved: $SUMMARY"
+[ "$UNKNOWN" = 0 ] || exit 2
 [ "$FAILED" = 0 ] || exit 1

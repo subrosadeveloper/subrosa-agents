@@ -1,7 +1,7 @@
 #!/bin/bash
 # r2-r2_web_exit-01: an RPC error while reading a token is "could not check, run again", never "not a token". The
 # vault holds only USDG and every read of USDG fails at the RPC. The run must name USDG as unchecked, exit non-zero,
-# and never print "nothing left" (dry run and --execute alike).
+# and never print "nothing left" (dry run and --execute alike). Since r3-r3_web_exit-01 an unknown read exits 2.
 . "$(cd "$(dirname "$0")" && pwd -P)/helpers.sh"
 setup_local
 M0="$(master_addr 0)"
@@ -18,14 +18,14 @@ FLAKY_PID=$!; FLAKY="http://127.0.0.1:$FP"
 i=0; while ! curl -s "$FLAKY/failed" >/dev/null 2>&1; do i=$((i + 1)); [ $i -lt 60 ] || fail "rpc proxy did not start"; sleep 0.25; done
 
 rc=0; RPC="$FLAKY" run_exit "$WORK/dry" "" --to "$DEST" --index 0 || rc=$?
-[ "$rc" != 0 ] || fail "dry run exited 0 although USDG could not be read: $(cat "$WORK/dry")"
+[ "$rc" = 2 ] || fail "dry run exited $rc, not 2, although USDG could not be read: $(cat "$WORK/dry")"
 grep -q "nothing left" "$WORK/dry" && fail "dry run claims nothing left although USDG could not be read: $(cat "$WORK/dry")"
 grep -qi "could not check.*$(lower "$USDG").*run again" "$WORK/dry" || fail "no 'could not check <USDG>, run again' line: $(cat "$WORK/dry")"
 grep -qi "not a token" "$WORK/dry" && fail "an RPC error was reported as 'not a token': $(cat "$WORK/dry")"
 ok "dry run: an unreadable USDG is 'could not check, run again', exit $rc, never 'nothing left'"
 
 rc=0; SUBROSA_EXIT_SENDER="$USER" RPC="$FLAKY" run_exit "$WORK/self" "$(last6 "$DEST")" --to "$DEST" --index 0 --execute --self-submit || rc=$?
-[ "$rc" != 0 ] || fail "execute exited 0 although USDG could not be read: $(cat "$WORK/self")"
+[ "$rc" = 2 ] || fail "execute exited $rc, not 2, although USDG could not be read: $(cat "$WORK/self")"
 grep -q "nothing left" "$WORK/self" && fail "execute claims nothing left: $(cat "$WORK/self")"
 grep -qi "could not check.*$(lower "$USDG").*run again" "$WORK/self" || fail "execute: no 'could not check' line: $(cat "$WORK/self")"
 ok "execute: an unreadable USDG ends the run with 'could not check', exit $rc"

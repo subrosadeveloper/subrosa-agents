@@ -5,6 +5,9 @@
 const port = Number(process.argv[2]);
 const upstream = process.env.UPSTREAM!;
 const failTo = new Set((process.env.FAIL_TO ?? "").toLowerCase().split(",").filter(Boolean));
+// FAIL_SEL: comma-separated 4-byte selectors; every eth_call whose data starts with one answers an error
+const failSel = new Set((process.env.FAIL_SEL ?? "").toLowerCase().split(",").filter(Boolean));
+const selOf = (r: Req): string => r.method === "eth_call" ? String((r.params?.[0] as { data?: string; input?: string } | undefined)?.data ?? (r.params?.[0] as { input?: string } | undefined)?.input ?? "").slice(0, 10).toLowerCase() : "";
 let failed = 0;
 
 type Req = { id?: unknown; method?: string; params?: unknown[] };
@@ -16,7 +19,7 @@ const target = (r: Req): string => {
 };
 
 async function one(r: Req): Promise<unknown> {
-  if (failTo.has(target(r))) { failed++; return { jsonrpc: "2.0", id: r.id, error: { code: -32603, message: "internal error: upstream timed out" } }; }
+  if (failTo.has(target(r)) || failSel.has(selOf(r))) { failed++; return { jsonrpc: "2.0", id: r.id, error: { code: -32603, message: "internal error: upstream timed out" } }; }
   const res = await fetch(upstream, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(r) });
   return res.json();
 }
