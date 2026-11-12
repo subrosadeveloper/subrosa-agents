@@ -15,17 +15,14 @@ function throttled(chatId: number, d: BotDeps): boolean {
 function wrong(chatId: number, d: BotDeps) { const l = d.tries.get(chatId) ?? []; l.push(d.now()); d.tries.set(chatId, l); }
 
 export function describeStatus(n: number, s: LinkStatus): string {
-  const open = s.openPositions;
-  const pnl = Math.round(s.pnlRounded);
-  const change = pnl === 0 ? "about 0 USD" : `${pnl > 0 ? "up" : "down"} about ${Math.abs(pnl)} USD`;
   const lines = [
     `Account ${n}`,
     `Mandate: ${s.mandate ?? "none set"}`,
-    `Open positions: ${open}`,
-    `Today: ${change}`,
+    `Open positions: ${s.positions}`,
+    `Down from peak: ${s.drawdown}`,
     `Reduce-only brake: ${s.killed ? "on" : "off"}`,
   ];
-  for (const k of s.keyExpiries) lines.push(`Agent key for ${k.venue}: ${k.daysLeft} day${k.daysLeft === 1 ? "" : "s"} left`);
+  for (const k of s.keys) lines.push(k.state === "expired" ? `Agent key for ${k.venue}: expired` : `Agent key for ${k.venue}: ${k.state === "ok" ? "valid" : "under 7 days left"}`);
   return lines.join("\n");
 }
 

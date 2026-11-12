@@ -20,7 +20,19 @@ import { AGENT_VENUES, type AgentVenue, type KeyVault } from "./vault";
 export const AUTH_WINDOW_MS = 60_000;
 export const LINK_CODE_MS = 10 * 60_000;
 export const LINK_CODE_LEN = 10;
-export const LINK_STATUS_PER_MIN = 4;
+/** r2-enclave-05: a few bot reads per link per hour, each served from a snapshot at most an hour old. */
+export const LINK_STATUS_PER_HOUR = 6;
+export const LINK_SNAPSHOT_MS = 3_600_000;
+export type PositionsBucket = "none" | "1-3" | "4+";
+export type DrawdownBucket = "none" | "under 1%" | "1-5%" | "over 5%";
+export type KeyState = "ok" | "under 7 days" | "expired";
+export const positionsBucket = (n: number): PositionsBucket => (n <= 0 ? "none" : n <= 3 ? "1-3" : "4+");
+export function drawdownBucket(peak: number, last: number): DrawdownBucket {
+  if (!(peak > 0) || !(last < peak)) return "none";
+  const dd = (peak - last) / peak;
+  return dd < 0.01 ? "under 1%" : dd <= 0.05 ? "1-5%" : "over 5%";
+}
+export const keyState = (validUntilMs: number, t: number): KeyState => (validUntilMs <= t ? "expired" : validUntilMs - t < 7 * 86_400_000 ? "under 7 days" : "ok");
 /** No 0/O, 1/I/l: a code read off a screen and typed into Telegram must not be misread. */
 export const LINK_CODE_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
 const newLinkCode = (): string => Array.from({ length: LINK_CODE_LEN }, () => LINK_CODE_ALPHABET[randomInt(LINK_CODE_ALPHABET.length)]).join("");
@@ -77,6 +89,7 @@ export function buildApi(d: ApiDeps): Hono {
   let links: Links | null = null;
   const loadLinks = async (): Promise<Links> => (links ??= (await d.sealer.has("links/index")) ? { links: JSON.parse(fromUtf8(await d.sealer.unseal("links/index"))).links ?? {} } : { links: {} });
   const codes = new Map<string, { master: string; expMs: number }>(), codeOf = new Map<string, string>();
+  const snapshots = new Map<string, { atMs: number; body: Record<string, unknown> }>();
   const dropCode = (code: string) => { const e = codes.get(code); if (e) { codes.delete(code); if (codeOf.get(e.master) === code) codeOf.delete(e.master); } };
   const saveLinks = async () => d.sealer.seal("links/index", utf8(JSON.stringify(links)));
   const sealedHash = async (name: string) => ((await d.sealer.has(name)) ? fromUtf8(await d.sealer.unseal(name)) : null);
@@ -284,20 +297,26 @@ export function buildApi(d: ApiDeps): Hono {
   app.get("/v1/links/:linkId/status", async (c) => {
     const master = (await loadLinks()).links[c.req.param("linkId")];
     if (!master) return c.json({ error: "not_found" }, 404);
-    const m = d.runner.master(master), t = now();
-    // RC18: a few status reads per link per minute; bulk polling of every link cannot run quietly
-    if (!win.take(`link|${c.req.param("linkId")}`, LINK_STATUS_PER_MIN, 60_000, t)) return limited(c);
-    // RC18: exactly what the bot shows. A count of open positions, never per-symbol notionals (those would let the bot
-    // host match a chat to a public venue account).
-    let openPositions = 0;
-    for (const byV of Object.values(m?.posByVenue ?? {})) for (const u of Object.values(byV)) if (Math.abs(u) > 0) openPositions++;
-    const pnl = m && m.peakEquityUsd > 0 ? Math.round((m.lastEquityUsd - m.peakEquityUsd) / 10) * 10 : 0;
-    return c.json({ mandate: m?.mandate?.template ?? null, openPositions, pnlRounded: pnl, killed: d.runner.killed(master),
-      keyExpiries: expiries(master, t).map((k) => ({ venue: k.venue, daysLeft: Math.max(0, Math.floor((k.validUntilMs - t) / 86_400_000)) })) });
+    const linkId = c.req.param("linkId"), t = now();
+    // r2-enclave-05: a few reads per link per hour, and only coarse buckets from a snapshot at most an hour old, so the
+    // bot host cannot build a series to match against a public venue account. The brake state is the user's own and live.
+    if (!win.take(`link|${linkId}`, LINK_STATUS_PER_HOUR, LINK_SNAPSHOT_MS, t)) return limited(c);
+    let snap = snapshots.get(linkId);
+    if (!snap || t - snap.atMs >= LINK_SNAPSHOT_MS) {
+      const m = d.runner.master(master);
+      let open = 0;
+      for (const byV of Object.values(m?.posByVenue ?? {})) for (const u of Object.values(byV)) if (Math.abs(u) > 0) open++;
+      snap = { atMs: t, body: { mandate: m?.mandate?.template ?? null, positions: positionsBucket(open),
+        drawdown: drawdownBucket(m?.peakEquityUsd ?? 0, m?.lastEquityUsd ?? 0),
+        keys: expiries(master, t).map((k) => ({ venue: k.venue, state: keyState(k.validUntilMs, t) })) } };
+      snapshots.set(linkId, snap);
+    }
+    return c.json({ ...snap.body, killed: d.runner.killed(master) });
   });
   app.delete("/v1/links/:linkId", async (c) => {
     const l = await loadLinks();
     delete l.links[c.req.param("linkId")];
+    snapshots.delete(c.req.param("linkId"));
     await saveLinks();
     return c.json({ ok: true });
   });

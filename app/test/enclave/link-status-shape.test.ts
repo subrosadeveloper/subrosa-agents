@@ -3,7 +3,7 @@
 import { describe, expect, test } from "bun:test";
 import * as enclaveApi from "../../src/enclave/api";
 const { buildApi, sealTokenHashes } = enclaveApi;
-const LINK_STATUS_PER_MIN: number = (enclaveApi as { LINK_STATUS_PER_MIN?: number }).LINK_STATUS_PER_MIN ?? 4;
+const LINK_STATUS_PER_MIN: number = (enclaveApi as { LINK_STATUS_PER_HOUR?: number }).LINK_STATUS_PER_HOUR ?? 6; // r2-enclave-05: now per hour
 import { sha256Hex } from "../../src/enclave/canon";
 import { addMaster, makeEnv, newUser, signed, testClock, TEST_REGION, withPeer, MON_RTH } from "./helpers";
 
@@ -27,8 +27,8 @@ describe("RC18 link status shape", () => {
     const { bot, linkId } = await linked();
     const r = await bot("GET", `/v1/links/${linkId}/status`);
     const j = await r.json();
-    expect(Object.keys(j).sort()).toEqual(["keyExpiries", "killed", "mandate", "openPositions", "pnlRounded"]);
-    expect(j.openPositions).toBe(2);
+    expect(Object.keys(j).sort()).toEqual(["drawdown", "keys", "killed", "mandate", "positions"]); // r2-enclave-05 buckets
+    expect(j.positions).toBe("1-3");
     const text = JSON.stringify(j);
     for (const s of ["NVDA", "AAPL", "1230", "1234"]) expect(text).not.toContain(s);
   });

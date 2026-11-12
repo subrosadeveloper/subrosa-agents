@@ -1,12 +1,12 @@
 import { expect, test } from "bun:test";
 import { setup, TAG } from "./helpers";
-test("R5 status shows rounded whole numbers and no address or long digits", async () => {
+test("R5 status shows coarse buckets and no address or long digits (r2-enclave-05)", async () => {
   const s = setup(); s.enclave.issue("GOODcode01"); await s.say(`/link GOODcode01 ${TAG}`);
-  s.enclave.status_ = { ...s.enclave.status_, pnlRounded: -12.4 };
   const t = (await s.say("/status"))[0].text;
-  expect(t).toContain("Open positions: 2");
-  expect(t).toContain("down about 12 USD");
-  expect(t).toContain("Agent key for hl-tradexyz: 3 days left");
+  expect(t).toContain("Open positions: 1-3");
+  expect(t).toContain("Down from peak: 1-5%");
+  expect(t).not.toContain("Today");
+  expect(t).toContain("Agent key for hl-tradexyz: under 7 days left");
   expect(t).not.toMatch(/0x[0-9a-f]{6}/i);
   expect(t).not.toMatch(/\d+\.\d/);
   expect(t).not.toMatch(/\d{5,}/);

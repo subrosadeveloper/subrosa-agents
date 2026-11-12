@@ -2,7 +2,7 @@ import { MemoryStore } from "../../src/bot/store";
 import { handleUpdate } from "../../src/bot/core";
 import type { BotDeps, EnclaveClient, LinkStatus, TgSend, TgUpdate } from "../../src/bot/types";
 
-export const STATUS: LinkStatus = { mandate: "steady", openPositions: 2, pnlRounded: -12.4, killed: false, keyExpiries: [{ venue: "hl-tradexyz", daysLeft: 3 }] };
+export const STATUS: LinkStatus = { mandate: "steady", positions: "1-3", drawdown: "1-5%", killed: false, keys: [{ venue: "hl-tradexyz", state: "under 7 days" }] };
 export const TAG = "a".repeat(64);
 
 export class MockEnclave implements EnclaveClient {

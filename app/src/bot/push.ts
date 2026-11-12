@@ -6,15 +6,19 @@ export async function statementReady(day: string, d: Pick<BotDeps, "store" | "cf
   return chats.map((chatId) => ({ chatId, text: `Your statement for ${day} is ready. Read and check it at ${d.cfg.webOrigin}/statements` }));
 }
 
-/** `sent` remembers (link, venue) pairs already told for this expiry window; memory only. */
-export async function keyExpiring(d: BotDeps, sent: Set<string>, days = 3): Promise<TgSend[]> {
+/** `sent` remembers (link, venue) pairs already told for this expiry window; memory only. The enclave gives a bucket
+ *  (ok / under 7 days / expired), never exact days (r2-enclave-05). */
+export async function keyExpiring(d: BotDeps, sent: Set<string>): Promise<TgSend[]> {
   const out: TgSend[] = [];
   for (const l of await d.store.allLinks()) {
     const s = await d.enclave.status(l.linkId).catch(() => null);
-    for (const k of s?.keyExpiries ?? []) {
+    for (const k of s?.keys ?? []) {
       const key = `${l.linkId}:${k.venue}`;
-      if (k.daysLeft <= days && !sent.has(key)) { sent.add(key); out.push({ chatId: l.chatId, text: `Agent key for ${k.venue} expires in ${k.daysLeft} day${k.daysLeft === 1 ? "" : "s"}. Renew it on the website.` }); }
-      if (k.daysLeft > days) sent.delete(key);
+      if (k.state !== "ok" && !sent.has(key)) {
+        sent.add(key);
+        out.push({ chatId: l.chatId, text: k.state === "expired" ? `Agent key for ${k.venue} has expired. Renew it on the website.` : `Agent key for ${k.venue} expires within 7 days. Renew it on the website.` });
+      }
+      if (k.state === "ok") sent.delete(key);
     }
   }
   return out;

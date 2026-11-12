@@ -20,7 +20,7 @@ test("R8 BOT_DRY_RUN=1 replays a recorded session end to end", () => {
   const texts = out.filter((o) => o.text).map((o) => o.text as string);
   expect(texts[0]).toContain("cannot trade");
   expect(texts.some((t) => t.includes("Linked"))).toBe(true);
-  expect(texts.some((t) => t.includes("Open positions: 2"))).toBe(true);
+  expect(texts.some((t) => t.includes("Open positions: 1-3"))).toBe(true); // r2-enclave-05: a bucket, not a count
   expect(texts.some((t) => t.includes("did not work"))).toBe(true);
   expect(texts.some((t) => t.includes("unlinked"))).toBe(true);
   expect(texts.some((t) => t.includes("No account is linked"))).toBe(true);

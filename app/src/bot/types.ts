@@ -17,11 +17,13 @@ export interface BotStore {
 
 export interface LinkStatus {
   mandate: string | null;
-  /** RC18: a count only; the enclave never sends per-symbol notionals to the bot. */
-  openPositions: number;
-  pnlRounded: number;
+  /** r2-enclave-05: coarse buckets only, from an enclave snapshot at most an hour old. Never per-symbol notionals,
+   *  exact equity, exact counts or exact key days. */
+  positions: "none" | "1-3" | "4+";
+  /** Drawdown from the account's peak equity (not today's PnL). */
+  drawdown: "none" | "under 1%" | "1-5%" | "over 5%";
   killed: boolean;
-  keyExpiries: { venue: string; daysLeft: number }[];
+  keys: { venue: string; state: "ok" | "under 7 days" | "expired" }[];
 }
 export type RedeemResult = { ok: true; linkId: string } | { ok: false; reason: "bad_code" | "down" };
 
