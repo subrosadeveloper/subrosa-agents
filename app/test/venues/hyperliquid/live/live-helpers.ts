@@ -1,17 +1,20 @@
-// Testnet-only harness. Keys are generated here into app/.secrets/hl-testnet/ (gitignored, mode 600) and never printed.
+// Testnet-only harness. Keys are generated into ~/.subrosa/hl-testnet/ (outside the repo, mode 600) and never printed.
 import { existsSync, mkdirSync, readFileSync, writeFileSync, chmodSync } from "node:fs";
 import { join } from "node:path";
+import { homedir } from "node:os";
 import { generatePrivateKey, privateKeyToAccount, type PrivateKeyAccount } from "viem/accounts";
 import { hlConfig } from "../../../../src/venues/hyperliquid";
 import type { Signer } from "../../../../src/venues/types";
 
 export const LIVE = process.env.HL_TESTNET_LIVE === "1";
 export const APP = new URL("../../../../", import.meta.url).pathname;
-export const SECRETS = join(APP, ".secrets/hl-testnet");
+// Outside every repo and worktree by default, so removing a worktree never deletes a funded test key.
+export const SECRETS = process.env.HL_TESTNET_SECRETS ?? join(homedir(), ".subrosa/hl-testnet");
 export const API = hlConfig("testnet", "xyz").api; // testnet only, by construction
 export const RUNBOOK = "docs/runbooks/hl-testnet-funding.md";
 
 export function assertSecretsIgnored(): void {
+  if (!SECRETS.startsWith(APP)) return; // outside the repo: nothing git could pick up
   const r = Bun.spawnSync(["git", "check-ignore", "-q", join(SECRETS, "master.json")], { cwd: APP });
   if (r.exitCode !== 0) throw new Error("app/.secrets is not gitignored: refusing to write keys");
 }
