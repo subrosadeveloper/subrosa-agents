@@ -10,13 +10,16 @@
 # then with --venues: Hyperliquid withdraw3 to --to, Arcus and Lighter withdrawals (they pay only the master itself),
 # and finally sweep whatever the master holds to --to. Every step reads chain or venue state first and skips what
 # is already done, so it is safe to run again; a second run after a full exit prints "nothing left".
+# Tokens: every token the registry ever listed, USDG, the vault's own swap outputs and each --token ADDR are withdrawn.
+# Any other token sent to a vault (anyone can send one) is only listed; --token ADDR or --include-unlisted withdraws
+# it, after every listed token of every account. --vault ADDR limits the run to that vault (repeatable).
 set -eu
 . "$(cd "$(dirname "$0")" && pwd -P)/lib.sh"
 
 CHAIN=""; RPC=""; TO=""; INDEXES=""; COUNT=""; VAULTS=""; TOKENS=""; DEPLOYMENTS=""; FACTORY=""; FROM_BLOCK=""
 CHUNK=5000000; MODE=""; WALLET=""; RELAYER=""; EXECUTE=0; VENUES=0; TOPUP=0; SIGN_WITH=""; OUT="${SUBROSA_EXIT_OUT:-$HOME/subrosa-exit}"
 HL_API=""; HL_TESTNET=0; ARCUS_API=""; ARCUS_BRIDGE=""; ARCUS_CHAIN=""; ARCUS_ACCOUNTS="0 1 2 3 4 5 6 7 8 9"
-LIGHTER_API=""; LIGHTER_CONTRACT=""; USDG=""
+LIGHTER_API=""; LIGHTER_CONTRACT=""; USDG=""; UNLISTED=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --chain) CHAIN="${2:-}"; shift 2 ;;
@@ -38,6 +41,7 @@ while [ $# -gt 0 ]; do
     --dry-run) EXECUTE=0; shift ;;
     --venues) VENUES=1; shift ;;
     --top-up-gas) TOPUP=1; shift ;;
+    --include-unlisted) UNLISTED=1; shift ;;
     --sign-with) SIGN_WITH="${2:-}"; shift 2 ;;
     --out) OUT="${2:-}"; shift 2 ;;
     --hl-api) HL_API="${2:-}"; shift 2 ;;
@@ -49,7 +53,7 @@ while [ $# -gt 0 ]; do
     --lighter-api) LIGHTER_API="${2:-}"; shift 2 ;;
     --lighter-contract) LIGHTER_CONTRACT="${2:-}"; shift 2 ;;
     --usdg) USDG="${2:-}"; shift 2 ;;
-    -h|--help) sed -n '2,13p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,15p' "$0"; exit 0 ;;
     *) die "unknown option $1 (see --help)" ;;
   esac
 done
@@ -151,7 +155,8 @@ fi
 # Swapped outputs, --token, USDG, and (when the window since its vault opened is short enough for the public RPC's
 # 30,000-block limit on unfiltered queries) any token sent to it. Each candidate's balance is then read directly.
 # Listed and named tokens come first; Transfer-log-only candidates (anyone can emit such a log) come after them, so a
-# stranger's junk contract at a low address never runs before the real tokens.
+# stranger's junk contract at a low address never runs before the real tokens. Those are printed as "u:<addr>"
+# (r2-r2_web_exit-03): listed only, withdrawn only with --include-unlisted, and then after everything else.
 TRANSFER_WINDOW=1500000
 received_tokens() {
   local since="${2:-}" trusted c
@@ -160,7 +165,7 @@ received_tokens() {
   printf '%s\n' "$trusted"
   if [ -n "$since" ] && [ $((LATEST - since)) -le "$TRANSFER_WINDOW" ]; then
     for c in $(rpc_logs "$since" "$LATEST" "[\"$T_TRANSFER\",null,\"$(pad32 "$1")\"]" | "$JQ" -r 'select((.topics|length)==3) | .address' | tr 'A-F' 'a-f' | sort -u); do
-      case " $(printf '%s ' $trusted)" in *" $c "*) ;; *) printf '%s\n' "$c" ;; esac
+      case " $(printf '%s ' $trusted)" in *" $c "*) ;; *) printf 'u:%s\n' "$c" ;; esac
     done
   fi
 }
@@ -215,7 +220,8 @@ master_tx() {
     if [ "$TOPUP" = 1 ] && [ -n "$SEND_ARGS" ]; then
       note "  top-up: sending $(printf '%s-%s\n' "$need" "$bal" | /usr/bin/bc) wei of gas money from your wallet to master $m"
       # shellcheck disable=SC2086
-      "$CAST" send "$m" --value "$(printf '%s-%s\n' "$need" "$bal" | /usr/bin/bc)" $SEND_ARGS --rpc-url "$RPC" > /dev/null || die "gas top-up failed"
+      "$CAST" send "$m" --value "$(printf '%s-%s\n' "$need" "$bal" | /usr/bin/bc)" $SEND_ARGS --rpc-url "$RPC" > /dev/null || {
+        note "  STUCK: the gas top-up to master $m failed; the next steps still run"; STUCK=$((STUCK + 1)); FAILED=$((FAILED + 1)); return 1; }
     else
       note "  STUCK: master $m needs about $need wei of ETH for gas (has $bal). Send it from your wallet, or add --top-up-gas --wallet ..."
       STUCK=$((STUCK + 1)); return 1
@@ -275,17 +281,38 @@ vault_step() { # <index> <master> <vault> [since block]
     fi
   else note "  ok:   agent already revoked"; fi
   for t in $(received_tokens "$v" "${4:-}"); do
-    held "$t" "$v"; bal="$HELD"
-    [ "$bal" != 0 ] || continue
-    plan "withdraw all $bal of token $t from $v to $TO"
-    [ "$EXECUTE" = 1 ] || continue
-    if [ "$MODE" = direct ]; then
-      master_tx "$i" "$m" "$v" "$("$CAST" calldata 'withdraw(address,address,uint256)' "$t" "$TO" "$MAXUINT")" || continue
-    else bysig "$i" "$m" withdraw "$v" "$t" || continue; fi
-    # one token that will not empty (a junk contract, a fee-on-transfer token) is reported, and the exit goes on
-    held "$t" "$v"
-    [ "$HELD_ERR" = 1 ] || [ "$HELD" = 0 ] || { note "  STUCK: vault $v still holds $HELD of $t after the withdrawal; it may not be a real token. The other tokens are not held up"; STUCK=$((STUCK + 1)); FAILED=$((FAILED + 1)); }
+    case "$t" in u:*) unlisted_token "$i" "$m" "$v" "${t#u:}"; continue ;; esac
+    withdraw_token "$i" "$m" "$v" "$t"
   done
+}
+
+# unlisted_token <index> <master> <holder> <token>: a Transfer-log-only candidate. Listed with its balance; with
+# --include-unlisted queued to run after every listed token of every account (r2-r2_web_exit-03).
+DEFERRED=""
+unlisted_token() {
+  held "$4" "$3" unlisted
+  [ "$HELD" != 0 ] || return 0
+  if [ "$UNLISTED" = 1 ]; then
+    note "  unlisted: token $4 holds $HELD in $3; it is withdrawn at the end (--include-unlisted)"
+    DEFERRED="$DEFERRED $1,$2,$3,$4"
+  else
+    note "  unlisted: token $4 holds $HELD in $3; not withdrawn by default (anyone can send a token). Add --token $4 or --include-unlisted to withdraw it"
+  fi
+}
+
+# withdraw_token <index> <master> <vault> <token>: withdraw all of one token from a vault, then check it emptied
+withdraw_token() {
+  local i="$1" m="$2" v="$3" t="$4" bal
+  held "$t" "$v"; bal="$HELD"
+  [ "$bal" != 0 ] || return 0
+  plan "withdraw all $bal of token $t from $v to $TO"
+  [ "$EXECUTE" = 1 ] || return 0
+  if [ "$MODE" = direct ]; then
+    master_tx "$i" "$m" "$v" "$("$CAST" calldata 'withdraw(address,address,uint256)' "$t" "$TO" "$MAXUINT")" || return 0
+  else bysig "$i" "$m" withdraw "$v" "$t" || return 0; fi
+  # one token that will not empty (a junk contract, a fee-on-transfer token) is reported, and the exit goes on
+  held "$t" "$v"
+  [ "$HELD_ERR" = 1 ] || [ "$HELD" = 0 ] || { note "  STUCK: vault $v still holds $HELD of $t after the withdrawal; it may not be a real token. The other tokens are not held up"; STUCK=$((STUCK + 1)); FAILED=$((FAILED + 1)); }
 }
 
 recent() { # <state file> <max age s>: a venue withdrawal we already sent and that may still be processing
@@ -356,6 +383,7 @@ lighter_step() { # Lighter RH: L1 withdraw request from the master (pays only th
 sweep_step() { # <index> <master> [since]: whatever the master itself holds (venue payouts land here) goes to --to
   local i="$1" m="$2" t bal
   for t in $(received_tokens "$m" "${3:-}"); do
+    case "$t" in u:*) unlisted_token "$i" "$m" "$m" "${t#u:}"; continue ;; esac
     held "$t" "$m"; bal="$HELD"
     [ "$bal" != 0 ] || continue
     plan "move $bal of token $t from the master $m to $TO"
@@ -393,6 +421,21 @@ $(if [ -n "$VAULTS" ]; then printf '%s\n' $vs; else printf '%s\n' "$vs"; fi)
 EOF
   if [ "$VENUES" = 1 ]; then hl_step "$i" "$m"; arcus_step "$i" "$m"; lighter_step "$i" "$m"; fi
   sweep_step "$i" "$m" "$first"
+done
+
+# --include-unlisted: the unlisted candidates, only now that every listed token of every account is done
+for d in $DEFERRED; do
+  di="${d%%,*}"; d="${d#*,}"; dm="${d%%,*}"; d="${d#*,}"; dh="${d%%,*}"; dt="${d#*,}"
+  note ""
+  note "unlisted token $dt in $dh (master $di)"
+  if [ "$dh" = "$dm" ]; then
+    held "$dt" "$dm" unlisted; [ "$HELD" != 0 ] || continue
+    plan "move $HELD of unlisted token $dt from the master $dm to $TO"
+    [ "$EXECUTE" = 1 ] || continue
+    master_tx "$di" "$dm" "$dt" "$("$CAST" calldata 'transfer(address,uint256)' "$TO" "$HELD")" < /dev/null || continue
+  else
+    withdraw_token "$di" "$dm" "$dh" "$dt" < /dev/null
+  fi
 done
 
 note ""

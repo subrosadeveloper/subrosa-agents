@@ -2,7 +2,8 @@
 # RC24 (r1-web_exit-07): a stranger's junk "token" that emits Transfer(x, vault, 1) never stops the exit. Junk A sits at
 # a low address (sorted before every real token) and answers 1 to every call, so balanceOf never drops to 0 after the
 # withdrawal; junk B emitted its log and then has no code. The real tokens still reach --to, the junk is skipped or
-# reported with a warning, and the run finishes.
+# reported with a warning, and the run finishes. Since r2-r2_web_exit-03 junk is only listed by default, so the
+# withdrawal attempt runs with --include-unlisted.
 . "$(cd "$(dirname "$0")" && pwd -P)/helpers.sh"
 setup_local
 M0="$(master_addr 0)"
@@ -28,7 +29,7 @@ grep -qi "skip.*$(lower "$JUNK_B")" "$WORK/dry" || fail "the code-less junk toke
 ok "dry run: a code-less Transfer emitter is skipped with a warning"
 
 # the junk that never empties is a failed step, so the run exits 1, but only after every other step has run
-SUBROSA_EXIT_SENDER="$USER" run_exit "$WORK/self" "$(last6 "$DEST")" --to "$DEST" --token "$TSLA" --index 0 --execute --self-submit || true
+SUBROSA_EXIT_SENDER="$USER" run_exit "$WORK/self" "$(last6 "$DEST")" --to "$DEST" --token "$TSLA" --index 0 --execute --self-submit --include-unlisted || true
 grep -q "summary saved" "$WORK/self" || fail "self-submit exit died on a junk token: $(tail -5 "$WORK/self")"
 [ "$(bal "$USDG" "$DEST")" = 25000000 ] && [ "$(bal "$TSLA" "$DEST")" = 3000000000000000000 ] || fail "real tokens did not reach --to: $(cat "$WORK/self")"
 [ "$(lower "$(agent_of "$V0")")" = "$ZERO" ] || fail "agent not revoked"
