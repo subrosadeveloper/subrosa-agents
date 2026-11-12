@@ -35,6 +35,7 @@ step web-build      web       bun run build
 step slither        contracts slither . --filter-paths "test/|src/mocks/|script/" --fail-high
 step semgrep        .         semgrep --config p/default --metrics=off --error --severity ERROR \
   --exclude node_modules --exclude out --exclude cache --exclude dist --exclude ci-local-out .
+step sync-test      .         python3 -I scripts/sync/test_sync_public.py
 step gitleaks       .         gitleaks git --redact --no-banner --log-opts="--all" -c .gitleaks.toml .
 
 echo "passed:${PASSED:- none}"

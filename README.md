@@ -108,6 +108,27 @@ Nothing is deployed to mainnet. These steps are what the owner scripts do; run t
 Checks that run in the test suite: `scripts/deploy/test/` (owners are the Safe, unarmed is a dry run, a re-run skips,
 the batch holds only queue calls, apply waits for the eta). Local public CI steps: `bash scripts/ci-local.sh`.
 
+## Publishing the public copy
+
+The public repository receives copies only. `python3 scripts/sync/sync-public.py` turns each new commit on the private
+`main` (first-parent) into one commit in a local bare mirror: same tree minus the private paths in
+`scripts/sync/public-manifest.json`, same message and date, author and committer set to the project identity, signed with
+the project's SSH key. Every message, path and file of every copied tree is checked for AI tool names, the words in the
+owner's forbidden-words file, the private repo's own identities and URL, home paths and the public-guard denylist. Any hit
+that the owner's scrub rules do not remove stops the run before anything is written. A state file records the last synced
+pair, so a re-run copies only new commits. `--dry-run` prints the plan and writes nothing.
+
+The script never pushes and never adds a remote. It ends by printing the push command, which the owner runs:
+
+```
+SYNC_PUBLIC_NAME=<name> SYNC_PUBLIC_EMAIL=<email> SYNC_SIGNING_KEY=<key.pub path> SYNC_MIRROR=<mirror path> \
+SYNC_PUBLIC_URL=<public ssh url> python3 scripts/sync/sync-public.py --dry-run   # then again without --dry-run
+git -C <mirror path> push <public ssh url> main:main
+```
+
+The forbidden-words file, scrub rules and state live outside this repository (default `../docs/sync/`). Tests:
+`python3 scripts/sync/test_sync_public.py`.
+
 ## Networks
 
 | Network | Chain ID | Status |
