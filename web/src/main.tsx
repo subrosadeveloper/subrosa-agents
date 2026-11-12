@@ -2,13 +2,13 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { BrowserRouter } from "react-router-dom";
 import { App } from "./App";
-import { defaultState } from "./mocks";
+import { LiveProvider } from "./wiring/live";
 import "./styles.css";
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <BrowserRouter>
-      <App state={defaultState} />
+      <LiveProvider render={(state) => <App state={state} />} />
     </BrowserRouter>
   </StrictMode>,
 );

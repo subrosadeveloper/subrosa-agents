@@ -2,6 +2,7 @@ import { useState } from "react";
 import { RegionClosed } from "../components/Layout";
 import type { AppState } from "../types";
 import { brand } from "../sdk";
+import { useActions, errorText } from "../wiring/actions";
 import { BOUNDS, MAX_GROSS_USD, MAX_ORDER_USD, MIN_ORDER_USD, checkLimit, checkRange } from "../limits";
 
 function Field({ id, label, value, set, hint, error }: { id: string; label: string; value: string; set: (v: string) => void; hint: string; error: string | null }) {
@@ -16,6 +17,9 @@ function Field({ id, label, value, set, hint, error }: { id: string; label: stri
 
 export function Mandate({ state }: { state: AppState }) {
   const closed = state.region === "closed";
+  const act = useActions();
+  const [msg, setMsg] = useState<string | null>(null);
+  const save = (t: "weekend-hedge" | "protect" | "quiet-dip", params: unknown) => () => { setMsg(null); act?.saveMandate(t, params).then(() => setMsg("Saved.")).catch((x) => setMsg(errorText(x))); };
   const [order, setOrder] = useState(String(state.mandate?.perOrderUsd ?? 500));
   const [gross, setGross] = useState(String(state.mandate?.grossUsd ?? 5000));
   const [hedge, setHedge] = useState("0.5");
@@ -36,16 +40,20 @@ export function Mandate({ state }: { state: AppState }) {
       <section className="card" aria-labelledby="t1">
         <h2 id="t1">{weekend.title}</h2><p>{weekend.mandate}</p>
         <Field id="hedge" label="Hedge ratio" value={hedge} set={setHedge} hint={`From ${BOUNDS.hedgeRatio[0]} to ${BOUNDS.hedgeRatio[1]}`} error={e.hedge} />
+        <button className="btn" disabled={closed || !!e.hedge} onClick={save("weekend-hedge", { hedgeRatio: Number(hedge), index: "SPX", venue: "hl-tradexyz" })}>Save {weekend.title}</button>
       </section>
       <section className="card" aria-labelledby="t2">
         <h2 id="t2">{protect.title}</h2><p>{protect.mandate}</p>
         <Field id="drop" label="Drop from high (percent)" value={drop} set={setDrop} hint={`From ${BOUNDS.dropPct[0]} to ${BOUNDS.dropPct[1]}`} error={e.drop} />
+        <button className="btn" disabled={closed || !!e.drop} onClick={save("protect", { dropPct: Number(drop), coverRatio: 0.5, stocks: ["TSLA"] })}>Save {protect.title}</button>
       </section>
       <section className="card" aria-labelledby="t3">
         <h2 id="t3">{quiet.title}</h2><p>{quiet.mandate}</p>
         <Field id="dip" label="Dip from 20-day high (percent)" value={dip} set={setDip} hint={`From ${BOUNDS.dipPct[0]} to ${BOUNDS.dipPct[1]}`} error={e.dip} />
         <Field id="weekly" label="Weekly limit (USDG)" value={weekly} set={setWeekly} hint={`From ${MIN_ORDER_USD} to ${MAX_GROSS_USD.toLocaleString("en-US")}`} error={e.weekly} />
+        <button className="btn" disabled={closed || !!e.dip || !!e.weekly} onClick={save("quiet-dip", { watchlist: ["TSLA"], dipPct: Number(dip), weeklyLimitUsd: Number(weekly), venue: "hl-tradexyz" })}>Save {quiet.title}</button>
       </section>
+      {msg && <p role="status">{msg}</p>}
       <section className="card" aria-labelledby="lim">
         <h2 id="lim">Limits</h2>
         <Field id="order" label="Per order (USDG)" value={order} set={setOrder} hint={`From ${MIN_ORDER_USD} to ${MAX_ORDER_USD.toLocaleString("en-US")}`} error={e.order} />

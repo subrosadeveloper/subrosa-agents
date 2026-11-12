@@ -1,4 +1,8 @@
+import { useState } from "react";
 import type { AppState } from "../types";
+import { useActions, errorText } from "../wiring/actions";
+import type { ExitStep } from "../wiring/exit";
+import { LINKAGE_WARNING } from "../wiring/exit";
 
 // The no-website guide is todo 18. Until it is published this points at the guide's planned path.
 export const EXIT_GUIDE_URL = "/exit-without-website";
@@ -6,12 +10,55 @@ export const EXIT_GUIDE_URL = "/exit-without-website";
 const GROUPS: [string, string][] = [["vault", "Vault withdrawals"], ["venue", "Venue withdrawals"], ["revoke", "Key revokes"]];
 
 export function Exit({ state }: { state: AppState }) {
+  const act = useActions();
+  const [dest, setDest] = useState("");
+  const [ok, setOk] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [steps, setSteps] = useState<ExitStep[]>([]);
+  const [err, setErr] = useState<string | null>(null);
+  const valid = /^0x[0-9a-fA-F]{40}$/.test(dest.trim());
+  const go = (selfSubmit: boolean) => {
+    if (!act) return;
+    setBusy(true); setErr(null); setSteps([]);
+    act.runExit({ destination: dest.trim(), confirmed: ok ? dest.trim() : "", selfSubmit }, (s) => setSteps((all) => [...all.filter((x) => x.id !== s.id), s]))
+      .catch((e) => setErr(errorText(e))).finally(() => setBusy(false));
+  };
+  const canSelf = steps.some((s) => s.status === "failed" && s.canSelfSubmit);
   return (
     <>
       <h1>Exit and revoke</h1>
       <p>This works in every region and in every state: with the relayer down, with the kill switch on, and with no mandate set.</p>
-      <p><button className="btn exit-btn">Withdraw everything and revoke</button></p>
+      {act && (
+        <section aria-labelledby="dest">
+          <h2 id="dest">Where your funds go</h2>
+          <div className="field">
+            <label htmlFor="dest-in">Send everything to this address</label>
+            <input id="dest-in" value={dest} onChange={(e) => { setDest(e.target.value); setOk(false); }} spellCheck={false} autoComplete="off" aria-invalid={dest !== "" && !valid ? true : undefined} />
+          </div>
+          {valid && (
+            <>
+              <p>Check every character. Your funds will go to:</p>
+              <pre className="msg" aria-label="Destination address">{dest.trim()}</pre>
+              <p><label><input type="checkbox" checked={ok} onChange={(e) => setOk(e.target.checked)} /> This is my address, and I checked it.</label></p>
+            </>
+          )}
+        </section>
+      )}
+      <p><button className="btn exit-btn" disabled={!!act && (!valid || !ok || busy)} onClick={() => go(false)}>Withdraw everything and revoke</button></p>
       <p className="muted">Your wallet will ask for each signature. Nothing here can delay or block it.</p>
+      {err && <p role="alert" className="err">{err}</p>}
+      {steps.length > 0 && (
+        <section aria-labelledby="prog">
+          <h2 id="prog">Progress</h2>
+          <ul>{steps.map((s) => <li key={s.id}>{s.label}: {s.status === "running" ? "in progress" : s.status === "ok" ? "done" : s.status === "skipped" ? "not needed" : "did not go through"}{s.detail ? `. ${s.detail}` : ""}</li>)}</ul>
+          {canSelf && (
+            <>
+              <p className="muted">{LINKAGE_WARNING}</p>
+              <p><button className="btn secondary" disabled={busy} onClick={() => go(true)}>Send it myself from my wallet</button></p>
+            </>
+          )}
+        </section>
+      )}
       <section aria-labelledby="steps">
         <h2 id="steps">What it does, step by step</h2>
         {state.exitSteps.length === 0 && <p>Nothing to withdraw yet: no accounts or keys were found for this wallet.</p>}

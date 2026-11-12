@@ -1,8 +1,13 @@
 import { RegionClosed } from "../components/Layout";
 import type { AppState } from "../types";
+import { useState } from "react";
 import { DERIVE_MESSAGE, brand } from "../sdk";
+import { useActions, errorText } from "../wiring/actions";
 
 export function Connect({ state }: { state: AppState }) {
+  const act = useActions();
+  const [msg, setMsg] = useState<string | null>(null);
+  const run = (f: () => Promise<void>) => () => { setMsg(null); f().catch((e) => setMsg(errorText(e))); };
   const closedForNew = state.region === "closed" && state.accounts.length === 0;
   return (
     <>
@@ -11,8 +16,10 @@ export function Connect({ state }: { state: AppState }) {
       <p>Connect a wallet, then sign one message. The wallet is only used to sign; nothing is sent and nothing costs gas.</p>
       <p className="row">
         <button className="btn" disabled={closedForNew}>Connect with WalletConnect</button>
-        <button className="btn secondary" disabled={closedForNew}>Use browser wallet</button>
+        <button className="btn secondary" disabled={closedForNew} onClick={act ? run(() => act.connect()) : undefined}>Use browser wallet</button>
       </p>
+      {act && state.wallet.connected && <p className="row"><button className="btn" disabled={closedForNew} onClick={run(() => act.derive())}>Sign the message</button><button className="btn secondary" onClick={() => act.lock()}>Lock</button></p>}
+      {msg && <p role="alert" className="err">{msg}</p>}
       <section aria-labelledby="sig">
         <h2 id="sig">The one signature</h2>
         <p>This is the exact text your wallet will show. Your private strategy accounts are derived from the signature on your device. The signature never leaves your browser.</p>

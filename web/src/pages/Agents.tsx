@@ -1,10 +1,15 @@
 import { RegionClosed } from "../components/Layout";
 import type { AppState } from "../types";
 import { HL_AGENT_ACTIONS, HL_USER_ONLY_ACTIONS, brand } from "../sdk";
+import { useState } from "react";
 import { isoDate, timeLeft } from "../format";
+import { useActions, errorText } from "../wiring/actions";
 
 export function Agents({ state }: { state: AppState }) {
   const closed = state.region === "closed";
+  const act = useActions();
+  const [msg, setMsg] = useState<string | null>(null);
+  const approve = (name: string) => () => { setMsg(null); act?.approve(name === "Arcus" ? "arcus" : "hl", 0).catch((e) => setMsg(errorText(e))); };
   const venues: { name: "Hyperliquid (trade.xyz)" | "Arcus"; can: string; cannot: string }[] = [
     {
       name: "Hyperliquid (trade.xyz)",
@@ -22,6 +27,7 @@ export function Agents({ state }: { state: AppState }) {
       <h1>Approve agent keys</h1>
       {closed && <RegionClosed />}
       <p>Each key lasts {brand.agentKeyDays.hyperliquid} days, then stops working. You can revoke it any time from Exit.</p>
+      {msg && <p role="alert" className="err">{msg}</p>}
       {venues.map((v) => {
         const key = state.keys.find((k) => k.venue === v.name);
         const expired = key?.status === "expired";
@@ -36,10 +42,10 @@ export function Agents({ state }: { state: AppState }) {
                 : "No key approved yet. A new key will expire 30 days after you approve it."}
             </p>
             {expired
-              ? <button className="btn" disabled={closed}>Approve a new key</button>
+              ? <button className="btn" disabled={closed} onClick={approve(v.name)}>Approve a new key</button>
               : key
                 ? <p className="muted">A key is active. Approve a new one after it expires.</p>
-                : <button className="btn" disabled={closed}>Approve key</button>}
+                : <button className="btn" disabled={closed} onClick={approve(v.name)}>Approve key</button>}
           </article>
         );
       })}
