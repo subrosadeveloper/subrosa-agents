@@ -17,6 +17,7 @@ import { sha256Hex } from "./canon";
 import { clientIp, DEFAULT_LIMITS, net48, Windows, type ApiLimits } from "./limits";
 import { regionMiddleware, type RegionConfig } from "../region";
 import { EXPIRY_WARN_MS, type Runner } from "./runner";
+import { cors } from "../cors";
 import { fromUtf8, utf8, type Sealer } from "./sealer";
 import { AGENT_VENUES, type AgentVenue, type KeyVault } from "./vault";
 
@@ -64,6 +65,8 @@ export interface VenuePoster {
 }
 
 export interface ApiDeps {
+  /** Exact web origins allowed to call this API from a browser (todo 29 gap 6); none when unset. */
+  corsOrigins?: readonly string[];
   vault: KeyVault; runner: Runner; sealer: Sealer; network: Network; version: string;
   composeHash: () => Promise<string>; poster: VenuePoster;
   /** The only clock the API reads (main.ts injects the process clock; tests inject a fixed one). */
@@ -142,6 +145,7 @@ export function buildApi(d: ApiDeps): Hono {
   const bearer = (c: Context) => c.req.header("authorization")?.replace(/^Bearer\s+/i, "");
 
   const app = new Hono();
+  app.use("*", cors(d.corsOrigins ?? [])); // first: a preflight is answered before any auth or limit runs
   app.onError((_e, c) => c.json({ error: "internal" }, 500));
   app.notFound((c) => c.json({ error: "not_found" }, 404));
 

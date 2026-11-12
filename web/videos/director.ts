@@ -1,6 +1,6 @@
 // Demo video director: one Clip per recording. It opens a real browser context on the production build (desktop
 // 1920x1080, or a true phone: 390 CSS px at 3x with touch), injects the test wallet and its confirm sheet, shows
-// captions and a cursor, adds the region header and CORS to local service calls, and writes cut markers for convert.py.
+// captions and a cursor, adds the region header to local service calls (CORS comes from the services' own allow-list), and writes cut markers for convert.py.
 import type { Browser, BrowserContext, CDPSession, Locator, Page } from "@playwright/test";
 import { mkdirSync, rmSync, writeFileSync, readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
@@ -13,10 +13,9 @@ if (!OUT) throw new Error("VIDEO_RAW_DIR is not set (run scripts/videos/record.s
 mkdirSync(OUT, { recursive: true });
 export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-/** Service origins that get the region header and CORS added (the services sit behind a proxy in production). */
+/** Service origins that get the region header added (the services sit behind a proxy in production). */
 const SERVICES = (process.env.VIDEO_SERVICE_ORIGINS ?? "").split(",").filter(Boolean);
 const COUNTRY = "DE"; // a country the region gate opens; the demo never claims a reader's own region is open
-const CORS = { "access-control-allow-origin": "*", "access-control-allow-headers": "*", "access-control-allow-methods": "GET,POST,OPTIONS" };
 
 const INIT = String.raw`
 (() => {
@@ -155,10 +154,9 @@ export class Clip {
     await this.ctx.addInitScript(INIT);
     for (const o of SERVICES) {
       await this.ctx.route(`${o}/**`, async (r) => {
-        if (r.request().method() === "OPTIONS") return r.fulfill({ status: 204, headers: CORS });
         try {
           const res = await r.fetch({ headers: { ...r.request().headers(), "cf-ipcountry": COUNTRY } });
-          return r.fulfill({ response: res, headers: { ...res.headers(), ...CORS } });
+          return r.fulfill({ response: res });
         } catch { return r.abort("connectionrefused"); }
       });
     }

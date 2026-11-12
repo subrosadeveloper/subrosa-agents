@@ -4,6 +4,7 @@
 // its ADDRESS only, so the run script can give it gas with anvil_setBalance. Refuses any RPC but a local chain 31337.
 import { join } from "node:path";
 import { createRelayer } from "../../app/src/relayer/service";
+import { parseCorsOrigins } from "../../app/src/cors";
 
 const [portS, rpcUrl, factory, tokens] = process.argv.slice(2);
 if (!portS || !rpcUrl || !factory) { console.error("usage: relayer.ts <port> <rpcUrl> <factory> <valueToken,...>"); process.exit(1); }
@@ -23,6 +24,7 @@ const r = createRelayer({
   region: { mode: "header", trustedProxies: ["127.0.0.1", "::1", "::ffff:127.0.0.1"], header: "cf-ipcountry" },
   valueTokens: (tokens ?? "").split(",").filter(Boolean) as `0x${string}`[],
   pollMs: 500,
+  corsOrigins: parseCorsOrigins(process.env.RELAYER_CORS_ORIGINS), // the web app origin, when a browser calls it
 });
 const server = Bun.serve({
   port: Number(portS), hostname: "127.0.0.1",

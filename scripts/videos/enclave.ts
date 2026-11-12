@@ -21,6 +21,6 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
 const { start } = await import("../../app/src/enclave/main");
 await start({
   NET: "testnet", ENCLAVE_PORT: portS, ENCLAVE_HOST: "127.0.0.1", ENCLAVE_DATA_DIR: dataDir, ENCLAVE_SEALER: "dev",
-  ENCLAVE_VENUES: "hl-tradexyz,arcus", ENCLAVE_JOBS: "api", ENCLAVE_HL_DEX: "xyz",
+  ENCLAVE_VENUES: "hl-tradexyz,arcus", ENCLAVE_JOBS: "api", ENCLAVE_HL_DEX: "xyz", ENCLAVE_CORS_ORIGINS: process.env.VIDEO_WEB_ORIGIN ?? "",
   REGION_MODE: "header", REGION_TRUSTED_PROXIES: "127.0.0.1,::1,::ffff:127.0.0.1", REGION_COUNTRY_HEADER: "CF-IPCountry",
 });

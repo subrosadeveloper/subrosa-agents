@@ -1,6 +1,7 @@
 // Region gate: decides who may OPEN new strategies. It never gates exits, revokes or statements.
 // Stores nothing, logs nothing about the requester, sets no cookie.
 import { Hono } from "hono";
+import { cors } from "../cors";
 import type { MiddlewareHandler } from "hono";
 import { LIST_VERSION, surfaceAllowed } from "../../../sdk/src/geofence";
 
@@ -82,6 +83,8 @@ export function assertNotExitRoute(path: string): void {
 }
 
 export interface RegionConfig {
+  /** Exact web origins allowed to read the answer from a browser (todo 29 gap 6). */
+  corsOrigins?: readonly string[];
   mode: Mode;
   trustedProxies: string[];
   header?: string;
@@ -107,6 +110,7 @@ function decide(req: Request, cfg: RegionConfig, peerIp?: string): boolean {
 // GET /v1/region: the same body for every closed reason; no country echoed.
 export function regionApp(cfg: RegionConfig = defaultConfig()): Hono {
   const app = new Hono();
+  app.use("*", cors(cfg.corsOrigins ?? []));
   app.get("/v1/region", (c) => {
     c.header("Cache-Control", "no-store");
     return c.json({ allowed: decide(c.req.raw, cfg, peerOf(c)), listVersion: LIST_VERSION });

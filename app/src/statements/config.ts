@@ -2,6 +2,7 @@
 // env: the reporter key is derived inside the sealer (todo 09, path reporter/v1), so STATEMENTS_DATA_DIR and
 // STATEMENTS_SEALER must be the enclave's own.
 import { homedir } from "node:os";
+import { parseCorsOrigins } from "../cors";
 import { join } from "node:path";
 import { z } from "zod";
 
@@ -9,7 +10,7 @@ export class StatementsConfigError extends Error {}
 
 const KNOWN = ["STATEMENTS_RPC_URL", "STATEMENTS_CHAIN_ID", "STATEMENTS_BOOK_ID", "STATEMENTS_BOOK_OPENED", "STATEMENTS_DATA_DIR",
   "STATEMENTS_SEALER", "STATEMENTS_DATABASE_URL", "STATEMENTS_PORT", "STATEMENTS_HOST", "STATEMENTS_NET", "STATEMENTS_HL_DEX",
-  "STATEMENTS_VENUE_READS", "STATEMENTS_DEPLOYMENTS_DIR", "STATEMENTS_API_URL"] as const;
+  "STATEMENTS_VENUE_READS", "STATEMENTS_DEPLOYMENTS_DIR", "STATEMENTS_API_URL", "STATEMENTS_CORS_ORIGINS"] as const;
 
 const Schema = z.object({
   STATEMENTS_RPC_URL: z.string().url(),
@@ -26,6 +27,7 @@ const Schema = z.object({
   STATEMENTS_VENUE_READS: z.enum(["on", "off"]).default("on"),
   STATEMENTS_DEPLOYMENTS_DIR: z.string().optional(),
   STATEMENTS_API_URL: z.string().optional(),
+  STATEMENTS_CORS_ORIGINS: z.string().optional().transform((s, ctx) => { try { return parseCorsOrigins(s); } catch (e) { ctx.addIssue({ code: "custom", message: (e as Error).message }); return z.NEVER; } }),
   NODE_ENV: z.string().optional(),
 });
 export type StatementsConfig = z.infer<typeof Schema>;

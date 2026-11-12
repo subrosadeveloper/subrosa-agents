@@ -7,6 +7,7 @@
 // another vault are never paid for (ER-2). Whatever the relayer declines to pay for, the owner submits the same signature
 // from any address (docs/EXIT.md); nothing here can stop that.
 import { Hono } from "hono";
+import { cors } from "../cors";
 import {
   createPublicClient, createWalletClient, decodeErrorResult, defineChain, getAddress, http, keccak256,
   type Address, type Hex, type LocalAccount, type PublicClient,
@@ -47,6 +48,7 @@ export interface Check {
 }
 
 export interface RelayerConfig {
+  corsOrigins?: readonly string[]; // todo 29 gap 6: exact web origins allowed from a browser
   rpcUrl: string;
   chainId: number;
   factory: Address;
@@ -704,6 +706,7 @@ export function createRelayer(cfg: RelayerConfig) {
   }
 
   const app = new Hono();
+  app.use("*", cors(cfg.corsOrigins ?? [])); // first: preflights never reach the relay routes
   // Only the JSON body is read. No header (X-Forwarded-For included) is read or stored by the relay routes; the
   // region gate reads its own country source for open and venueAccount and keeps nothing.
   app.post("/v1/relay", async (c) => {

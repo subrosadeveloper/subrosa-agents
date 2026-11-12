@@ -2,6 +2,7 @@
 // checked; a refusal names the offending key or value. No secret ever lives in the env: operator and bot tokens are
 // given as sha256 hashes and sealed on first boot.
 import { existsSync, readFileSync } from "node:fs";
+import { parseCorsOrigins } from "../cors";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
@@ -12,7 +13,7 @@ export type Job = (typeof JOBS)[number];
 
 const KNOWN = [
   "ENCLAVE_PORT", "ENCLAVE_HOST", "ENCLAVE_DATA_DIR", "ENCLAVE_SEALER", "ENCLAVE_VENUES", "ENCLAVE_JOBS", "ENCLAVE_MAINNET_PROOFS",
-  "ENCLAVE_OPERATOR_TOKEN_SHA256", "ENCLAVE_BOT_TOKEN_SHA256", "ENCLAVE_TICK_MS", "ENCLAVE_VERSION", "ENCLAVE_HL_DEX",
+  "ENCLAVE_OPERATOR_TOKEN_SHA256", "ENCLAVE_BOT_TOKEN_SHA256", "ENCLAVE_TICK_MS", "ENCLAVE_VERSION", "ENCLAVE_HL_DEX", "ENCLAVE_CORS_ORIGINS",
 ] as const;
 
 export class ConfigError extends Error {}
@@ -39,6 +40,8 @@ const Schema = z.object({
   ENCLAVE_TICK_MS: z.coerce.number().int().min(1000).max(3_600_000).default(60_000),
   ENCLAVE_VERSION: z.string().default("0.1.0"),
   ENCLAVE_HL_DEX: z.string().default("xyz"),
+  // todo 29 gap 6: exact web origins allowed to call the API from a browser (comma list; never *)
+  ENCLAVE_CORS_ORIGINS: z.string().optional().transform((s, ctx) => { try { return parseCorsOrigins(s); } catch (e) { ctx.addIssue({ code: "custom", message: (e as Error).message }); return z.NEVER; } }),
   NODE_ENV: z.string().optional(),
   // shared with the relayer and region service: the proxies allowed to name the client (rate limits, region gate)
   REGION_MODE: z.enum(["header", "db"]).default("header"),

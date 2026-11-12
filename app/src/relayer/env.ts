@@ -1,6 +1,7 @@
 // Relayer env: validated with zod; unknown keys in the relayer's namespaces are refused so a typo cannot silently
 // fall back to a default. The factory address comes only from the generated contracts.json.
 import { z } from "zod";
+import { parseCorsOrigins } from "../cors";
 import { readFileSync } from "node:fs";
 import { getAddress, parseGwei, type Address } from "viem";
 import type { Limits } from "./ratelimit";
@@ -12,7 +13,7 @@ export const KEYS = [
   "RELAYER_EXIT_PER_IP_MIN", "RELAYER_EXIT_PER_VAULT_MIN", "RELAYER_OPEN_PER_IP_MIN", "RELAYER_OPEN_PER_OWNER_MIN",
   "RELAYER_EXIT_PENDING_MAX", "RELAYER_OPEN_PENDING_MAX", "RELAYER_BODY_MAX_BYTES",
   "RELAYER_GAS_PER_HOUR_M", "RELAYER_GAS_PER_DAY_M", "RELAYER_EXIT_PER_48_MIN", "RELAYER_EXIT_UNKNOWN_MIN",
-  "RELAYER_ALLOWANCE_GAS_PER_DAY_M", "RELAYER_ALLOWANCE_MIN_PERMILLE", "RELAYER_ALLOWANCE_FRESH_PCT", "RELAYER_VALUE_TOKENS",
+  "RELAYER_ALLOWANCE_GAS_PER_DAY_M", "RELAYER_ALLOWANCE_MIN_PERMILLE", "RELAYER_ALLOWANCE_FRESH_PCT", "RELAYER_VALUE_TOKENS", "RELAYER_CORS_ORIGINS",
 ] as const;
 const NAMESPACE = /^(RELAYER_|REGION_|OPS_|CHAIN_ID$|MAX_FEE_GWEI$)/;
 
@@ -28,6 +29,7 @@ export const EnvSchema = z.strictObject({
   MAX_FEE_GWEI: z.string().regex(/^\d+(\.\d+)?$/).transform((s) => parseGwei(s)),
   RELAYER_OPEN_QUEUE_MAX: z.string().regex(/^\d+$/).default("1000").transform(Number),
   RELAYER_GUIDE_URL: opt,
+  RELAYER_CORS_ORIGINS: z.string().optional().transform((s, ctx) => { try { return parseCorsOrigins(s); } catch (e) { ctx.addIssue({ code: "custom", message: (e as Error).message }); return z.NEVER; } }),
   OPS_ALERT_URL: opt,
   REGION_MODE: z.enum(["header", "db"]).default("header"),
   REGION_TRUSTED_PROXIES: z.string().default(""),

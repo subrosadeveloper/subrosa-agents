@@ -59,7 +59,7 @@ export async function start(env: Record<string, string | undefined> = process.en
     await store.close();
     return null;
   }
-  const app = statementsApi({ store, bookId });
+  const app = statementsApi({ store, bookId, corsOrigins: c.STATEMENTS_CORS_ORIGINS });
   const server = Bun.serve({ port: c.STATEMENTS_PORT, hostname: c.STATEMENTS_HOST, fetch: app.fetch });
   let timer: ReturnType<typeof setTimeout> | null = null;
   const schedule = () => {

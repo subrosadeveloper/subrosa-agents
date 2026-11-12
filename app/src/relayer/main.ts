@@ -46,7 +46,7 @@ if (env.RELAYER_KEYSTORE && env.RELAYER_PASSWORD_FILE) {
 if (!env.RELAYER_VALUE_TOKENS.length) console.error("relayer: RELAYER_VALUE_TOKENS is empty; opens are not relayed (owners open their vaults themselves)");
 const alertUrl = env.OPS_ALERT_URL;
 const r = createRelayer({
-  rpcUrl: env.RELAYER_RPC_URL, chainId: env.CHAIN_ID, factory, account,
+  rpcUrl: env.RELAYER_RPC_URL, chainId: env.CHAIN_ID, factory, account, corsOrigins: env.RELAYER_CORS_ORIGINS,
   maxFeeWei: env.MAX_FEE_GWEI, limits: limitsFrom(env), openQueueMax: env.RELAYER_OPEN_QUEUE_MAX, guideUrl: env.RELAYER_GUIDE_URL,
   valueTokens: env.RELAYER_VALUE_TOKENS,
   region: {

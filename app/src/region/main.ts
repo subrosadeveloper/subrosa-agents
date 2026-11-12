@@ -1,8 +1,10 @@
 import { regionApp, type RegionConfig } from "./index";
 import { loadDbip } from "./dbip";
+import { parseCorsOrigins } from "../cors";
 
 const mode = (process.env.REGION_MODE ?? "header") as "header" | "db";
 const cfg: RegionConfig = {
+  corsOrigins: parseCorsOrigins(process.env.REGION_CORS_ORIGINS), // todo 29 gap 6: throws on a bad list
   mode,
   trustedProxies: (process.env.REGION_TRUSTED_PROXIES ?? "").split(",").map((s) => s.trim()).filter(Boolean),
   header: process.env.REGION_COUNTRY_HEADER || undefined,

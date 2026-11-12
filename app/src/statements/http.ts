@@ -2,11 +2,13 @@
 // leaf is theirs. There is no per-tag or per-item route. The access log keeps method, path and status: no IP, no
 // headers, no query string.
 import { Hono } from "hono";
+import { cors } from "../cors";
 import type { BundleStore } from "./store";
 import type { Hex } from "./types";
 
-export function statementsApi(o: { store: BundleStore; bookId: Hex; accessLog?: (line: string) => void }) {
+export function statementsApi(o: { store: BundleStore; bookId: Hex; accessLog?: (line: string) => void; corsOrigins?: readonly string[] }) {
   const app = new Hono();
+  app.use("*", cors(o.corsOrigins ?? []));
   const log = o.accessLog ?? ((l: string) => console.log(l));
   app.use("*", async (c, next) => {
     await next();

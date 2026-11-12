@@ -84,14 +84,14 @@ pass() { # pass <desktop|phone>
   "$CAST" rpc evm_revert "$(cat "$WORK/base.snap")" --rpc-url "$RPC" >/dev/null
   "$CAST" rpc evm_snapshot --rpc-url "$RPC" | tr -d '"' > "$WORK/base.snap"
   rm -rf "$RUN/state" "$RUN/enclave"; mkdir -p "$RUN/state" "$RUN/enclave"
-  "$BUN" "$ROOT/scripts/fork/relayer.ts" "$P_REL" "$RPC" "$FACTORY" "$USDG" > "$RUN/logs/relayer-$kind.log" 2>&1 &
+  RELAYER_CORS_ORIGINS="$H:$P_WEB" "$BUN" "$ROOT/scripts/fork/relayer.ts" "$P_REL" "$RPC" "$FACTORY" "$USDG" > "$RUN/logs/relayer-$kind.log" 2>&1 &
   PIDS="$PIDS $!"
   local i=0; while [ ! -s "$RUN/logs/relayer-$kind.log" ]; do i=$((i + 1)); [ $i -lt 60 ] || die "relayer did not start"; sleep 0.5; done
   relayer_addr="$(head -1 "$RUN/logs/relayer-$kind.log")"
   "$CAST" rpc anvil_setBalance "$relayer_addr" 0x8ac7230489e80000 --rpc-url "$RPC" >/dev/null
-  "$BUN" "$HERE/enclave.ts" "$P_ENC" "$RUN/enclave" > "$RUN/logs/enclave-$kind.log" 2>&1 &
+  VIDEO_WEB_ORIGIN="$H:$P_WEB" "$BUN" "$HERE/enclave.ts" "$P_ENC" "$RUN/enclave" > "$RUN/logs/enclave-$kind.log" 2>&1 &
   PIDS="$PIDS $!"
-  ( cd "$ROOT/app" && REGION_PORT="$P_REG" REGION_HOST=127.0.0.1 REGION_MODE=header REGION_TRUSTED_PROXIES=127.0.0.1,::1,::ffff:127.0.0.1 \
+  ( cd "$ROOT/app" && REGION_PORT="$P_REG" REGION_HOST=127.0.0.1 REGION_CORS_ORIGINS="$H:$P_WEB" REGION_MODE=header REGION_TRUSTED_PROXIES=127.0.0.1,::1,::ffff:127.0.0.1 \
       REGION_COUNTRY_HEADER=CF-IPCountry exec "$BUN" src/region/main.ts ) > "$RUN/logs/region-$kind.log" 2>&1 &
   PIDS="$PIDS $!"
   "$BUN" "$HERE/stubs.ts" "$P_STUB" "$RUN/state" > "$RUN/logs/stubs-$kind.log" 2>&1 &
