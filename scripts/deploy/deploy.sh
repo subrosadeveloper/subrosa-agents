@@ -1,0 +1,92 @@
+#!/bin/bash
+# Deploys every Subrosa contract that is not already live, then writes contracts/deployments/<chainId>.json.
+#   /bin/bash scripts/deploy/deploy.sh <chainId> <rpcUrl>
+# Safe to re-run: a stage whose recorded address still holds the recorded code prints "skip" and sends nothing.
+# Off 31337 nothing is broadcast unless SUBROSA_ARM=<chainId> is set (and, on 4663, the chain id is typed again);
+# unarmed, forge simulates against the live chain and the last line says DRY RUN.
+# Signer: Foundry keystore "subrosa-deployer" (forge asks its password, hidden). Owner roles go to the Safe in the
+# constructors; the deployer key never owns a contract.
+set -eu
+. "$(cd "$(dirname "$0")" && pwd -P)/lib.sh"
+
+[ $# -eq 2 ] || die "usage: deploy.sh <chainId> <rpcUrl>"
+CHAIN="$1"; RPC="$2"
+need_tools
+check_chain "$CHAIN" "$RPC"
+say "chain $CHAIN: rpc ok"
+
+CFG="$CONFIG_DIR/$CHAIN.json"
+[ -f "$CFG" ] || die "no config file $CFG"
+SAFE="$(jget "$CFG" .safe)"
+if [ "$CHAIN" != "31337" ]; then
+  for f in safe payees.ops payees.treasury payees.perks payees.burn usdg; do
+    v="$(jget "$CFG" ".$f")"
+    if [ -z "$v" ] || [ "$(lower "$v")" = "$ZERO" ]; then die "config/$CHAIN.json: field $f is missing (owner item, docs/runbooks/deploy.md)"; fi
+  done
+  if ! is_local_rpc "$RPC"; then
+    [ "$("$CAST" codesize "$SAFE" --rpc-url "$RPC")" != "0" ] || die "config/$CHAIN.json: safe $SAFE has no code on chain $CHAIN"
+  fi
+fi
+[ "$(jget "$CFG" .registryDelaySecs)" = "172800" ] || say "note: registryDelaySecs is $(jget "$CFG" .registryDelaySecs), not 172800"
+say "config: ok (safe $SAFE)"
+
+MODE="$(arm_or_dry "$CHAIN")"
+SIGNER="$(signer_args "$CHAIN" "$RPC")"
+if [ "$MODE" = "dry" ]; then SIGNER="${SUBROSA_DEPLOYER:+--sender $SUBROSA_DEPLOYER}"; fi
+
+mkdir -p "$STAGE_DIR" "$LOG_DIR" "$DEPLOY_DIR"
+RUN="$CHAIN-$$"
+PREV="$STAGE_DIR/$RUN-prev.json"
+OUT="$STAGE_DIR/$RUN-out.json"
+trap 'rm -f "$PREV" "$OUT" "$OUT.stages" "$STAGE_DIR/$RUN-config.json"' EXIT
+if [ -f "$DEPLOY_DIR/$CHAIN.json" ]; then cp "$DEPLOY_DIR/$CHAIN.json" "$PREV"; else echo '{}' > "$PREV"; fi
+cp "$CFG" "$STAGE_DIR/$RUN-config.json"
+LOG="$LOG_DIR/deploy-$CHAIN-$(date -u +%Y%m%dT%H%M%SZ).log"
+
+BFLAG=""
+[ "$MODE" = "broadcast" ] && BFLAG="--broadcast"
+set +e
+( cd "$CONTRACTS" && SUBROSA_CONFIG="$STAGE_DIR/$RUN-config.json" SUBROSA_PREV="$PREV" SUBROSA_OUT="$OUT" \
+  SUBROSA_COMMIT="$(src_commit)" "$FORGE" script script/Deploy.s.sol:Deploy --rpc-url "$RPC" $SIGNER $BFLAG --slow ) > "$LOG" 2>&1
+rc=$?
+set -e
+if [ $rc -ne 0 ] || [ ! -f "$OUT.stages" ]; then
+  grep -E "Error|error|revert|STOP" "$LOG" | head -5 >&2 || true
+  rm -f "$PREV" "$OUT" "$OUT.stages" "$STAGE_DIR/$RUN-config.json"
+  die "forge script failed (full log: $LOG)"
+fi
+
+deployed=0; skipped=0
+while read -r verb name rest; do
+  [ -n "$verb" ] || continue
+  case "$verb" in
+    skip) skipped=$((skipped + 1)); say "stage $name: skip (live at $rest)" ;;
+    deploy) deployed=$((deployed + 1)); say "stage $name: deploy -> $rest" ;;
+    *) say "stage $name: $verb $rest" ;;
+  esac
+done < "$OUT.stages"
+
+if [ "$MODE" = "broadcast" ]; then
+  if [ $deployed -gt 0 ] || [ ! -f "$DEPLOY_DIR/$CHAIN.json" ]; then
+    "$JQ" . "$OUT" > "$DEPLOY_DIR/$CHAIN.json.tmp" && mv "$DEPLOY_DIR/$CHAIN.json.tmp" "$DEPLOY_DIR/$CHAIN.json"
+    say "wrote deployments/$CHAIN.json"
+  fi
+  REG="$(deployed_addr "$CHAIN" AgentRegistry)"
+  ROUTER="$(deployed_addr "$CHAIN" SubscriptionRouter)"
+  for c in "$REG" "$ROUTER"; do
+    o="$("$CAST" call "$c" "owner()(address)" --rpc-url "$RPC")"
+    p="$("$CAST" call "$c" "pendingOwner()(address)" --rpc-url "$RPC")"
+    [ "$(lower "$o")" = "$(lower "$SAFE")" ] || die "owner of $c is $o, not the Safe"
+    [ "$(lower "$p")" = "$ZERO" ] || die "pendingOwner of $c is $p"
+  done
+  d="$(cnum "$REG" "delay()(uint64)" --rpc-url "$RPC")"
+  [ "$d" = "$(jget "$CFG" .registryDelaySecs)" ] || die "registry delay is $d"
+  say "check: registry and router owned by the Safe, delay $d s"
+fi
+rm -f "$PREV" "$OUT" "$OUT.stages" "$STAGE_DIR/$RUN-config.json"
+
+if [ "$MODE" = "broadcast" ]; then
+  say "done: $deployed deployed, $skipped skipped (log $LOG)"
+else
+  say "DRY RUN: simulated only, nothing broadcast ($deployed would deploy, $skipped skip). Set SUBROSA_ARM=$CHAIN to broadcast."
+fi

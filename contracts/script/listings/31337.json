@@ -1,0 +1,47 @@
+{
+  "_note": "local anvil: tokens and feeds named @<Contract> resolve from deployments/31337.json",
+  "assets": [
+    {
+      "symbol": "USDG",
+      "token": "@MockUSDG",
+      "fixedUsd": true,
+      "isStock": false,
+      "multiplierEmbedded": false,
+      "verifiedBy": "",
+      "decimals": 6,
+      "maxStale": 0,
+      "actionGuard": 0,
+      "feed": "0x0000000000000000000000000000000000000000"
+    },
+    {
+      "symbol": "TSLA",
+      "token": "@MockTSLA",
+      "fixedUsd": false,
+      "isStock": true,
+      "multiplierEmbedded": true,
+      "verifiedBy": "local mock",
+      "decimals": 18,
+      "maxStale": 93600,
+      "actionGuard": 86400,
+      "feed": "@MockTSLAFeed"
+    }
+  ],
+  "adapters": [
+    {
+      "name": "UniswapV4Adapter",
+      "forkProof": "local stand-in"
+    }
+  ],
+  "venues": [
+    {
+      "name": "LighterGateway"
+    }
+  ],
+  "book": {
+    "salt": "subrosa-receipts-v1",
+    "reporter": "0x000000000000000000000000000000000000bEEF",
+    "attestation": "abababababababababababababababababababababababababababababababab",
+    "rotationDelay": 86400,
+    "_note": "attestation: 64 hex WITHOUT 0x (the public guard flags 0x + 64 hex); the script adds 0x"
+  }
+}

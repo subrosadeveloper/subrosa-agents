@@ -1,0 +1,25 @@
+{
+  "_note": "testnet: no Chainlink feeds and no Lighter contract on 46630, so only USDG is listed",
+  "assets": [
+    {
+      "symbol": "USDG",
+      "token": "0x7E955252E15c84f5768B83c41a71F9eba181802F",
+      "fixedUsd": true,
+      "isStock": false,
+      "multiplierEmbedded": false,
+      "verifiedBy": "",
+      "decimals": 6,
+      "maxStale": 0,
+      "actionGuard": 0,
+      "feed": "0x0000000000000000000000000000000000000000"
+    }
+  ],
+  "adapters": [],
+  "venues": [],
+  "book": {
+    "salt": "subrosa-receipts-v1",
+    "reporter": "",
+    "attestation": "",
+    "rotationDelay": 86400
+  }
+}
