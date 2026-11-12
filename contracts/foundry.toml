@@ -8,6 +8,9 @@ solc_version = "0.8.28"
 optimizer = true
 optimizer_runs = 200
 evm_version = "cancun"
+# deterministic bytecode: no metadata hash or CBOR tail, so the same source and settings give the same runtime code
+bytecode_hash = "none"
+cbor_metadata = false
 # read: build artifacts (ABI surface test) and recorded aggregator quotes (fork tests); read-write: cache/deploy, the deploy script's staging folder
 fs_permissions = [{ access = "read", path = "./out" }, { access = "read", path = "./test/fixtures" }, { access = "read-write", path = "./cache/deploy" }]
 
