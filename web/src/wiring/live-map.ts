@@ -1,6 +1,5 @@
 // Pure mapping from the services' and the chain's answers to the page state (todo 29). No I/O here, so every rule is
 // testable without a wallet, a chain or a service.
-import { formatUnits } from "viem";
 import type { Statement, VenueKey } from "../types";
 
 export interface StatusKey { venue: string; state: "pending" | "active" | "expired"; validUntilMs: number | null; expiresSoon: boolean }

@@ -1,5 +1,5 @@
 // Factory calls the web app needs: nonce reads, vault discovery, calldata for self-submit. Addresses via contracts.ts only (R8).
-import { createPublicClient, encodeFunctionData, http, parseAbi, parseAbiItem, type Address, type Hex, type PublicClient } from "viem";
+import { createPublicClient, encodeFunctionData, formatUnits, http, parseAbi, parseAbiItem, type Address, type Hex, type PublicClient } from "viem";
 import { rpcUrl } from "./env";
 import { contractsFor, deployBlock } from "./contracts";
 
@@ -13,7 +13,7 @@ const ERC20 = parseAbi(["function balanceOf(address) view returns (uint256)", "f
 
 let client: PublicClient | null = null;
 export const publicClient = (): PublicClient => (client ??= createPublicClient({ transport: http(rpcUrl()) }));
-export const _setClientForTests = (c: PublicClient | null) => { client = c; scanned.clear(); };
+export const _setClientForTests = (c: PublicClient | null) => { client = c; scanned.clear(); decimalsCache.clear(); };
 
 export async function ownerNonce(chainId: number, owner: Address): Promise<bigint> {
   const { factory } = contractsFor(chainId);
@@ -59,6 +59,26 @@ export async function vaultsOf(chainId: number, owner: Address): Promise<Address
 
 export async function tokenBalance(token: Address, vault: Address): Promise<bigint> {
   return (await publicClient().readContract({ address: token, abi: ERC20, functionName: "balanceOf", args: [vault] })) as bigint;
+}
+
+// todo 29 gap 4: each token's decimals come from its own decimals() on chain (TSLA has 18, USDG 6), read once per token.
+const decimalsCache = new Map<string, number>();
+export async function tokenDecimals(token: Address): Promise<number> {
+  const k = token.toLowerCase();
+  const hit = decimalsCache.get(k);
+  if (hit !== undefined) return hit;
+  const d = Number(await publicClient().readContract({ address: token, abi: ERC20, functionName: "decimals" }));
+  if (!Number.isInteger(d) || d < 0 || d > 36) throw new Error(`token ${token} reports bad decimals`);
+  decimalsCache.set(k, d);
+  return d;
+}
+
+/** A vault's balances, each formatted with its own token's decimals. */
+export async function vaultBalances(vault: Address, tokens: { symbol: string; address: Address }[]): Promise<{ token: string; amount: string }[]> {
+  return Promise.all(tokens.map(async (t) => {
+    const [raw, dec] = await Promise.all([tokenBalance(t.address, vault), tokenDecimals(t.address)]);
+    return { token: t.symbol, amount: formatUnits(raw, dec) };
+  }));
 }
 
 export function callData(kind: "withdraw" | "revoke" | "open", a: Record<string, any>, sig: Hex): Hex {

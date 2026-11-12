@@ -2,7 +2,7 @@
 // the statements service, and provides the actions. Every read is optional: when a service is down the page shows what
 // it can, and the exit never waits on any of them.
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { formatUnits, type Address } from "viem";
+import type { Address } from "viem";
 import type { AppState, Account, VenueKey, Statement } from "../types";
 import { ActionsContext, type Actions } from "./actions";
 import { approveArcus, approveHl, setMandate } from "./approvals";
@@ -10,7 +10,7 @@ import { enclaveCall } from "./auth";
 import { contractsFor, tokensFor } from "./contracts";
 import { service } from "./env";
 import { exitAll } from "./exit";
-import { tokenBalance, vaultsOf } from "./factory";
+import { vaultBalances, vaultsOf } from "./factory";
 import { clear, currentMasters, derive, sessionVersion, subscribeSession } from "./session";
 import { keysFromStatus, type StatusKey } from "./live-map";
 import { loadStatements } from "./statements";
@@ -62,7 +62,7 @@ export function LiveProvider({ children, render }: { children?: ReactNode; rende
         for (const m of masters) {
           const vs = await vaultsOf(chainId, m.address);
           if (!vs.length) continue;
-          const balances = await Promise.all(toks.map(async (t) => ({ token: t.symbol, amount: formatUnits(await tokenBalance(t.address, vs[0]), 6) })));
+          const balances = await vaultBalances(vs[0], toks);
           accounts.push({ index: m.index, label: `Account ${m.index + 1}`, master: m.address, vault: vs[0], balances: balances.filter((b) => b.amount !== "0") });
         }
         next.accounts = accounts;

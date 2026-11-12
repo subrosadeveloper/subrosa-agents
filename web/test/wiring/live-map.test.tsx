@@ -45,3 +45,16 @@ describe("todo 29 gap 1: a new agent key appears", () => {
     expect(approve).toHaveBeenCalledWith("hl", 0);
   });
 });
+
+describe("todo 29 gap 4: balances use each token's own decimals", () => {
+  it("reads decimals() on chain: 2.5 TSLA (18) and 1000 USDG (6), never a fixed 6", async () => {
+    const f = await import("../../src/wiring/factory");
+    const TSLA = "0x00000000000000000000000000000000000075a1", USDG = "0x0000000000000000000000000000000000000d06", V = "0x00000000000000000000000000000000000a11ce";
+    const dec: Record<string, number> = { [TSLA]: 18, [USDG]: 6 }, bal: Record<string, bigint> = { [TSLA]: 25n * 10n ** 17n, [USDG]: 1_000_000_000n };
+    f._setClientForTests({ readContract: async (q: { address: string; functionName: string }) => (q.functionName === "decimals" ? dec[q.address] : bal[q.address]) } as never);
+    try {
+      const out = await f.vaultBalances(V, [{ symbol: "TSLA", address: TSLA }, { symbol: "USDG", address: USDG }]);
+      expect(out).toEqual([{ token: "TSLA", amount: "2.5" }, { token: "USDG", amount: "1000" }]);
+    } finally { f._setClientForTests(null); }
+  });
+});
