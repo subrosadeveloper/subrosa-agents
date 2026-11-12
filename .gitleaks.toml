@@ -1,0 +1,26 @@
+title = "subrosa gitleaks"
+
+[extend]
+useDefault = true
+
+# Exact-value allowlist. Public token contract addresses in listings and recorded quote fixtures, and one recorded
+# test-fixture API string. Matched by value, never by path or wildcard, so any other secret in the same files is still caught.
+[[allowlists]]
+description = "public addresses and recorded fixture strings"
+regexTarget = "secret"
+regexes = [
+  '''^0x117cc2133c37B721F49dE2A7a74833232B3B4C0C$''', # contracts/script/listings/4663.json
+  '''^0x12f190a9F9d7D37a250758b26824B97CE941bF54$''', # contracts/script/listings/4663.json
+  '''^0x2e0847E8910a9732eB3fb1bb4b70a580ADAD4FE3$''', # contracts/script/listings/4663.json
+  '''^0x322F0929c4625eD5bAd873c95208D54E1c003b2d$''', # contracts/script/listings/4663.json
+  '''^0x322f0929c4625ed5bad873c95208d54e1c003b2d$''', # contracts/test/fixtures/quotes/lifi-tsla-usdg-112126014.json, contracts/test/fixtures/quot
+  '''^0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168$''', # contracts/script/listings/4663.json
+  '''^0x5fc5360d0400a0fd4f2af552add042d716f1d168$''', # contracts/test/fixtures/quotes/lifi-tsla-usdg-112126014.json, contracts/test/fixtures/quot
+  '''^0x7E955252E15c84f5768B83c41a71F9eba181802F$''', # contracts/script/listings/46630.json
+  '''^0xaF3D76f1834A1d425780943C99Ea8A608f8a93f9$''', # contracts/script/listings/4663.json
+  '''^0xc0D6457C16Cc70d6790Dd43521C899C87ce02f35$''', # contracts/script/listings/4663.json
+  '''^0xd0601CE157Db5bdC3162BbaC2a2C8aF5320D9EEC$''', # contracts/script/listings/4663.json
+  '''^0xe93237C50D904957Cf27E7B1133b510C669c2e74$''', # contracts/script/listings/4663.json
+  '''^0xec262a75e413fAfD0dF80480274532C79D42da09$''', # contracts/script/listings/4663.json
+  '''^6e5c17a758468e25c09869e2ce624cc47cabd9252d931c902feb2da749c35ba3$''', # app/test/fixtures/arcus/key-cannot-withdraw.json, app/test/fixtures/arcus/live-order.json
+]

@@ -6,3 +6,4 @@ cache/
 out/
 broadcast/
 scripts/deploy/out/
+ci-local-out/

@@ -1,0 +1,43 @@
+#!/bin/bash
+# Runs the same steps as .github/workflows/ci.yml on this machine (macOS bash 3.2 safe).
+#   /bin/bash scripts/ci-local.sh
+# Needs forge, bun, node, slither, semgrep and gitleaks on PATH (Foundry is looked up in ~/.foundry/bin too).
+# Every step runs; the exit code is non-zero if any step failed. Logs go to ci-local-out/ (ignored by git).
+# CI_LOCAL_SKIP="slither semgrep" skips the named steps.
+set -u
+export PATH="$HOME/.foundry/bin:$HOME/.bun/bin:$HOME/.local/bin:$PATH"
+ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
+OUT="$ROOT/ci-local-out"
+mkdir -p "$OUT"
+FAILED=""
+PASSED=""
+
+step() { # step <name> <dir> <command...>
+  local name="$1" dir="$2"; shift 2
+  case " ${CI_LOCAL_SKIP:-} " in *" $name "*) echo "skip  $name"; return 0;; esac
+  if ( cd "$ROOT/$dir" && "$@" ) > "$OUT/$name.log" 2>&1; then
+    echo "ok    $name"; PASSED="$PASSED $name"
+  else
+    echo "FAIL  $name  (log: $OUT/$name.log)"; FAILED="$FAILED $name"
+  fi
+}
+
+step forge          contracts forge test
+step sdk-install    sdk       bun install --frozen-lockfile
+step sdk-test       sdk       bun run test
+step sdk-tsc        sdk       bunx tsc --noEmit
+step app-install    app       bun install --frozen-lockfile
+step app-test       app       bun test
+step app-tsc        app       bunx tsc --noEmit
+step web-install    web       bun install --frozen-lockfile
+step web-vitest     web       bunx vitest run
+step web-build      web       bun run build
+step slither        contracts slither . --filter-paths "test/|src/mocks/|script/" --exclude reentrancy-balance --fail-high
+step semgrep        .         semgrep --config p/default --metrics=off --error --severity ERROR \
+  --exclude-rule javascript.node-crypto.security.gcm-no-tag-length.gcm-no-tag-length \
+  --exclude node_modules --exclude out --exclude cache --exclude dist --exclude ci-local-out .
+step gitleaks       .         gitleaks git --redact --no-banner --log-opts="--all" -c .gitleaks.toml .
+
+echo "passed:${PASSED:- none}"
+if [ -n "$FAILED" ]; then echo "failed:$FAILED"; exit 1; fi
+echo "ci-local: all steps passed"
