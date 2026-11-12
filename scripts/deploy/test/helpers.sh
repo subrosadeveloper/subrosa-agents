@@ -21,6 +21,8 @@ cleanup() {
   rm -rf "$WORK"
 }
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 fail() { printf 'FAIL %s: %s\n' "$TNAME" "$*"; exit 1; }
 ok() { printf 'ok   %s: %s\n' "$TNAME" "$*"; }
@@ -48,6 +50,11 @@ start_anvil() {
     "$ANVIL" --port "$port" --chain-id "$1" > "$WORK/anvil.log" 2>&1 &
   fi
   ANVIL_PID=$!
+  # Watchdog for the case no trap can cover (this shell is SIGKILLed): stops only our anvil pid when we vanish, and
+  # after a hard 30 minute lifetime. Detached, no output, ends by itself.
+  ( me=$$; a=$ANVIL_PID; n=0
+    while kill -0 "$me" 2>/dev/null && kill -0 "$a" 2>/dev/null && [ $n -lt 1800 ]; do sleep 1; n=$((n + 1)); done
+    kill "$a" 2>/dev/null || true ) >/dev/null 2>&1 &
   RPC="http://127.0.0.1:$port"
   i=0
   while ! "$CAST" chain-id --rpc-url "$RPC" >/dev/null 2>&1; do

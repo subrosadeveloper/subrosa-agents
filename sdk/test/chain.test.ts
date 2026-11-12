@@ -7,7 +7,7 @@ import { createWalletClient, createPublicClient, http, keccak256, toHex, type Ad
 import { privateKeyToAccount } from "viem/accounts";
 import fs from "node:fs";
 import net from "node:net";
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawnAnvil, type AnvilProc } from "../../test-support/spawn-anvil";
 import { vaultAddress, openTypedData, withdrawTypedData, type Policy } from "../src/vault";
 import { buildEpoch, newRecipientKey, open as openSealed, type Statement } from "../src/receipts";
 import { rootFromSignature, deriveMaster, receiptSecret } from "../src/derive";
@@ -21,11 +21,11 @@ function art(n: string): { abi: any; bytecode: Hex } {
   return JSON.parse(fs.readFileSync(new URL(`./out/${n}.json`, import.meta.url), "utf8"));
 }
 const freePort = () => new Promise<number>((res, rej) => { const s = net.createServer(); s.listen(0, "127.0.0.1", () => { const p = (s.address() as net.AddressInfo).port; s.close(() => res(p)); }); s.on("error", rej); });
-let anvil: ChildProcess | undefined;
+let anvil: AnvilProc | undefined;
 const port = await freePort();
 const rpc = `http://127.0.0.1:${port}`;
-anvil = spawn(process.env.ANVIL_BIN || `${process.env.HOME}/.foundry/bin/anvil`, ["--chain-id", "4663", "--port", String(port), "--host", "127.0.0.1", "--hardfork", "cancun", "--silent"], { stdio: "ignore" });
-afterAll(() => { anvil?.kill("SIGTERM"); }); // only the PID we started
+anvil = await spawnAnvil(["--chain-id", "4663", "--port", String(port), "--host", "127.0.0.1", "--hardfork", "cancun", "--silent"]); // dies with this process, kills only its own pid
+afterAll(() => { anvil?.kill(); });
 const transport = http(rpc);
 const chain = { id: 4663, name: "rhc-local", nativeCurrency: { name: "ETH", symbol: "ETH", decimals: 18 }, rpcUrls: { default: { http: [rpc] } } } as const;
 const pub = createPublicClient({ chain, transport, pollingInterval: 20 });

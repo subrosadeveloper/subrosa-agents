@@ -2,6 +2,7 @@
 // Reporter keys live in a DevSealer under ~/.subrosa/statements-test/<run>/ (mode 600 root file, outside every repo)
 // and are never printed. Admin transactions use anvil's unlocked default account (no key handled here).
 import { setDefaultTimeout } from "bun:test";
+import { spawnAnvil } from "../../../test-support/spawn-anvil";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
@@ -39,13 +40,13 @@ export async function freePort(): Promise<number> {
 export interface Anvil { rpc: string; client: PublicClient; stop(): Promise<void> }
 export async function startAnvil(chainId = 31337): Promise<Anvil> {
   const port = await freePort();
-  const proc = Bun.spawn([ANVIL, "--port", String(port), "--chain-id", String(chainId), "--silent"], { stdout: "ignore", stderr: "ignore" });
+  const proc = await spawnAnvil(["--port", String(port), "--chain-id", String(chainId), "--silent"]);
   const rpc = `http://127.0.0.1:${port}`;
   const client = createPublicClient({ chain: { ...foundry, id: chainId }, transport: http(rpc), pollingInterval: 50 }) as PublicClient;
   for (let i = 0; ; i++) {
     try { await client.getChainId(); break; } catch { if (i > 100) throw new Error("anvil did not start"); await Bun.sleep(100); }
   }
-  return { rpc, client, stop: async () => { proc.kill(); await proc.exited; } };
+  return { rpc, client, stop: async () => { proc.kill(); } };
 }
 
 const admin = (a: Anvil) => createWalletClient({ account: ADMIN, chain: { ...foundry, id: 31337 }, transport: http(a.rpc), pollingInterval: 50 });

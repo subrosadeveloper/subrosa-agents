@@ -5,7 +5,7 @@ import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawnAnvil, type AnvilProc } from "../../../test-support/spawn-anvil";
 import { createPublicClient, createWalletClient, http, keccak256, toHex, type Address, type Hex, type LocalAccount } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { openTypedData, revokeTypedData, venueAccountTypedData, withdrawTypedData, type Policy } from "../../../sdk/src/vault";
@@ -24,18 +24,18 @@ export const freePort = () => new Promise<number>((res, rej) => {
   const s = net.createServer(); s.listen(0, "127.0.0.1", () => { const p = (s.address() as net.AddressInfo).port; s.close(() => res(p)); }); s.on("error", rej);
 });
 
-export interface Chain { rpc: string; port: number; proc: ChildProcess; pub: any; rpcReq: (m: string, p?: unknown[]) => Promise<any>; kill: () => void; deployer: Address }
+export interface Chain { rpc: string; port: number; proc: AnvilProc; pub: any; rpcReq: (m: string, p?: unknown[]) => Promise<any>; kill: () => void; deployer: Address }
 
 export async function startAnvil(chainId = 31337, extra: string[] = []): Promise<Chain> {
   const port = await freePort();
   const rpc = `http://127.0.0.1:${port}`;
-  const proc = spawn(process.env.ANVIL_BIN || `${os.homedir()}/.foundry/bin/anvil`,
-    ["--chain-id", String(chainId), "--port", String(port), "--host", "127.0.0.1", "--accounts", "1", "--silent", ...extra], { stdio: "ignore" });
+  const proc = await spawnAnvil(
+    ["--chain-id", String(chainId), "--port", String(port), "--host", "127.0.0.1", "--accounts", "1", "--silent", ...extra]);
   const pub = createPublicClient({ transport: http(rpc), pollingInterval: 20 });
   for (let i = 0; i < 150; i++) { try { await pub.getChainId(); break; } catch { await new Promise((r) => setTimeout(r, 100)); } }
   const rpcReq = (method: string, params: unknown[] = []) => pub.request({ method, params } as any) as Promise<any>;
   const [deployer] = (await rpcReq("eth_accounts")) as Address[];
-  return { rpc, port, proc, pub, rpcReq, deployer, kill: () => { proc.kill("SIGTERM"); } };
+  return { rpc, port, proc, pub, rpcReq, deployer, kill: () => { proc.kill(); } };
 }
 
 export interface Stack { factory: Address; registry: Address; token: Address; vaultAbi: any; tokenAbi: any }
