@@ -63,7 +63,8 @@ export type AnyArgs = Args[Kind];
 export const RelayBody = z.strictObject({
   kind: z.enum(["open", "withdraw", "revoke", "venueAccount"]),
   args: z.unknown(),
-  sig: z.string().regex(/^0x([0-9a-fA-F]{2})+$/).transform((s) => s as Hex),
+  // Exactly 65 bytes: the factory accepts nothing else (ECDSA.sol), and an unbounded string costs CPU (r1-relayer-03).
+  sig: z.string().max(132).regex(/^0x[0-9a-fA-F]{130}$/).transform((s) => s as Hex),
 });
 
 export interface Parsed { kind: Kind; args: AnyArgs; sig: Hex }

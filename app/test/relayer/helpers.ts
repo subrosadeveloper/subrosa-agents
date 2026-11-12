@@ -80,8 +80,40 @@ export async function fund(ch: Chain, a: Address, wei = 10n ** 20n) { await ch.r
 export const REGION: RegionConfig = { mode: "header", trustedProxies: ["127.0.0.1"] };
 export const PEER = { requestIP: () => ({ address: "127.0.0.1" }) };
 
+/** Budgets high enough that tests about other rules never meet a rate limit (rate-limits.test.ts sets its own). */
+export const LOOSE = {
+  exitPerIp: { perMin: 1e6, burst: 1e6 }, exitPerVault: { perMin: 1e6, burst: 1e6 },
+  openPerIp: { perMin: 1e6, burst: 1e6 }, openPerOwner: { perMin: 1e6, burst: 1e6 },
+  exitPendingPerOwner: 1000, openPendingPerOwner: 1000,
+};
+
+/** JSON-RPC proxy in front of anvil: counts methods and lets a test answer (or break) any call. Our own server,
+ *  random free port; stop() closes only it. `hook` returns a Response to answer instead of anvil, or "forward-then"
+ *  with a Response to forward first and then answer with that Response (a broadcast that reached the node). */
+export type Hook = (method: string, body: any) => Response | { after: Response } | undefined;
+export function rpcProxy(target: string) {
+  const calls: string[] = [];
+  let hook: Hook | undefined;
+  const server = Bun.serve({
+    port: 0, hostname: "127.0.0.1",
+    async fetch(req) {
+      const text = await req.text();
+      const body = JSON.parse(text);
+      const method = Array.isArray(body) ? "batch" : body.method;
+      calls.push(method);
+      const h = hook?.(method, body);
+      if (h instanceof Response) return h;
+      const res = await fetch(target, { method: "POST", headers: { "Content-Type": "application/json" }, body: text });
+      const out = await res.text();
+      if (h && "after" in h) return h.after;
+      return new Response(out, { status: res.status, headers: { "Content-Type": "application/json" } });
+    },
+  });
+  return { url: `http://127.0.0.1:${server.port}`, calls, setHook: (h?: Hook) => { hook = h; }, stop: () => server.stop(true) };
+}
+
 export function relayer(ch: Chain, s: Stack, over: Partial<RelayerConfig> = {}) {
-  return createRelayer({ rpcUrl: ch.rpc, chainId: 31337, factory: s.factory, maxFeeWei: 10n ** 12n, region: REGION, autoStart: false, log: () => {}, ...over });
+  return createRelayer({ rpcUrl: ch.rpc, chainId: 31337, factory: s.factory, maxFeeWei: 10n ** 12n, region: REGION, autoStart: false, log: () => {}, limits: LOOSE, ...over } as RelayerConfig);
 }
 
 export async function post(r: { app: any }, body: unknown, headers: Record<string, string> = { "CF-IPCountry": "DE" }, env: any = PEER) {

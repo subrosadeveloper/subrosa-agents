@@ -1,21 +1,23 @@
 // Relayer service: checks a signed owner action, then pays gas to submit exactly those bytes to the factory.
-// Exits (withdraw, revoke) have their own lane that is always drained first and has no gate of any kind: no region
-// check, no rate limit, no queue cap, no fee ceiling, no runway refusal. If this service is down the owner submits the
-// same signature from any address (docs/EXIT.md).
+// Exits (withdraw, revoke) have their own lane that is always drained first: no region check, no queue cap, no fee
+// ceiling, no runway refusal. Exits have their own request budget (ratelimit.ts), far larger than the opens' one, so
+// a flood of opens never uses it up. Whatever the relayer declines to pay for, the owner submits the same signature
+// from any address (docs/EXIT.md); nothing here can stop that.
 import { Hono } from "hono";
 import {
-  createPublicClient, createWalletClient, decodeErrorResult, defineChain, http,
+  createPublicClient, createWalletClient, decodeErrorResult, defineChain, getAddress, http,
   type Address, type Hex, type LocalAccount, type PublicClient,
 } from "viem";
 import { regionMiddleware, type RegionConfig } from "../region/index";
 import { encodeCall, FACTORY_ABI, isExit, parseRequest, recoverSigner, requestId, type AnyArgs, type Kind } from "./calls";
 import { NonceManager, REPLACE_AFTER_MS, bumpFee } from "./nonce";
+import { Buckets, clientIp, clientPrefix, DEFAULT_LIMITS, opaque, type Limits } from "./ratelimit";
 import { makeLogger, type Logger } from "./log";
 import { promNum, runwayFrom, type Mined } from "./runway";
 
 export type State = "queued" | "sent" | "mined" | "failed";
 export type Lane = "exit" | "open";
-export type Code = "bad_sig" | "expired" | "nonce_used" | "sim_revert" | "bad_args";
+export type Code = "bad_sig" | "expired" | "nonce_used" | "sim_revert" | "bad_args" | "busy" | "not_relayed" | "rpc_down";
 
 export interface Item {
   id: Hex; kind: Kind; lane: Lane; data: Hex; gas: bigint;
@@ -34,6 +36,7 @@ export interface RelayerConfig {
   openQueueMax?: number; // cap on the OPEN lane only
   guideUrl?: string; // self-submit guide (todo 18)
   alert?: (text: string) => unknown; // ops alert hook (runway low)
+  limits?: Partial<Limits>; // request budgets (r1-relayer-01/03); exits get their own, larger ones
   log?: Logger;
   now?: () => number; // ms clock, injectable for tests
   pollMs?: number;
@@ -42,7 +45,13 @@ export interface RelayerConfig {
 
 const GATED: ReadonlySet<Kind> = new Set<Kind>(["open", "venueAccount"]);
 const DEFERRED_GAS: Record<Kind, bigint> = { open: 800_000n, withdraw: 300_000n, revoke: 300_000n, venueAccount: 300_000n };
-const NONCE_LOOKBACK = 16n;
+const NONCE_LOOKBACK = 4n; // bounded: each step is one signature recovery on the event loop (r1-relayer-03)
+const ZERO = "0x0000000000000000000000000000000000000000";
+const VAULT_ABI = [
+  { type: "function", name: "policy", stateMutability: "view", inputs: [], outputs: [
+    { name: "agent", type: "address" }, { name: "agentUntil", type: "uint64" }, { name: "dayCapUsd6", type: "uint64" },
+    { name: "maxTradeUsd6", type: "uint64" }, { name: "maxSlippageBps", type: "uint16" }] },
+] as const;
 export const RESIGN_MESSAGE = "sign again; your earlier action did not go through";
 export const DEFAULT_GUIDE = "docs/EXIT.md"; // the public self-submit guide that ships in the repo (todo 18)
 
@@ -62,6 +71,11 @@ export function createRelayer(cfg: RelayerConfig) {
   let pumping: Promise<void> | undefined;
   let timer: ReturnType<typeof setInterval> | undefined;
   const gate = regionMiddleware("open", cfg.region);
+  const lim: Limits = { ...DEFAULT_LIMITS, ...(cfg.limits ?? {}) };
+  const buckets = {
+    exitIp: new Buckets(lim.exitPerIp, now), exitVault: new Buckets(lim.exitPerVault, now),
+    openIp: new Buckets(lim.openPerIp, now), openOwner: new Buckets(lim.openPerOwner, now),
+  };
 
   const read = (functionName: "nonces" | "ownerOf", a: Address) =>
     pub.readContract({ address: cfg.factory, abi: FACTORY_ABI, functionName, args: [a] }) as Promise<any>;
@@ -80,7 +94,7 @@ export function createRelayer(cfg: RelayerConfig) {
   }
 
   const pendingFor = (owner: Address) =>
-    [...items.values()].filter((i) => i.owner === owner && (i.state === "queued" || i.state === "sent")).length;
+    [...items.values()].filter((i) => i.owner.toLowerCase() === owner.toLowerCase() && (i.state === "queued" || i.state === "sent")).length;
 
   function revertName(e: any): string {
     let x = e;
@@ -98,13 +112,18 @@ export function createRelayer(cfg: RelayerConfig) {
     const ts = (await pub.getBlock()).timestamp;
     if ((args as any).deadline <= ts) return { code: "expired", detail: "deadline has passed" };
     let owner: Address;
-    if (kind === "open") owner = (args as any).owner;
+    if (kind === "open") owner = getAddress((args as any).owner);
     else {
       owner = await read("ownerOf", (args as any).vault);
       if (/^0x0{40}$/i.test(owner)) return { code: "bad_args", detail: "not a vault of this factory" };
     }
+    // Per-owner cap on actions in flight, before any signature work: bounds both the queue one owner can build and
+    // the recoveries below. Exits get the larger cap.
+    const pending = pendingFor(owner);
+    if (pending >= (isExit(kind) ? lim.exitPendingPerOwner : lim.openPendingPerOwner))
+      return { code: "busy", detail: "this owner already has actions on the way; send again once they land" };
     const n: bigint = await read("nonces", owner);
-    const ahead = BigInt(pendingFor(owner));
+    const ahead = BigInt(pending);
     let k = -1n;
     for (let j = 0n; j <= ahead; j++) {
       const s = await recoverSigner(kind, args, sig, cfg.chainId, cfg.factory, n + j).catch(() => undefined);
@@ -119,6 +138,13 @@ export function createRelayer(cfg: RelayerConfig) {
     }
     let gas = DEFERRED_GAS[kind];
     const deferred = k > 0n; // queued behind this owner's earlier pending action; cannot be simulated until it lands
+    // No-op exits change nothing on chain: the relayer does not pay for them (r1-relayer-01). Checked only after the
+    // signature matched, so a mutated field still reads bad_sig.
+    if (kind === "withdraw" && (args as any).amount === 0n) return { code: "bad_args", detail: "amount is 0; nothing to withdraw" };
+    if (kind === "revoke" && !deferred) {
+      const p = (await pub.readContract({ address: (args as any).vault, abi: VAULT_ABI, functionName: "policy" })) as readonly unknown[];
+      if (String(p[0]).toLowerCase() === ZERO) return { code: "bad_args", detail: "this vault has no agent to revoke" };
+    }
     if (!deferred) {
       const from = cfg.account?.address;
       try {
@@ -262,8 +288,15 @@ export function createRelayer(cfg: RelayerConfig) {
   // Only the JSON body is read. No header (X-Forwarded-For included) is read or stored by the relay routes; the
   // region gate reads its own country source for open and venueAccount and keeps nothing.
   app.post("/v1/relay", async (c) => {
+    // Size bound before anything is parsed (r1-relayer-03). main.ts also caps the body at the server.
+    const len = Number(c.req.header("content-length") ?? "0");
+    if (len > lim.bodyMaxBytes) return c.json({ code: "bad_args", detail: "body too large" }, 413);
     let body: unknown;
-    try { body = await c.req.json(); } catch { return c.json({ code: "bad_args", detail: "body is not JSON" }, 400); }
+    try {
+      const text = await c.req.text();
+      if (text.length > lim.bodyMaxBytes) return c.json({ code: "bad_args", detail: "body too large" }, 413);
+      body = JSON.parse(text);
+    } catch { return c.json({ code: "bad_args", detail: "body is not JSON" }, 400); }
     const p = parseRequest(body);
     if (!p.ok) { log({ event: "refused", code: "bad_args" }); return c.json({ code: "bad_args", detail: p.detail }, 400); }
     const { kind, args, sig } = p.value;
@@ -271,6 +304,18 @@ export function createRelayer(cfg: RelayerConfig) {
     const id = requestId(cfg.chainId, cfg.factory, data);
     const seen = items.get(id);
     if (seen) return c.json({ id, state: seen.state, ...(seen.txHash ? { txHash: seen.txHash } : {}) }, 202);
+
+    // Request budgets, before any RPC read or signature recovery (r1-relayer-01/03). Exits and opens draw from
+    // separate buckets; an exit that is over budget gets the self-submit hint, since the same signature works on chain.
+    const exit = isExit(kind);
+    const ip = clientIp(c.req.raw, peerIp(c), cfg.region.trustedProxies);
+    const okIp = exit
+      ? ip === undefined || buckets.exitIp.take(opaque(clientPrefix(ip))) // unknown client: never pooled for exits
+      : buckets.openIp.take(opaque(ip === undefined ? "unknown" : clientPrefix(ip)));
+    if (!okIp) {
+      log({ event: "refused", kind, code: "rate" });
+      return c.json({ code: "busy", detail: "too many requests; try again shortly", ...(exit ? { hint: "self-submit", guide } : {}) }, 429, { "Retry-After": "10" });
+    }
 
     if (GATED.has(kind)) {
       let passed = false;
@@ -284,7 +329,15 @@ export function createRelayer(cfg: RelayerConfig) {
     let r: Item | { code: Code; detail: string };
     try { r = await precheck(kind, args, sig, data, id); }
     catch { return c.json({ code: "rpc_down", detail: "chain unreachable; you can submit the same signature yourself", hint: "self-submit", guide }, 503); }
-    if ("detail" in r) { log({ event: "refused", kind, id, code: r.code }); return c.json({ code: r.code, detail: r.detail }, 400); }
+    // The per-vault / per-owner budget is charged only once the owner's signature matched, so nobody else's junk
+    // can spend it.
+    if (!("detail" in r) && !(exit ? buckets.exitVault : buckets.openOwner).take(opaque((exit ? (args as any).vault : r.owner).toLowerCase())))
+      r = { code: "busy", detail: "too many requests for this vault; try again shortly" };
+    if ("detail" in r) {
+      log({ event: "refused", kind, id, code: r.code });
+      if (r.code === "busy") return c.json({ code: r.code, detail: r.detail, ...(exit ? { hint: "self-submit", guide } : {}) }, 429);
+      return c.json({ code: r.code, detail: r.detail }, 400);
+    }
 
     const days = (await runway()).days;
     if (!isExit(kind) && days === 0) {
@@ -305,6 +358,10 @@ export function createRelayer(cfg: RelayerConfig) {
     if (!it) return c.json({ code: "not_found" }, 404);
     return c.json({ state: it.state, ...(it.txHash ? { txHash: it.txHash } : {}), ...(it.block !== undefined ? { block: Number(it.block) } : {}), ...(it.code ? { code: it.code } : {}), ...(it.code === "resign_needed" ? { message: RESIGN_MESSAGE } : {}) });
   });
+
+  function peerIp(c: any): string | undefined {
+    try { return c.env?.requestIP?.(c.req.raw)?.address ?? c.env?.ip?.address; } catch { return undefined; }
+  }
 
   app.get("/metrics", async (c) => c.text(await metrics(), 200, { "Content-Type": "text/plain; version=0.0.4" }));
   app.get("/v1/health", (c) => c.json({ ok: true, chainId: cfg.chainId, signer: !!cfg.account }));

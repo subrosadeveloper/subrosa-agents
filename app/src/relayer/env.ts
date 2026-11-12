@@ -3,14 +3,18 @@
 import { z } from "zod";
 import { readFileSync } from "node:fs";
 import { getAddress, parseGwei, type Address } from "viem";
+import type { Limits } from "./ratelimit";
 
 export const KEYS = [
   "RELAYER_PORT", "RELAYER_HOST", "RELAYER_RPC_URL", "CHAIN_ID", "RELAYER_KEYSTORE", "RELAYER_PASSWORD_FILE",
   "MAX_FEE_GWEI", "RELAYER_OPEN_QUEUE_MAX", "RELAYER_GUIDE_URL", "OPS_ALERT_URL",
   "REGION_MODE", "REGION_TRUSTED_PROXIES", "REGION_COUNTRY_HEADER", "REGION_DBIP_CSV",
+  "RELAYER_EXIT_PER_IP_MIN", "RELAYER_EXIT_PER_VAULT_MIN", "RELAYER_OPEN_PER_IP_MIN", "RELAYER_OPEN_PER_OWNER_MIN",
+  "RELAYER_EXIT_PENDING_MAX", "RELAYER_OPEN_PENDING_MAX", "RELAYER_BODY_MAX_BYTES",
 ] as const;
 const NAMESPACE = /^(RELAYER_|REGION_|OPS_|CHAIN_ID$|MAX_FEE_GWEI$)/;
 
+const pos = (d: string) => z.string().regex(/^[1-9]\d{0,6}$/, "a whole number above 0").default(d).transform(Number);
 const opt = z.string().optional().transform((s) => (s && s.trim() ? s.trim() : undefined));
 export const EnvSchema = z.strictObject({
   RELAYER_PORT: z.string().regex(/^\d{1,5}$/).default("8788").transform(Number),
@@ -27,6 +31,14 @@ export const EnvSchema = z.strictObject({
   REGION_TRUSTED_PROXIES: z.string().default(""),
   REGION_COUNTRY_HEADER: opt,
   REGION_DBIP_CSV: opt,
+  // Request budgets (r1-relayer-01/03). Exits have their own, larger ones; 0 is refused so a limit cannot be switched off.
+  RELAYER_EXIT_PER_IP_MIN: pos("60"),
+  RELAYER_EXIT_PER_VAULT_MIN: pos("20"),
+  RELAYER_OPEN_PER_IP_MIN: pos("6"),
+  RELAYER_OPEN_PER_OWNER_MIN: pos("4"),
+  RELAYER_EXIT_PENDING_MAX: pos("8"),
+  RELAYER_OPEN_PENDING_MAX: pos("3"),
+  RELAYER_BODY_MAX_BYTES: pos("8192"),
 });
 export type Env = z.output<typeof EnvSchema>;
 
@@ -43,6 +55,17 @@ export function parseEnv(env: Record<string, string | undefined>): Env {
   if (!r.success) throw new Error(`relayer env: ${r.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")}`);
   if (!!r.data.RELAYER_KEYSTORE !== !!r.data.RELAYER_PASSWORD_FILE) throw new Error("relayer env: RELAYER_KEYSTORE and RELAYER_PASSWORD_FILE go together");
   return r.data;
+}
+
+/** The request budgets from env, in the shape createRelayer takes. */
+export function limitsFrom(e: Env): Limits {
+  const r = (perMin: number) => ({ perMin, burst: perMin });
+  return {
+    exitPerIp: r(e.RELAYER_EXIT_PER_IP_MIN), exitPerVault: r(e.RELAYER_EXIT_PER_VAULT_MIN),
+    openPerIp: r(e.RELAYER_OPEN_PER_IP_MIN), openPerOwner: r(e.RELAYER_OPEN_PER_OWNER_MIN),
+    exitPendingPerOwner: e.RELAYER_EXIT_PENDING_MAX, openPendingPerOwner: e.RELAYER_OPEN_PENDING_MAX,
+    bodyMaxBytes: e.RELAYER_BODY_MAX_BYTES,
+  };
 }
 
 export const CONTRACTS_JSON = new URL("../generated/contracts.json", import.meta.url);

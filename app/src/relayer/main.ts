@@ -4,7 +4,7 @@
 import { readFileSync } from "node:fs";
 import { createPublicClient, http, type Address } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
-import { factoryFor, parseEnv, type Env } from "./env";
+import { factoryFor, limitsFrom, parseEnv, type Env } from "./env";
 import { decryptKeystore } from "./keystore";
 import { createRelayer } from "./service";
 import { loadDbip } from "../region/dbip";
@@ -46,7 +46,7 @@ if (env.RELAYER_KEYSTORE && env.RELAYER_PASSWORD_FILE) {
 const alertUrl = env.OPS_ALERT_URL;
 const r = createRelayer({
   rpcUrl: env.RELAYER_RPC_URL, chainId: env.CHAIN_ID, factory, account,
-  maxFeeWei: env.MAX_FEE_GWEI, openQueueMax: env.RELAYER_OPEN_QUEUE_MAX, guideUrl: env.RELAYER_GUIDE_URL,
+  maxFeeWei: env.MAX_FEE_GWEI, limits: limitsFrom(env), openQueueMax: env.RELAYER_OPEN_QUEUE_MAX, guideUrl: env.RELAYER_GUIDE_URL,
   region: {
     mode: env.REGION_MODE,
     trustedProxies: env.REGION_TRUSTED_PROXIES.split(",").map((s) => s.trim()).filter(Boolean),
@@ -59,6 +59,7 @@ const r = createRelayer({
 const server = Bun.serve({
   port: env.RELAYER_PORT,
   hostname: env.RELAYER_HOST,
+  maxRequestBodySize: env.RELAYER_BODY_MAX_BYTES, // r1-relayer-03: Bun's default is 128 MB
   fetch: (req, srv) => r.app.fetch(req, { requestIP: (q: Request) => srv.requestIP(q) }),
 });
 console.log(`relayer listening on :${server.port} chain ${env.CHAIN_ID} factory ${factory}`);
