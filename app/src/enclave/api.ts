@@ -11,7 +11,7 @@ import type { Network } from "../mandate/markets";
 import { buildApproval, MAX_AGENT_DAYS } from "../venues/hyperliquid";
 import { keyRequest } from "../venues/arcus";
 import { sha256Hex } from "./canon";
-import { clientIp, DEFAULT_LIMITS, Windows, type ApiLimits } from "./limits";
+import { clientIp, DEFAULT_LIMITS, net48, Windows, type ApiLimits } from "./limits";
 import { regionMiddleware, type RegionConfig } from "../region";
 import { EXPIRY_WARN_MS, type Runner } from "./runner";
 import { fromUtf8, utf8, type Sealer } from "./sealer";
@@ -101,47 +101,81 @@ export function buildApi(d: ApiDeps): Hono {
 
   app.get("/v1/health", async (c) => c.json({ ok: true, version: d.version, composeHash: await d.composeHash().catch(() => "") }));
 
-  // ---- RC3: size bound, before the signature is even recovered. ----
+  // ---- r3-enclave-01: a cheap pre-recovery bound. A request naming a master with no live agent (no active key and
+  // no runner state) draws on a per-/64, per-/48 and global budget before anything else runs, and is turned away when
+  // it is spent. A request naming a live master always reaches its signature check (strangers behind the same gateway
+  // address can never block the owner, r2-enclave-04); only its failures are counted, and a failure answers 429 once
+  // the budget is spent, so the answer never tells a stranger whether an address is a live master.
+  const live = (m: string): boolean => d.vault.hasActive(m) || !!d.runner.master(m);
+  const preAuthTake = (c: Context, t: number): boolean => {
+    const ip = ipOf(c);
+    return win.take(`pa-ip|${ip}`, lim.preAuthPerIpPerMin, 60_000, t)
+      && win.take(`pa-48|${net48(ip)}`, lim.preAuthPerNet48PerMin, 60_000, t)
+      && win.take("pa-all", lim.preAuthGlobalPerMin, 60_000, t);
+  };
+  const unauthorized = (c: Context) => {
+    if (c.get("liveMaster" as never) && !preAuthTake(c, now())) return limited(c);
+    return c.json({ error: "unauthorized" }, 401);
+  };
+  app.use("/v1/masters/:master/*", async (c, next) => {
+    const master = (c.req.param("master") ?? "").toLowerCase();
+    if (!isAddress(master)) return c.json({ error: "unauthorized" }, 401);
+    const isLive = live(master);
+    if (!isLive && !preAuthTake(c, now())) return limited(c);
+    c.set("liveMaster" as never, isLive as never);
+    await next();
+  });
+
+  // ---- RC3: size bound, before the signature is even recovered; a body is read at most bodyMaxBytes + one chunk ----
   app.use("/v1/masters/:master/*", async (c, next) => {
     const len = Number(c.req.header("content-length") ?? "0");
     if (!Number.isFinite(len) || len > lim.bodyMaxBytes) return c.json({ error: "body_too_large" }, 413);
-    if (c.req.method !== "GET") {
-      const raw = await c.req.text();
-      if (Buffer.byteLength(raw) > lim.bodyMaxBytes) return c.json({ error: "body_too_large" }, 413);
+    let body = "";
+    if (c.req.method !== "GET" && c.req.raw.body) {
+      const reader = c.req.raw.body.getReader(), parts: Uint8Array[] = [];
+      let n = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        n += value.byteLength;
+        if (n > lim.bodyMaxBytes) { await reader.cancel().catch(() => {}); return c.json({ error: "body_too_large" }, 413); }
+        parts.push(value);
+      }
+      body = Buffer.concat(parts).toString("utf8");
     }
+    c.set("body" as never, body as never);
     await next();
   });
 
   // ---- master auth (R9) ----
   app.use("/v1/masters/:master/*", async (c, next) => {
     const master = c.req.param("master") ?? "";
-    if (!isAddress(master)) return c.json({ error: "unauthorized" }, 401);
     const ts = Number(c.req.header("x-subrosa-ts")), sig = c.req.header("x-subrosa-sig") ?? "";
     const t = now();
-    if (!Number.isSafeInteger(ts) || Math.abs(t - ts) > AUTH_WINDOW_MS || !/^0x[0-9a-fA-F]{130}$/.test(sig)) return c.json({ error: "unauthorized" }, 401);
+    if (!Number.isSafeInteger(ts) || Math.abs(t - ts) > AUTH_WINDOW_MS || !/^0x[0-9a-fA-F]{130}$/.test(sig)) return unauthorized(c);
     // r2-enclave-01: prune at most once a second, so a flood of fresh signatures does not make every request O(seen)
     if (t - lastPrune >= 1000) { lastPrune = t; for (const [s, exp] of seen) if (exp < t) seen.delete(s); }
     else { const e = seen.get(sig.toLowerCase()); if (e !== undefined && e < t) seen.delete(sig.toLowerCase()); }
-    if (seen.has(sig.toLowerCase())) return c.json({ error: "unauthorized" }, 401);
-    const body = c.req.method === "GET" ? "" : await c.req.text();
+    if (seen.has(sig.toLowerCase())) return unauthorized(c);
+    const body = c.req.method === "GET" ? "" : ((c.get("body" as never) as string) ?? "");
     const msg = `${c.req.method}\n${new URL(c.req.url).pathname}\n${sha256Hex(body)}\n${ts}`;
     let who: string;
-    try { who = await recoverMessageAddress({ message: msg, signature: sig as `0x${string}` }); } catch { return c.json({ error: "unauthorized" }, 401); }
-    if (who.toLowerCase() !== master.toLowerCase()) return c.json({ error: "unauthorized" }, 401);
+    try { who = await recoverMessageAddress({ message: msg, signature: sig as `0x${string}` }); } catch { return unauthorized(c); }
+    if (who.toLowerCase() !== master.toLowerCase()) return unauthorized(c);
     seen.set(sig.toLowerCase(), ts + 2 * AUTH_WINDOW_MS);
-    c.set("body" as never, body as never);
     // r2-enclave-04: bounds count signed requests only, so unsigned junk cannot fill them. Behind the dstack gateway
-    // every client may share one address, so a master with an active agent is bounded per master (writes only) and
-    // never by an IP bucket it shares with strangers. The brake (reduce-only, part of every exit) is never limited here.
+    // every client may share one address, so a master with an active agent is bounded per master and never by an IP
+    // bucket it shares with strangers. The brake (reduce-only, part of every exit) is never limited here.
     const path = new URL(c.req.url).pathname;
     if (!path.endsWith("/reduce-only")) {
       const m = master.toLowerCase();
-      if (isKnown(m)) { if (c.req.method !== "GET" && !win.take(`m|${m}`, lim.perMasterPerMin, 60_000, t)) return limited(c); }
-      else if (!win.take(`ip|${ipOf(c)}`, lim.perIpPerMin, 60_000, t)) return limited(c);
+      if (isKnown(m)) {
+        if (c.req.method !== "GET" ? !win.take(`m|${m}`, lim.perMasterPerMin, 60_000, t) : !win.take(`mg|${m}`, lim.getsPerMasterPerMin, 60_000, t)) return limited(c);
+      } else if (!win.take(`ip|${ipOf(c)}`, lim.perIpPerMin, 60_000, t)) return limited(c);
     }
     await next();
   });
-  function isKnown(master: string): boolean { return d.vault.records(master).some((r) => r.active); }
+  function isKnown(master: string): boolean { return d.vault.hasActive(master); }
   const bodyOf = (c: Context): any => { try { return JSON.parse((c.get("body" as never) as string) || "{}"); } catch { return null; } };
   const venueOf = (v: unknown): AgentVenue | null =>
     typeof v === "string" && (AGENT_VENUES as readonly string[]).includes(v) && (!d.allowedVenues || d.allowedVenues.includes(v as AgentVenue)) ? (v as AgentVenue) : null;
@@ -218,7 +252,7 @@ export function buildApi(d: ApiDeps): Hono {
     const b = bodyOf(c);
     if (!b || !TEMPLATE_IDS.includes(b.template)) return c.json({ error: "bad_template" }, 400);
     // RC3: runner state is kept only for a master with an activated agent (a throwaway key gets nothing iterated)
-    if (!d.vault.records(master).some((r) => r.active)) return c.json({ error: "no_active_agent" }, 409);
+    if (!d.vault.hasActive(master)) return c.json({ error: "no_active_agent" }, 409);
     try {
       const m = parseMandate(b.template as TemplateId, b.params, now(), d.network);
       await d.runner.setMandate(master, m);
@@ -238,7 +272,7 @@ export function buildApi(d: ApiDeps): Hono {
     const master = c.req.param("master").toLowerCase();
     const on = b.on === undefined ? true : b.on === true;
     const m = d.runner.master(master);
-    if (!m && !d.vault.records(master).some((r) => r.active)) return c.json({ ok: true });
+    if (!m && !d.vault.hasActive(master)) return c.json({ ok: true });
     if (m && m.userBrake === on) return c.json({ ok: true });
     if (!on && !win.take(`brake-lift|${master}`, lim.brakeLiftsPerMasterPerMin, 60_000, now())) return limited(c);
     await d.runner.setUserBrake(master, on);
@@ -266,7 +300,7 @@ export function buildApi(d: ApiDeps): Hono {
   // the old), held in memory: a mint seals nothing.
   app.post("/v1/masters/:master/tg-link", async (c) => {
     const master = c.req.param("master").toLowerCase(), t = now();
-    if (!d.vault.records(master).some((r) => r.active)) return c.json({ error: "no_active_agent" }, 409);
+    if (!d.vault.hasActive(master)) return c.json({ error: "no_active_agent" }, 409);
     if (!win.take(`tg-link|${master}`, lim.tgLinksPerMasterPerHour, HOUR, t)) return limited(c);
     const old = codeOf.get(master);
     if (old) dropCode(old);

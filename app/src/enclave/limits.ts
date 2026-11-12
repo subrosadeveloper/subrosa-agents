@@ -15,6 +15,13 @@ export interface ApiLimits {
   pendingTtlMs: number; //            an unactivated agent request expires after this
   brakeLiftsPerMasterPerMin: number; // reduce-only {on:false} per master (engaging the brake is never limited)
   tgLinksPerMasterPerHour: number; // POST /tg-link per master (an active agent is required)
+  // r3-enclave-01: a pre-recovery budget for requests that fail auth or name a master with no live agent. A request
+  // naming a live master is never turned away before its signature is checked, so strangers sharing an address with a
+  // real owner (r2-enclave-04) cannot block it; only its failures are counted.
+  preAuthPerIpPerMin: number; //      per client IP (an IPv6 client by its /64)
+  preAuthPerNet48PerMin: number; //   per IPv6 /48
+  preAuthGlobalPerMin: number; //     across every client
+  getsPerMasterPerMin: number; //     signed GETs of a master with a live agent, after auth
 }
 
 export const DEFAULT_LIMITS: ApiLimits = {
@@ -29,6 +36,10 @@ export const DEFAULT_LIMITS: ApiLimits = {
   pendingTtlMs: 10 * 60_000,
   brakeLiftsPerMasterPerMin: 30,
   tgLinksPerMasterPerHour: 10,
+  preAuthPerIpPerMin: 600,
+  preAuthPerNet48PerMin: 2_400,
+  preAuthGlobalPerMin: 6_000,
+  getsPerMasterPerMin: 600,
 };
 
 const MAX_KEYS = 200_000;
@@ -68,6 +79,12 @@ export function ipBucket(ip: string): string {
   const h = head ? head.split(":") : [], t = tail ? tail.split(":") : [];
   const full = a.includes("::") ? [...h, ...Array(Math.max(0, 8 - h.length - t.length)).fill("0"), ...t] : h;
   return `${full.slice(0, 4).map((x) => x.replace(/^0+(?=.)/, "")).join(":")}::/64`;
+}
+
+/** The /48 of an IPv6 bucket (the tier above a /64); an IPv4 address is its own tier. */
+export function net48(bucket: string): string {
+  if (!bucket.endsWith("::/64")) return bucket;
+  return `${bucket.slice(0, -5).split(":").slice(0, 3).join(":")}::/48`;
 }
 
 /** The transport peer, or, only when the peer itself is a trusted proxy (the gateway's own address), the right-most

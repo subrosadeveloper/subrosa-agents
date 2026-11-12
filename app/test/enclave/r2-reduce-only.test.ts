@@ -27,7 +27,8 @@ describe("r2-r2_enclave-01 reduce-only is not a state-creation route", () => {
     const keys = Array.from({ length: 1000 }, () => newUser());
     for (const u of keys) {
       const r = await signed(app, u, "POST", `/v1/masters/${u.address}/reduce-only`, { on: true });
-      expect(r.status).toBe(200);
+      // r3-enclave-01: past the per-client pre-recovery budget a throwaway key is shed (429) before recovery
+      expect([200, 429]).toContain(r.status);
     }
     for (const u of keys) expect(env.runner.master(u.address)).toBeUndefined();
     expect(sealer.seals.get("masters/index") ?? 0).toBe(before);

@@ -75,10 +75,19 @@ export class KeyVault {
     return r ? { ...r } : undefined;
   }
   records(masterId: string): AgentRecord[] {
-    const id = masterId.toLowerCase();
-    const out = Object.values(this.idx.agents).filter((r) => r.masterId.toLowerCase() === id);
-    for (const r of Object.values(this.idx.pending ?? {})) if (r.masterId.toLowerCase() === id && !this.idx.agents[keyOf(id, r.venue)]) out.push(r);
-    return out.map((r) => ({ ...r }));
+    // r3-enclave-01: direct index lookups by (master, venue), never a scan of every record in the vault
+    const out: AgentRecord[] = [], pend: AgentRecord[] = [];
+    for (const v of AGENT_VENUES) {
+      const k = keyOf(masterId, v), a = this.idx.agents[k];
+      if (a) out.push(a);
+      else { const p = this.idx.pending?.[k]; if (p) pend.push(p); }
+    }
+    return [...out, ...pend].map((r) => ({ ...r }));
+  }
+  /** True when this master has an approved, active agent on any venue (O(venues)). */
+  hasActive(masterId: string): boolean {
+    for (const v of AGENT_VENUES) if (this.idx.agents[keyOf(masterId, v)]?.active) return true;
+    return false;
   }
   /** The pending (not yet approved) request for this venue, if any. */
   pendingRecord(masterId: string, venue: string): AgentRecord | undefined {
