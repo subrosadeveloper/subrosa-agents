@@ -26,7 +26,8 @@ interface IERC3009 {
 ///         the router never holds a balance. The payer is identified only by an opaque `accountTag` (a commitment
 ///         the app derives); the router knows nothing of strategy accounts, vaults or venues.
 /// @dev    Owner = brand Safe. The owner can change plans and payees for future payments only; there is no path for
-///         it to move a payer's funds or alter a past payment.
+///         it to move a payer's funds or alter a past payment. A new or changed plan and new payees wait out DELAY
+///         in public (queue, then anyone applies); taking a plan off sale is instant. Prices and periods are bounded.
 contract SubscriptionRouter is Owned2Step {
     using SafeTransferLib for address;
 
@@ -40,6 +41,24 @@ contract SubscriptionRouter is Owned2Step {
     uint256 public constant TREASURY_BPS = 1_000;
     uint256 public constant PERKS_BPS = 500;
     uint256 public constant BURN_BPS = 500;
+    /// @notice Every plan or payee change waits this long between queue and apply (same as the registry default).
+    uint64 public constant DELAY = 2 days;
+    uint96 public constant MAX_PRICE_USD6 = 10_000e6; // per period
+    uint32 public constant MIN_PERIOD = 1 days;
+    uint32 public constant MAX_PERIOD = 366 days;
+
+    struct PendingPlan {
+        Plan plan;
+        uint64 eta;
+    }
+
+    struct PendingPayees {
+        address ops;
+        address treasury;
+        address perks;
+        address burn;
+        uint64 eta;
+    }
 
     IERC20 public immutable usdg;
     address public ops;
@@ -49,13 +68,21 @@ contract SubscriptionRouter is Owned2Step {
 
     mapping(uint8 => Plan) public plans;
     mapping(bytes32 => uint64) internal _paidUntil;
+    mapping(uint8 => PendingPlan) public pendingPlan;
+    PendingPayees public pendingPayees;
 
     error BadPlan();
     error BadPeriods();
     error ZeroPayee();
+    error NotQueued();
+    error TooEarly();
 
     event PlanSet(uint8 indexed id, uint96 priceUsd6, uint32 periodSecs, bool active);
     event PayeesSet(address ops, address treasury, address perks, address burn);
+    event PlanQueued(uint8 indexed id, uint96 priceUsd6, uint32 periodSecs, uint64 eta);
+    event PlanCancelled(uint8 indexed id);
+    event PayeesQueued(address ops, address treasury, address perks, address burn, uint64 eta);
+    event PayeesCancelled();
     event Paid(bytes32 indexed accountTag, uint8 planId, uint8 periods, uint64 paidUntil, uint256 amount);
 
     constructor(address owner_, IERC20 usdg_, address ops_, address treasury_, address perks_, address burn_)
@@ -68,15 +95,59 @@ contract SubscriptionRouter is Owned2Step {
 
     // ───────────────────────────── owner ─────────────────────────────
 
-    /// @notice Price and period changes apply to the next payment only; paid time is never touched.
-    function setPlan(uint8 id, Plan calldata p) external onlyOwner {
-        if (p.active && (p.priceUsd6 == 0 || p.periodSecs == 0)) revert BadPlan();
-        plans[id] = p;
-        emit PlanSet(id, p.priceUsd6, p.periodSecs, p.active);
+    /// @notice Queue a live plan (new, repriced or retimed). It applies after DELAY; paid time is never touched.
+    function queuePlan(uint8 id, Plan calldata p) external onlyOwner {
+        if (!p.active || p.priceUsd6 == 0 || p.priceUsd6 > MAX_PRICE_USD6) revert BadPlan();
+        if (p.periodSecs < MIN_PERIOD || p.periodSecs > MAX_PERIOD) revert BadPlan();
+        uint64 eta = uint64(block.timestamp) + DELAY;
+        pendingPlan[id] = PendingPlan(p, eta);
+        emit PlanQueued(id, p.priceUsd6, p.periodSecs, eta);
     }
 
-    function setPayees(address ops_, address treasury_, address perks_, address burn_) external onlyOwner {
-        _setPayees(ops_, treasury_, perks_, burn_);
+    /// @notice Anyone applies a queued plan once its delay has passed.
+    function applyPlan(uint8 id) external {
+        PendingPlan memory q = pendingPlan[id];
+        if (q.eta == 0) revert NotQueued();
+        if (block.timestamp < q.eta) revert TooEarly();
+        plans[id] = q.plan;
+        delete pendingPlan[id];
+        emit PlanSet(id, q.plan.priceUsd6, q.plan.periodSecs, true);
+    }
+
+    function cancelQueuedPlan(uint8 id) external onlyOwner {
+        if (pendingPlan[id].eta == 0) revert NotQueued();
+        delete pendingPlan[id];
+        emit PlanCancelled(id);
+    }
+
+    /// @notice Taking a plan off sale is instant (it removes power) and drops any queued change to it.
+    function deactivatePlan(uint8 id) external onlyOwner {
+        plans[id].active = false;
+        delete pendingPlan[id];
+        Plan memory p = plans[id];
+        emit PlanSet(id, p.priceUsd6, p.periodSecs, false);
+    }
+
+    /// @notice Queue new payees for future payments; they apply after DELAY.
+    function queuePayees(address ops_, address treasury_, address perks_, address burn_) external onlyOwner {
+        _checkPayees(ops_, treasury_, perks_, burn_);
+        uint64 eta = uint64(block.timestamp) + DELAY;
+        pendingPayees = PendingPayees(ops_, treasury_, perks_, burn_, eta);
+        emit PayeesQueued(ops_, treasury_, perks_, burn_, eta);
+    }
+
+    function applyPayees() external {
+        PendingPayees memory q = pendingPayees;
+        if (q.eta == 0) revert NotQueued();
+        if (block.timestamp < q.eta) revert TooEarly();
+        delete pendingPayees;
+        _setPayees(q.ops, q.treasury, q.perks, q.burn);
+    }
+
+    function cancelQueuedPayees() external onlyOwner {
+        if (pendingPayees.eta == 0) revert NotQueued();
+        delete pendingPayees;
+        emit PayeesCancelled();
     }
 
     // ───────────────────────────── pay ─────────────────────────────
@@ -162,10 +233,14 @@ contract SubscriptionRouter is Owned2Step {
         else address(usdg).safeTransfer(to, amount);
     }
 
-    function _setPayees(address ops_, address treasury_, address perks_, address burn_) internal {
+    function _checkPayees(address ops_, address treasury_, address perks_, address burn_) internal pure {
         if (ops_ == address(0) || treasury_ == address(0) || perks_ == address(0) || burn_ == address(0)) {
             revert ZeroPayee();
         }
+    }
+
+    function _setPayees(address ops_, address treasury_, address perks_, address burn_) internal {
+        _checkPayees(ops_, treasury_, perks_, burn_);
         (ops, treasury, perks, burn) = (ops_, treasury_, perks_, burn_);
         emit PayeesSet(ops_, treasury_, perks_, burn_);
     }

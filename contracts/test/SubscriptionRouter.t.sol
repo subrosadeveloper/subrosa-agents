@@ -28,9 +28,20 @@ abstract contract RouterBase is TestBase {
     function _deploy(IERC20 token) internal {
         router = new SubscriptionRouter(safe, token, ops, treasury, perks, burnTo);
         vmx.startPrank(safe);
-        router.setPlan(SOLO, SubscriptionRouter.Plan(19e6, 30 days, true));
-        router.setPlan(PLUS, SubscriptionRouter.Plan(49e6, 30 days, true));
+        router.queuePlan(SOLO, SubscriptionRouter.Plan(19e6, 30 days, true));
+        router.queuePlan(PLUS, SubscriptionRouter.Plan(49e6, 30 days, true));
         vmx.stopPrank();
+        vmx.warp(block.timestamp + router.DELAY());
+        router.applyPlan(SOLO);
+        router.applyPlan(PLUS);
+    }
+
+    /// @dev queue, wait out the delay, apply (plan changes are never instant)
+    function _setPlan(uint8 id, SubscriptionRouter.Plan memory p) internal {
+        vmx.prank(router.owner());
+        router.queuePlan(id, p);
+        vmx.warp(block.timestamp + router.DELAY());
+        router.applyPlan(id);
     }
 
     function _authSig(
@@ -106,8 +117,11 @@ contract RouterHandler {
     }
 
     function reprice(uint8 planId, uint96 price) external {
+        uint8 id = 1 + (planId % 2);
         vmx.prank(router.owner());
-        router.setPlan(1 + (planId % 2), SubscriptionRouter.Plan(uint96(1 + (price % 1_000e6)), 30 days, true));
+        router.queuePlan(id, SubscriptionRouter.Plan(uint96(1 + (price % 1_000e6)), 30 days, true));
+        vmx.warp(block.timestamp + router.DELAY());
+        router.applyPlan(id);
     }
 }
 
@@ -140,10 +154,9 @@ contract SubscriptionRouterTest is RouterBase {
 
     // R1
     function testFuzz_split_exact(uint96 price, uint8 periods) public {
-        price = uint96(bound(price, 1, type(uint96).max / 12));
+        price = uint96(bound(price, 1, router.MAX_PRICE_USD6()));
         periods = uint8(bound(periods, 1, 12));
-        vmx.prank(safe);
-        router.setPlan(7, SubscriptionRouter.Plan(price, 30 days, true));
+        _setPlan(7, SubscriptionRouter.Plan(price, 30 days, true));
         uint256 amount = uint256(price) * periods;
         usdg.mint(payer, amount);
         vmx.prank(payer);
@@ -187,7 +200,7 @@ contract SubscriptionRouterTest is RouterBase {
         vmx.expectRevert(SubscriptionRouter.BadPlan.selector);
         router.pay(TAG, 9, 1); // never set
         vmx.prank(safe);
-        router.setPlan(SOLO, SubscriptionRouter.Plan(19e6, 30 days, false));
+        router.deactivatePlan(SOLO);
         vmx.prank(payer);
         vmx.expectRevert(SubscriptionRouter.BadPlan.selector);
         router.pay(TAG, SOLO, 1); // deactivated
@@ -201,7 +214,7 @@ contract SubscriptionRouterTest is RouterBase {
         router.pay(TAG, PLUS, 12); // 12 is the limit
         vmx.prank(safe);
         vmx.expectRevert(SubscriptionRouter.BadPlan.selector);
-        router.setPlan(3, SubscriptionRouter.Plan(0, 30 days, true)); // active plans need a price and a period
+        router.queuePlan(3, SubscriptionRouter.Plan(0, 30 days, true)); // active plans need a price and a period
     }
 
     // R4
@@ -214,16 +227,16 @@ contract SubscriptionRouterTest is RouterBase {
     function test_payees() public {
         vmx.startPrank(safe);
         vmx.expectRevert(SubscriptionRouter.ZeroPayee.selector);
-        router.setPayees(address(0), treasury, perks, burnTo);
+        router.queuePayees(address(0), treasury, perks, burnTo);
         vmx.expectRevert(SubscriptionRouter.ZeroPayee.selector);
-        router.setPayees(ops, address(0), perks, burnTo);
+        router.queuePayees(ops, address(0), perks, burnTo);
         vmx.expectRevert(SubscriptionRouter.ZeroPayee.selector);
-        router.setPayees(ops, treasury, address(0), burnTo);
+        router.queuePayees(ops, treasury, address(0), burnTo);
         vmx.expectRevert(SubscriptionRouter.ZeroPayee.selector);
-        router.setPayees(ops, treasury, perks, address(0));
+        router.queuePayees(ops, treasury, perks, address(0));
         vmx.stopPrank();
         vmx.expectRevert(Owned2Step.NotOwner.selector);
-        router.setPayees(ops, ops, ops, ops); // not the owner
+        router.queuePayees(ops, ops, ops, ops); // not the owner
 
         // A payer with an open allowance: the owner (or anyone) calling pay spends its own funds, never the payer's.
         uint256 before = usdg.balanceOf(payer);
@@ -238,9 +251,12 @@ contract SubscriptionRouterTest is RouterBase {
         uint64 until = router.paidUntil(TAG);
         uint256 opsGot = usdg.balanceOf(ops);
         vmx.startPrank(safe);
-        router.setPlan(SOLO, SubscriptionRouter.Plan(1_000e6, 1 days, true));
-        router.setPayees(address(0xAA), address(0xBB), address(0xCC), address(0xDD));
+        router.queuePlan(SOLO, SubscriptionRouter.Plan(1_000e6, 1 days, true));
+        router.queuePayees(address(0xAA), address(0xBB), address(0xCC), address(0xDD));
         vmx.stopPrank();
+        vmx.warp(block.timestamp + router.DELAY());
+        router.applyPlan(SOLO);
+        router.applyPayees();
         assertEq(router.paidUntil(TAG), until, "paidUntil unchanged");
         assertEq(usdg.balanceOf(ops), opsGot, "old payee keeps what it got");
         // and the new price applies to the next payment only

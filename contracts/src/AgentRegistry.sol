@@ -50,6 +50,7 @@ contract AgentRegistry is Owned2Step {
     event VenueSet(address indexed venue, bool on);
     event DelayQueued(uint64 delay, uint64 eta);
     event DelaySet(uint64 delay);
+    event DelayCancelled(uint64 delay);
 
     constructor(address safe, uint64 delay_) Owned2Step(safe) {
         if (delay_ < MIN_DELAY || delay_ > MAX_DELAY) revert BadDelay();
@@ -146,6 +147,7 @@ contract AgentRegistry is Owned2Step {
     }
 
     function cancelQueuedDelay() external onlyOwner {
+        emit DelayCancelled(pendingDelay);
         pendingDelay = 0;
         pendingDelayEta = 0;
     }
