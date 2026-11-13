@@ -2,7 +2,7 @@
 // so keys are bound to the app measurement and never exist outside the enclave. DevSealer (sealer-dev.ts) is for local
 // runs and tests only; it is deleted from the production image at build time and refuses NODE_ENV=production.
 import { createCipheriv, createDecipheriv, createHmac, randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 export interface Sealer {
@@ -14,6 +14,8 @@ export interface Sealer {
   has(name: string): Promise<boolean>;
   /** Deletes a sealed blob (KeyVault.forget). */
   remove(name: string): Promise<void>;
+  /** Names of the sealed blobs that start with `prefix` (todo 32: the vault finds its per-master blobs with it). */
+  list(prefix: string): Promise<string[]>;
   readonly kind: "dstack" | "dev" | "memory";
 }
 
@@ -73,6 +75,13 @@ export abstract class FileSealer implements Sealer {
   }
   async has(name: string): Promise<boolean> { return existsSync(this.file(name)); }
   async remove(name: string): Promise<void> { rmSync(this.file(name), { force: true }); }
+  /** Only for prefixes whose names never hold "__" themselves (the vault's are lower-case hex after the prefix). */
+  async list(prefix: string): Promise<string[]> {
+    assertName(prefix);
+    const p = prefix.replaceAll("/", "__"), out: string[] = [];
+    for (const f of readdirSync(join(this.dir, "sealed"))) if (f.startsWith(p) && f.endsWith(".sealed")) out.push(f.slice(0, -7).replaceAll("__", "/"));
+    return out;
+  }
 }
 
 /**
@@ -142,6 +151,7 @@ export class MemorySealer implements Sealer {
   }
   async has(name: string): Promise<boolean> { return this.blobs.has(name); }
   async remove(name: string): Promise<void> { this.blobs.delete(name); }
+  async list(prefix: string): Promise<string[]> { const out: string[] = []; for (const k of this.blobs.keys()) if (k.startsWith(prefix)) out.push(k); return out; }
 }
 
 export const utf8 = (s: string): Uint8Array => new TextEncoder().encode(s);

@@ -111,17 +111,95 @@ export function keyedWindowWorstCase(l: ApiLimits): { recoveriesPerMin: number; 
   return { recoveriesPerMin, coreShare: (recoveriesPerMin * RECOVER_MS) / 60_000 };
 }
 
+/** The vault sweeps a pending request this long after pendingTtlMs, so an approval being posted is never cut off. */
+export const PENDING_SWEEP_GRACE_MS = 10 * 60_000;
+/** An approved agent is forgotten this long after it expired, and only when the runner holds nothing for its master. */
+export const AGENT_FORGET_GRACE_MS = 7 * 86_400_000;
+
+// Todo 32 (IND7-1): enclave state a caller can create, worst case, restated.
+//
+// Vault records (vault.ts). No write is O(total state): a change seals one master's blob (a few hundred bytes) and,
+// for an approval, the last used shard (at most 1,024 entries, ~45 KB). A request never waits on more than that.
+//   Pending requests. Who: anyone with a wallet, free. Rate: every request naming a master with no live agent draws
+//     on preAuthGlobalPerMin (6,000 a minute across every client, never given back) before it reaches /agents, and
+//     new masters are also held to newMastersPerHour (500). Expires: pendingTtlMs + PENDING_SWEEP_GRACE_MS (20 min)
+//     after it was made, re-sent or not (a re-send is a new request with a new key); the sweep runs on every /agents
+//     and once a minute and deletes the sealed key and the record. Most alive at once: 21 one-minute windows can
+//     meet inside 20 minutes, so 126,000 records and keys (~40 MB sealed, ~60 MB of memory), and only while the
+//     attacker spends the whole global pre-auth budget every minute and has first built up that many masters at 500
+//     an hour. Twenty minutes after it stops, or at the next start, none is left.
+//   Known masters with no record (so the new-master limits count a master once a day, not once per request). Who:
+//     the same. Rate: newMastersPerHour (500). Expires: MASTER_FORGET_GRACE_MS (24 h) after the master was FIRST seen;
+//     asking again does not extend it. Most alive at once: 12,000 blobs of ~30 bytes.
+//   Renewal requests of masters WITH an approved agent: at most one per (master, venue), the same expiry. Who: only
+//     owners of funded, venue-approved accounts.
+//   Approved agents and the permanent used set: one record per (master, venue) and about two used entries per
+//     approval (~45 bytes sealed, ~100 bytes of memory each). Who: only a master whose approval the venue accepted
+//     (a funded account), at most agentsPerMasterPerHour (12) an hour each and relaysPerMin (30) a minute across all
+//     first approvals. Expires: the record AGENT_FORGET_GRACE_MS after the agent expired when the runner holds
+//     nothing for the master; used entries never (they are what refuses a replayable address). At 1,000,000 approvals
+//     that is ~90 MB sealed in ~2,000 shards, read once at start, and still one ~45 KB write per approval.
+//   A never-approved address is NOT kept after its request expires: its key never signed and is deleted (vault.ts).
+//
+// Rate windows (Windows below). Keys are grouped by the part before the first "|"; a key with no "|" is a global
+// counter (pa-all, new-all, relay).
+//   Global counters: a fixed handful, in their own table, never pruned, never evicted, never refused.
+//   Every other class: its own table of at most MAX_KEYS (200,000) windows, ~100 bytes each. Prune removes EXPIRED
+//     windows only. A class still full of live windows refuses NEW keys (take() is false, full() is true: the caller
+//     answers 429 or queues, as for a spent limit) until the earliest of its windows expires; live limits are never
+//     forgotten, and one class filling up changes nothing in any other.
+//   Who can fill a class: only pa-ip and pa-48 are free (one key per IPv6 /64 or /48 before any check; 60 s windows),
+//     so 200,001 distinct /64s inside a minute make the 200,001st and later NEW /64s wait out the minute (429 for an
+//     unknown master, the slow lane for a live one). Every other class is minted behind a global counter or by a
+//     master with an approved agent, and stays under MAX_KEYS: rf and ip at most preAuthGlobalPerMin (6,000) new keys
+//     a minute with 60 s windows; agents-m one per master the vault knows (unapproved: 12,000 remembered plus
+//     126,000 with a live request at most, see above); new-ip at most newMastersPerHour an hour (12,000 live over
+//     its day); m / mg / kr / kf / brake-lift / tg-link / link one per approved master or link (past 200,000
+//     approved masters active inside one window, raise MAX_KEYS: a full class would limit the newest).
+//     agents-ip is the one bounded class that can still fill: its keys are minted at most preAuthGlobalPerMin a
+//     minute but last an hour, so 34 minutes of the WHOLE global pre-auth budget, spent on signed /agents calls of
+//     17,000 or more unapproved masters from as many /64s, fill it. Then an unapproved master's /agents from an
+//     address with no window yet answers 429 until the oldest window ends. That attacker is already turning every
+//     unapproved caller away by spending the global budget; a master with an approved agent never reads agents-ip.
+//   Worst memory: 3 x 200,000 keys (~60 MB) plus the bounded classes above (~20 MB).
 const MAX_KEYS = 200_000;
 
+interface Win { n: number; resetAt: number }
+interface WinClass { m: Map<string, Win>; nextPrune: number }
+
 export class Windows {
-  private m = new Map<string, { n: number; resetAt: number }>();
-  /** Counts one hit; false (and not counted) when `key` already used `max` in its window. */
+  private global = new Map<string, Win>();
+  private classes = new Map<string, WinClass>();
+  /** NEW keys turned away because their class was full of live windows (each was answered as limited). */
+  refusedNew = 0;
+  constructor(private maxKeys = MAX_KEYS) {}
+  private classOf(key: string, create: boolean): WinClass | undefined {
+    const i = key.indexOf("|");
+    if (i < 0) return undefined;
+    const name = key.slice(0, i);
+    let c = this.classes.get(name);
+    if (!c && create) { c = { m: new Map(), nextPrune: Infinity }; this.classes.set(name, c); }
+    return c;
+  }
+  /** True when the class can hold one more key. Scans (and drops expired windows only) at most once per expiry. */
+  private room(c: WinClass, now: number): boolean {
+    if (c.m.size < this.maxKeys) return true;
+    if (now < c.nextPrune) return false;
+    let next = Infinity;
+    for (const [k, w] of c.m) { if (w.resetAt <= now) c.m.delete(k); else if (w.resetAt < next) next = w.resetAt; }
+    c.nextPrune = next;
+    return c.m.size < this.maxKeys;
+  }
+  /** Counts one hit; false (and not counted) when `key` already used `max` in its window, or when it is a new key
+   *  of a class that is full of live windows. */
   take(key: string, max: number, windowMs: number, now: number): boolean {
-    let w = this.m.get(key);
+    const c = this.classOf(key, true), m = c ? c.m : this.global;
+    let w = m.get(key);
     if (!w || w.resetAt <= now) {
-      if (this.m.size >= MAX_KEYS) this.prune(now);
+      if (!w && c && !this.room(c, now)) { this.refusedNew++; return false; }
       w = { n: 0, resetAt: now + windowMs };
-      this.m.set(key, w);
+      m.set(key, w);
+      if (c && w.resetAt < c.nextPrune) c.nextPrune = w.resetAt;
     }
     if (w.n >= max) return false;
     w.n++;
@@ -129,20 +207,19 @@ export class Windows {
   }
   /** Gives back one hit taken in the current window (EV-1: a reservation that turned out to be a success). */
   give(key: string, now: number): void {
-    const w = this.m.get(key);
+    const w = (this.classOf(key, false)?.m ?? this.global).get(key);
     if (w && w.resetAt > now && w.n > 0) w.n--;
   }
-  /** Peek without counting. */
+  /** Peek without counting. A key that could not be given a window now (its class is full) reads as full. */
   full(key: string, max: number, now: number): boolean {
-    const w = this.m.get(key);
-    return !!w && w.resetAt > now && w.n >= max;
+    const c = this.classOf(key, false);
+    if (key.indexOf("|") < 0) { const g = this.global.get(key); return !!g && g.resetAt > now && g.n >= max; }
+    if (!c) return false;
+    const w = c.m.get(key);
+    if (w) return w.resetAt > now && w.n >= max;
+    return !this.room(c, now);
   }
-  private prune(now: number): void {
-    for (const [k, w] of this.m) if (w.resetAt <= now) this.m.delete(k);
-    // still full of live windows: drop the oldest half rather than grow without bound
-    if (this.m.size >= MAX_KEYS) { let i = 0; for (const k of this.m.keys()) { if (i++ > MAX_KEYS / 2) break; this.m.delete(k); } }
-  }
-  get size(): number { return this.m.size; }
+  get size(): number { let n = this.global.size; for (const c of this.classes.values()) n += c.m.size; return n; }
 }
 
 /** An IPv6 address reduced to its /64; IPv4 (and v4-mapped) unchanged. */

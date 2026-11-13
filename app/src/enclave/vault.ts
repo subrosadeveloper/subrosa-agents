@@ -1,6 +1,7 @@
 // KeyVault: the only holder of private key bytes. Keys are generated here, sealed at once, and only ever exposed as
-// signing closures. There is no method, property or toJSON that yields key bytes (R1). Every address ever issued is
-// kept in a sealed set and never re-issued (R2). The reporter key is derived under `reporter/v1`, is type-tagged
+// signing closures. There is no method, property or toJSON that yields key bytes (R1). Every address that was ever
+// approved is kept in a sealed set and never re-issued; a requested one is refused for as long as its request lives
+// (R2; see "The used set" below). The reporter key is derived under `reporter/v1`, is type-tagged
 // "reporter" and can never be used as a venue signer (R8).
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { arcusKeyFromSeed, newArcusKey } from "../venues/arcus";
@@ -27,12 +28,37 @@ export interface AgentRecord {
   createdMs: number; validUntilMs: number | null; active: boolean; accountIndex?: number;
 }
 
-/** `pending`: a requested key not yet approved on its venue. r2-enclave-02: it never replaces the active key until
- *  activate(), so a renewal that fails (or is refused) leaves the working agent in place. */
-interface Index { agents: Record<string, AgentRecord>; pending?: Record<string, AgentRecord>; used: string[]; seq: number }
+/** Sealed layout (todo 32, IND7-1). There is no whole-index blob: every write is O(change).
+ *   vault/m/<master>   one small blob per master: its approved and pending records, and when it was first seen. A
+ *                      change writes only this.
+ *   vault/used/<n>     the permanent used set, append-only, USED_SHARD entries a shard. An append re-seals only the
+ *                      last shard (at most ~45 KB).
+ *   vault/index        the old whole index; read once, split into the layout above and removed (KeyVault.open).
+ *  `pending`: a requested key not yet approved on its venue. r2-enclave-02: it never replaces the active key until
+ *  activate(), so a renewal that fails (or is refused) leaves the working agent in place.
+ *
+ *  The used set (R2), restated. An address is refused for re-issue while it is in `perm` or `soft`.
+ *   perm (sealed, never shrinks): every address or public key that was ever approved (activate), every one removed by
+ *     forget(), the masters of both, the reporter, and everything the old index listed as used. These are the keys
+ *     that may have signed something, so a replay could exist; they stay refused for good, across restarts.
+ *   soft (memory, rebuilt from the records on open): the address of every pending request and every master that has
+ *     a record. A pending request that is never approved expires (sweep): its sealed key is deleted and its address
+ *     leaves `soft`. That key never signed anything (signer() serves approved keys only) and no longer exists, so
+ *     there is nothing to replay. A stranger can therefore add nothing to `perm` for free. */
+interface LegacyIndex { agents: Record<string, AgentRecord>; pending?: Record<string, AgentRecord>; used: string[]; seq: number }
+interface MasterBlob { agents: Record<string, AgentRecord>; pending: Record<string, AgentRecord>; seenMs?: number }
+/** A master with no record left stays known (not "brand-new" to the API's new-master limits) until this long after
+ *  it was FIRST seen. Asking again does not extend it, so nobody can keep a recordless master known for longer. */
+export const MASTER_FORGET_GRACE_MS = 86_400_000;
 
 const keyOf = (masterId: string, venue: string) => `${masterId.toLowerCase()}|${venue}`;
 const blobName = (r: AgentRecord) => `key/${r.masterId.toLowerCase()}/${r.venue}/${r.seq}`;
+const MASTER_PREFIX = "vault/m/";
+const masterBlob = (m: string) => `${MASTER_PREFIX}${m}`;
+const usedBlob = (n: number) => `vault/used/${n}`;
+const LEGACY_INDEX = "vault/index";
+export const USED_SHARD = 1024;
+const idOf = (r: AgentRecord): string | undefined => (r.address ?? r.publicKeyHex)?.toLowerCase();
 
 export class VaultError extends Error {}
 
@@ -42,94 +68,240 @@ export function assertVenueSigner(s: unknown, venue?: string): asserts s is Venu
   if (venue && (s as { venue?: unknown }).venue !== venue) throw new VaultError("signer is for another venue");
 }
 
+export interface VaultOpenOpts { /** With both set, pending requests already older than the TTL are dropped while opening. */ nowMs?: number; pendingTtlMs?: number }
+
 export class KeyVault {
-  private idx: Index = { agents: {}, used: [], seq: 0 };
-  private used = new Set<string>();
+  private agents = new Map<string, AgentRecord>();
+  /** Insertion order is creation order (a replacement goes to the back), so the sweep reads only the front. */
+  private pending = new Map<string, AgentRecord>();
+  private seq = 0;
+  private perm = new Set<string>();
+  private soft = new Set<string>();
+  /** Addresses of pending requests that were replaced before approval: refused until their own TTL passes. */
+  private retired = new Map<string, number>();
+  /** Masters first seen within MASTER_FORGET_GRACE_MS, oldest first: master -> first seen. */
+  private seen = new Map<string, number>();
+  private tail: string[] = [];
+  private tailNo = 0;
   private cache = new Map<string, VenueSigner | ArcusVenueSigner>();
   private rep: ReporterSigner | null = null;
+  /** One sealed write at a time, each of the state at the moment it runs. */
+  private q: Promise<void> = Promise.resolve();
 
   private constructor(private sealer: Sealer) {}
 
-  static async open(sealer: Sealer): Promise<KeyVault> {
+  static async open(sealer: Sealer, opts: VaultOpenOpts = {}): Promise<KeyVault> {
     const v = new KeyVault(sealer);
-    if (await sealer.has("vault/index")) v.idx = JSON.parse(fromUtf8(await sealer.unseal("vault/index")));
-    v.used = new Set(v.idx.used);
+    const stale = (r: AgentRecord) => opts.nowMs !== undefined && opts.pendingTtlMs !== undefined && r.createdMs + opts.pendingTtlMs <= opts.nowMs;
+    for (let n = 0; await sealer.has(usedBlob(n)); n++) {
+      v.tail = JSON.parse(fromUtf8(await sealer.unseal(usedBlob(n)))) as string[];
+      v.tailNo = n;
+      for (const a of v.tail) v.perm.add(a);
+    }
+    if (v.tail.length >= USED_SHARD) { v.tail = []; v.tailNo++; }
+    const seenAt: [string, number][] = [];
+    for (const name of await sealer.list(MASTER_PREFIX)) {
+      const b = JSON.parse(fromUtf8(await sealer.unseal(name))) as MasterBlob;
+      for (const r of Object.values(b.agents ?? {})) v.agents.set(keyOf(r.masterId, r.venue), r);
+      for (const r of Object.values(b.pending ?? {})) v.pending.set(keyOf(r.masterId, r.venue), r);
+      if (typeof b.seenMs === "number") seenAt.push([name.slice(MASTER_PREFIX.length), b.seenMs]);
+    }
+    for (const [m, at] of seenAt.sort((x, y) => x[1] - y[1])) { v.seen.set(m, at); v.soft.add(m); }
+    if (await sealer.has(LEGACY_INDEX)) await v.migrate(JSON.parse(fromUtf8(await sealer.unseal(LEGACY_INDEX))) as LegacyIndex, stale);
+    v.pending = new Map([...v.pending].sort((x, y) => x[1].createdMs - y[1].createdMs));
+    for (const r of [...v.agents.values(), ...v.pending.values()]) { v.soft.add(r.masterId); const id = idOf(r); if (id) v.soft.add(id); if (r.seq > v.seq) v.seq = r.seq; }
+    if (opts.nowMs !== undefined && opts.pendingTtlMs !== undefined) while ((await v.sweep(opts.nowMs, opts.pendingTtlMs, 4096)) > 0);
     const rep = await v.reporter();
-    if (!v.used.has(rep.address.toLowerCase())) { v.used.add(rep.address.toLowerCase()); await v.persist(); }
+    await v.addUsed([rep.address]);
     return v;
   }
 
-  /** Counts every change to the index (todo 30: the API re-checks its key slots only after one). */
-  version = 0;
-  private async persist(): Promise<void> {
-    this.version++;
-    this.idx.used = [...this.used];
-    await this.sealer.seal("vault/index", utf8(JSON.stringify(this.idx)));
+  /** One time: split the old whole index into per-master blobs and used shards, then remove it. Everything the old
+   *  index listed as used stays used for good, except the address (and master, when nothing else names it) of a
+   *  pending request that has already expired: its key is deleted here and it was never approved. */
+  private async migrate(old: LegacyIndex, stale: (r: AgentRecord) => boolean): Promise<void> {
+    const drop = new Set<string>(), keep = new Set<string>(), gone: string[] = [];
+    for (const r of Object.values(old.agents ?? {})) { this.agents.set(keyOf(r.masterId, r.venue), r); keep.add(r.masterId); }
+    for (const r of Object.values(old.pending ?? {})) {
+      if (stale(r)) { const id = idOf(r); if (id) drop.add(id); gone.push(r.masterId); await this.sealer.remove(blobName(r)); }
+      else { this.pending.set(keyOf(r.masterId, r.venue), r); keep.add(r.masterId); }
+    }
+    for (const m of gone) if (!keep.has(m)) drop.add(m);
+    if (old.seq > this.seq) this.seq = old.seq;
+    const add: string[] = [];
+    for (const a of old.used ?? []) { const x = a.toLowerCase(); if (!drop.has(x) && !this.perm.has(x)) { this.perm.add(x); add.push(x); } }
+    for (let i = 0; i < add.length; ) {
+      const room = USED_SHARD - this.tail.length, part = add.slice(i, i + room);
+      this.tail.push(...part); i += part.length;
+      await this.sealer.seal(usedBlob(this.tailNo), utf8(JSON.stringify(this.tail)));
+      if (this.tail.length >= USED_SHARD) { this.tail = []; this.tailNo++; }
+    }
+    for (const m of keep) await this.writeMaster(m);
+    await this.sealer.remove(LEGACY_INDEX);
   }
 
-  /** Lowercased set of every address issued, approved or seen as a master (read-only view). */
-  isUsed(addr: string): boolean { return this.used.has(addr.toLowerCase()); }
-  async markUsed(addr: string): Promise<void> { if (!this.used.has(addr.toLowerCase())) { this.used.add(addr.toLowerCase()); await this.persist(); } }
+  /** Counts every change to the records (todo 30: the API re-checks its key slots only after one). */
+  version = 0;
+  private run(fn: () => Promise<void>): Promise<void> {
+    const p = this.q.then(fn);
+    this.q = p.catch(() => {});
+    return p;
+  }
+  private async writeMaster(m: string): Promise<void> {
+    const b: MasterBlob = { agents: {}, pending: {} };
+    let n = 0;
+    for (const v of AGENT_VENUES) {
+      const a = this.agents.get(keyOf(m, v)), p = this.pending.get(keyOf(m, v));
+      if (a) { b.agents[v] = a; n++; }
+      if (p) { b.pending[v] = p; n++; }
+    }
+    const seenMs = this.seen.get(m);
+    if (seenMs !== undefined) b.seenMs = seenMs;
+    if (n === 0 && seenMs === undefined) { await this.sealer.remove(masterBlob(m)); if (!this.perm.has(m)) this.soft.delete(m); }
+    else await this.sealer.seal(masterBlob(m), utf8(JSON.stringify(b)));
+  }
+  /** Seals this one master's records (O(1): a few hundred bytes), after any write already queued. */
+  private saveMaster(masterId: string): Promise<void> {
+    this.version++;
+    const m = masterId.toLowerCase();
+    return this.run(() => this.writeMaster(m));
+  }
+  /** Appends to the permanent used set: re-seals the last shard only. */
+  private addUsed(addrs: (string | undefined)[]): Promise<void> {
+    const add: string[] = [];
+    for (const a of addrs) { const x = a?.toLowerCase(); if (x && !this.perm.has(x)) { this.perm.add(x); add.push(x); } }
+    if (add.length === 0) return Promise.resolve();
+    return this.run(async () => {
+      this.tail.push(...add);
+      await this.sealer.seal(usedBlob(this.tailNo), utf8(JSON.stringify(this.tail)));
+      if (this.tail.length >= USED_SHARD) { this.tail = []; this.tailNo++; }
+    });
+  }
+
+  /** True for every address that may not be issued: see "The used set" above. */
+  isUsed(addr: string): boolean { const a = addr.toLowerCase(); return this.perm.has(a) || this.soft.has(a); }
+  /** Adds to the permanent, sealed used set. */
+  async markUsed(addr: string): Promise<void> { await this.addUsed([addr]); }
+  /** Sizes, for tests and the usage report: nothing here names a master. */
+  stats(): { agents: number; pending: number; usedPermanent: number; usedSoft: number; masters: number } {
+    return { agents: this.agents.size, pending: this.pending.size, usedPermanent: this.perm.size, usedSoft: this.soft.size + this.retired.size, masters: this.seen.size };
+  }
+
+  /** True when the vault holds anything for this master: a record, or a first sight inside the grace. */
+  knows(masterId: string): boolean {
+    const m = masterId.toLowerCase();
+    if (this.seen.has(m)) return true;
+    for (const v of AGENT_VENUES) if (this.agents.has(keyOf(m, v)) || this.pending.has(keyOf(m, v))) return true;
+    return false;
+  }
+
+  /** Expires pending requests created at or before nowMs - ttlMs: the sealed key is deleted and the record goes. A
+   *  master is forgotten (its blob removed) once it has no record left and was first seen more than graceMs ago. At
+   *  most `max` of each per call, oldest first, so a caller pays O(max) small writes however large the backlog.
+   *  Returns how many things were removed. */
+  async sweep(nowMs: number, ttlMs: number, max = 32, graceMs = MASTER_FORGET_GRACE_MS): Promise<number> {
+    for (const [a, at] of this.retired) { if (at + ttlMs > nowMs) break; this.retired.delete(a); if (!this.perm.has(a)) this.softDrop(a); }
+    const out: AgentRecord[] = [];
+    for (const [k, r] of this.pending) {
+      if (out.length >= max || r.createdMs + ttlMs > nowMs) break;
+      this.pending.delete(k); out.push(r);
+    }
+    const masters = new Set<string>();
+    let aged = 0;
+    for (const [m, at] of this.seen) {
+      if (aged >= max || at + graceMs > nowMs) break;
+      this.seen.delete(m); masters.add(m); aged++;
+    }
+    if (out.length === 0 && aged === 0) return 0;
+    for (const r of out) { const id = idOf(r); if (id && !this.perm.has(id)) this.soft.delete(id); masters.add(r.masterId); }
+    this.version++;
+    await this.run(async () => {
+      for (const r of out) await this.sealer.remove(blobName(r));
+      for (const m of masters) await this.writeMaster(m);
+    });
+    return out.length + aged;
+  }
+  /** A retired address leaves `soft` unless a live record still carries it. */
+  private softDrop(a: string): void {
+    for (const r of this.pending.values()) if (idOf(r) === a) return;
+    this.soft.delete(a);
+  }
+  /** `forget` for approved agents that expired more than graceMs ago, skipping masters `keep` names (the caller
+   *  passes the runner's: a master with runner state is never forgotten). O(approved agents): for a timer, never a
+   *  request. Returns how many were forgotten. */
+  async forgetExpired(nowMs: number, graceMs: number, keep: (masterId: string) => boolean): Promise<number> {
+    const out: AgentRecord[] = [];
+    for (const r of this.agents.values()) if (r.validUntilMs !== null && r.validUntilMs + graceMs <= nowMs && !keep(r.masterId)) out.push(r);
+    for (const r of out) await this.forget(r.masterId, r.venue);
+    return out.length;
+  }
 
   /** The active (or last approved) record; a pending request shows only where no approved record exists. */
   record(masterId: string, venue: string): AgentRecord | undefined {
     const k = keyOf(masterId, venue);
-    const r = this.idx.agents[k] ?? this.idx.pending?.[k];
+    const r = this.agents.get(k) ?? this.pending.get(k);
     return r ? { ...r } : undefined;
   }
   records(masterId: string): AgentRecord[] {
     // r3-enclave-01: direct index lookups by (master, venue), never a scan of every record in the vault
     const out: AgentRecord[] = [], pend: AgentRecord[] = [];
     for (const v of AGENT_VENUES) {
-      const k = keyOf(masterId, v), a = this.idx.agents[k];
+      const k = keyOf(masterId, v), a = this.agents.get(k);
       if (a) out.push(a);
-      else { const p = this.idx.pending?.[k]; if (p) pend.push(p); }
+      else { const p = this.pending.get(k); if (p) pend.push(p); }
     }
     return [...out, ...pend].map((r) => ({ ...r }));
   }
   /** True when this master has an approved, active agent on any venue (O(venues)). */
   hasActive(masterId: string): boolean {
-    for (const v of AGENT_VENUES) if (this.idx.agents[keyOf(masterId, v)]?.active) return true;
+    for (const v of AGENT_VENUES) if (this.agents.get(keyOf(masterId, v))?.active) return true;
     return false;
   }
   /** Todo 30: the latest expiry among this master's approved, unexpired agents on `venues`; 0 when it has none. */
   liveUntil(masterId: string, venues: readonly AgentVenue[], nowMs: number): number {
     let until = 0;
     for (const v of venues) {
-      const r = this.idx.agents[keyOf(masterId, v)];
+      const r = this.agents.get(keyOf(masterId, v));
       if (r?.active && r.validUntilMs !== null && r.validUntilMs > nowMs && r.validUntilMs > until) until = r.validUntilMs;
     }
     return until;
   }
   /** The pending (not yet approved) request for this venue, if any. */
   pendingRecord(masterId: string, venue: string): AgentRecord | undefined {
-    const r = this.idx.pending?.[keyOf(masterId, venue)];
+    const r = this.pending.get(keyOf(masterId, venue));
     return r ? { ...r } : undefined;
   }
 
-  /** A new request replaces an older pending one only; the active key is kept until activate(). */
+  /** A new request replaces an older pending one only; the active key is kept until activate(). The replaced
+   *  request's key is deleted; its address stays refused until its own TTL passes (`retired`). */
   private async replace(masterId: string, venue: AgentVenue, rec: AgentRecord): Promise<void> {
     const k = keyOf(masterId, venue);
-    this.idx.pending ??= {};
-    const old = this.idx.pending[k];
-    if (old) await this.sealer.remove(blobName(old));
-    this.idx.pending[k] = rec;
+    const old = this.pending.get(k);
+    if (old) {
+      await this.sealer.remove(blobName(old));
+      const id = idOf(old);
+      if (id && !this.perm.has(id)) this.retired.set(id, old.createdMs);
+      this.pending.delete(k); // so the new record goes to the back: insertion order stays creation order
+    }
+    if (!this.knows(rec.masterId)) this.seen.set(rec.masterId, rec.createdMs);
+    this.pending.set(k, rec);
+    this.soft.add(rec.masterId);
+    const id = idOf(rec);
+    if (id) this.soft.add(id);
   }
 
   async newEvmAgent(masterId: string, venue: EvmVenue, nowMs: number): Promise<{ address: `0x${string}` }> {
     if (venue !== "hl-tradexyz" && venue !== "rhc-spot") throw new VaultError("unknown evm venue");
-    await this.markUsed(masterId);
     for (let tries = 0; tries < 8; tries++) {
       let pk: `0x${string}` | null = generatePrivateKey();
       const address = privateKeyToAccount(pk).address;
-      if (this.used.has(address.toLowerCase())) { pk = null; continue; }
-      const rec: AgentRecord = { masterId: masterId.toLowerCase(), venue, seq: ++this.idx.seq, address, createdMs: nowMs, validUntilMs: null, active: false };
+      if (this.isUsed(address) || address.toLowerCase() === masterId.toLowerCase()) { pk = null; continue; }
+      const rec: AgentRecord = { masterId: masterId.toLowerCase(), venue, seq: ++this.seq, address, createdMs: nowMs, validUntilMs: null, active: false };
       const bytes = utf8(pk);
       pk = null;
       try { await this.sealer.seal(blobName(rec), bytes); } finally { bytes.fill(0); }
       await this.replace(masterId, venue, rec);
-      this.used.add(address.toLowerCase());
-      await this.persist();
+      await this.saveMaster(masterId);
       return { address };
     }
     throw new VaultError("could not draw a fresh agent address");
@@ -137,49 +309,51 @@ export class KeyVault {
 
   async newEd25519Agent(masterId: string, venue: "arcus", nowMs: number, accountIndex = 1): Promise<{ publicKeyHex: string }> {
     if (venue !== "arcus") throw new VaultError("unknown ed25519 venue");
-    await this.markUsed(masterId);
-    const rec: AgentRecord = { masterId: masterId.toLowerCase(), venue, seq: ++this.idx.seq, createdMs: nowMs, validUntilMs: null, active: false, accountIndex };
+    const rec: AgentRecord = { masterId: masterId.toLowerCase(), venue, seq: ++this.seq, createdMs: nowMs, validUntilMs: null, active: false, accountIndex };
     let sealedBytes: Uint8Array | null = null;
     const k = newArcusKey((seed) => { sealedBytes = seed; });
     try {
-      if (this.used.has(k.publicKeyHex)) throw new VaultError("ed25519 key collision");
+      if (this.isUsed(k.publicKeyHex)) throw new VaultError("ed25519 key collision");
       await this.sealer.seal(blobName(rec), sealedBytes!);
     } finally { (sealedBytes as Uint8Array | null)?.fill(0); }
     rec.publicKeyHex = k.publicKeyHex;
     await this.replace(masterId, venue, rec);
-    this.used.add(k.publicKeyHex);
-    await this.persist();
+    await this.saveMaster(masterId);
     return { publicKeyHex: k.publicKeyHex };
   }
 
-  /** Called once the user's approval for this key is posted: starts its validity window. */
+  /** Called once the user's approval for this key is posted: starts its validity window. From here the key may sign,
+   *  so its address and its master join the permanent used set BEFORE the record says it is active. */
   async activate(masterId: string, venue: AgentVenue, validUntilMs: number): Promise<void> {
     const k = keyOf(masterId, venue);
-    const p = this.idx.pending?.[k];
-    if (p) {
+    const p = this.pending.get(k);
+    const r = p ?? this.agents.get(k);
+    if (!r) throw new VaultError("no agent for this master and venue");
+    await this.addUsed([idOf(r), r.masterId]);
+    if (p && this.pending.get(k) === p) {
       // swap only now: the old approved key's blob goes, the new one takes its place
-      const old = this.idx.agents[k];
+      const old = this.agents.get(k);
       if (old) await this.sealer.remove(blobName(old));
       this.cache.delete(k);
-      this.idx.agents[k] = p;
-      delete this.idx.pending![k];
+      this.agents.set(k, p);
+      this.pending.delete(k);
     }
-    const r = this.idx.agents[k];
-    if (!r) throw new VaultError("no agent for this master and venue");
-    r.validUntilMs = validUntilMs; r.active = true;
-    await this.persist();
+    const cur = this.agents.get(k);
+    if (!cur) throw new VaultError("no agent for this master and venue");
+    cur.validUntilMs = validUntilMs; cur.active = true;
+    await this.saveMaster(masterId);
   }
   async setPendingExpiry(masterId: string, venue: AgentVenue, validUntilMs: number): Promise<void> {
-    const r = this.idx.pending?.[keyOf(masterId, venue)] ?? this.idx.agents[keyOf(masterId, venue)];
+    const r = this.pending.get(keyOf(masterId, venue)) ?? this.agents.get(keyOf(masterId, venue));
     if (!r) throw new VaultError("no agent for this master and venue");
     r.validUntilMs = validUntilMs;
-    await this.persist();
+    await this.saveMaster(masterId);
   }
 
   /** A signing closure. Throws for an expired key: an expired key is never used (R3). No getter for bytes exists. */
   async signer(masterId: string, venue: AgentVenue, nowMs: number): Promise<VenueSigner | ArcusVenueSigner> {
     const k = keyOf(masterId, venue);
-    const r = this.idx.agents[k];
+    const r = this.agents.get(k);
     if (!r || !r.active) throw new VaultError("no active agent for this master and venue");
     if (r.validUntilMs === null || r.validUntilMs <= nowMs) throw new VaultError("agent key expired");
     const hit = this.cache.get(k);
@@ -217,16 +391,14 @@ export class KeyVault {
     return this.rep;
   }
 
-  /** After revoke or expiry: delete the sealed key and stop using it. The address stays in the used set. */
+  /** After revoke or expiry: delete the sealed key and stop using it. The address stays in the used set for good. */
   async forget(masterId: string, venue: string): Promise<void> {
     const k = keyOf(masterId, venue);
-    const p = this.idx.pending?.[k];
-    if (p) { await this.sealer.remove(blobName(p)); delete this.idx.pending![k]; }
-    const r = this.idx.agents[k];
-    if (!r) { if (p) await this.persist(); return; }
-    await this.sealer.remove(blobName(r));
-    delete this.idx.agents[k];
-    this.cache.delete(k);
-    await this.persist();
+    const p = this.pending.get(k), r = this.agents.get(k);
+    if (!p && !r) return;
+    await this.addUsed([p && idOf(p), r && idOf(r), masterId]);
+    if (p) { await this.sealer.remove(blobName(p)); this.pending.delete(k); }
+    if (r) { await this.sealer.remove(blobName(r)); this.agents.delete(k); this.cache.delete(k); }
+    await this.saveMaster(masterId);
   }
 }

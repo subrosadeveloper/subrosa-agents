@@ -23,6 +23,13 @@ Format: a section per milestone, newest first.
 - `.gitleaks.toml`: exact-value allowlist for public token addresses in listings and recorded quote fixtures.
 
 ### Changed
+- Enclave vault and rate windows are bounded (todo 32, IND7-1). The vault no longer seals one whole index on every
+  change: each master has its own small sealed record and approved addresses go to append-only sealed lists, so a write
+  costs the same at any size. An unapproved agent request and its sealed key are deleted 20 minutes after it was made,
+  and a master with nothing left is forgotten 24 hours after it was first seen. An address that was approved stays
+  refused for good, across restarts; one that was never approved is dropped with its key. Rate windows never evict a
+  live limit: global counters are kept apart, and a full table refuses new entries (rate-limited) instead. The old
+  index is split once at start. Worst case restated in `app/src/enclave/limits.ts` and SECURITY.md (accepted risk 11).
 - `app/compose.yaml` names the enclave image by digest and no longer builds it; `app/Dockerfile` pins its base image
   by digest and installs with `--ignore-scripts`.
 - Exact version pins for `viem`, `hono`, `zod` and `postgres`; lockfiles regenerated.

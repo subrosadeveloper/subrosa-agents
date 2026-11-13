@@ -63,7 +63,8 @@ contract, the steps to reproduce and the impact. We will acknowledge the report 
    live agent is still always relayed. No funds can be taken or locked.
 9. Enclave state rollback. Whoever runs the enclave host can restore an older copy of its sealed state (there is no
    monotonic counter yet). This can replay an older agent state, link record or request-key index (an older key works
-   again); it cannot move funds (agent keys cannot withdraw, and the vault and venue limits still apply). Planned fix:
+   again), and since the vault is sealed as one file per master and per address list, removing single files is the same
+   attack; it cannot move funds (agent keys cannot withdraw, and the vault and venue limits still apply). Planned fix:
    a monotonic counter in the dstack key service.
 10. Enclave image digests. Closed as far as the simulator goes: the enclave image is built reproducibly (base image by
    digest, frozen lockfile, no package scripts, fixed timestamps) and `app/compose.yaml` names it by digest, so the
@@ -72,6 +73,24 @@ contract, the steps to reproduce and the impact. We will acknowledge the report 
    under a local name, with no registry; the `linux/amd64` image must be built, pushed and re-pinned (which changes the
    compose hash), and a real quote's signature, collateral and OS measurements must be verified. A simulator quote
    proves none of that and is never published as an attestation. An unpinned build is never given keys.
+11. Enclave state a stranger can create (bounded, not zero). Asking for an agent key is free: it needs a wallet
+   signature and nothing else. Each request makes the enclave seal one key and one small record.
+   - State size: at most 126,000 unapproved requests alive at once (about 40 MB sealed, 60 MB of memory), and at most
+     12,000 more masters remembered with no request. Rate windows hold at most 200,000 entries per kind (about 20 MB
+     each); the two kinds a stranger fills for free last one minute.
+   - Write cost: every change seals one master's record (a few hundred bytes); an approval also re-seals one list of at
+     most 1,024 addresses (about 45 KB). No request waits on a write that grows with the number of users.
+   - Who can create it: anyone, up to the enclave's global budget of 6,000 requests a minute for masters with no live
+     agent, and 500 new masters an hour. Using that whole budget also turns other new users away for that minute (as
+     it did before). A master with a live agent is never refused for it; at worst its request waits in a short queue.
+   - What expires it: an unapproved request and its sealed key are deleted 20 minutes after they were made, re-sent or
+     not; a master with nothing left is forgotten 24 hours after it was first seen; a full rate table refuses new
+     entries of that kind (answered as rate-limited) until its oldest entry expires, and never drops a live limit or a
+     global counter.
+   - What never expires: the list of agent addresses that were approved at a venue (two short entries per approval). It
+     is what stops an address from ever being issued twice, so it is kept for good; only owners of funded,
+     venue-approved accounts can add to it. An address that was requested but never approved is not kept after its
+     request expires: its key never signed anything and is deleted with it.
 
 ## Contacts and monitoring
 

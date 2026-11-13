@@ -85,11 +85,11 @@ describe("r3-r3_enclave-01 pre-recovery bound", () => {
     const env = await makeEnv();
     const u = newUser();
     await addMaster(env, TEST_T0, "quiet-dip", { watchlist: ["NVDA"], dipPct: 2, weeklyLimitUsd: 5000, venue: "hl-tradexyz" }, "hl-tradexyz", u.address);
-    const idx = (env.vault as unknown as { idx: { pending?: Record<string, unknown> } }).idx;
-    idx.pending ??= {};
+    // todo 32: the vault's records moved from one index object to maps; the same 200,000 strangers are planted there
+    const pending = (env.vault as unknown as { pending: Map<string, unknown> }).pending;
     for (let i = 0; i < 200_000; i++) {
       const m = `0x${i.toString(16).padStart(40, "0")}`;
-      idx.pending[`${m}|hl-tradexyz`] = { masterId: m, venue: "hl-tradexyz", seq: i, address: m, createdMs: 0, validUntilMs: null, active: false };
+      pending.set(`${m}|hl-tradexyz`, { masterId: m, venue: "hl-tradexyz", seq: i, address: m, createdMs: 0, validUntilMs: null, active: false });
     }
     const t0 = performance.now();
     for (let i = 0; i < 300; i++) env.vault.records(u.address);

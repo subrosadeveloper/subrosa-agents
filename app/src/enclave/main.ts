@@ -11,6 +11,9 @@ import { bindRunner, Runner, type AdapterFactory, type KillSwitch } from "./runn
 import { DstackClient, DstackSealer, fromUtf8, type Sealer } from "./sealer";
 import { KeyVault, type ArcusVenueSigner, type VenueSigner } from "./vault";
 import { enclaveFeeds } from "../prices";
+import { AGENT_FORGET_GRACE_MS, DEFAULT_LIMITS, PENDING_SWEEP_GRACE_MS } from "./limits";
+
+const PENDING_TTL_MS = DEFAULT_LIMITS.pendingTtlMs + PENDING_SWEEP_GRACE_MS;
 
 export function engineConfig(): EngineConfig {
   const { venues: _v, ...slice } = brand.exec as typeof brand.exec & { venues?: unknown };
@@ -31,7 +34,7 @@ export async function start(env: Record<string, string | undefined> = process.en
   const net = c.NET;
   const sealer = await makeSealer(c);
   await sealTokenHashes(sealer, { operator: c.ENCLAVE_OPERATOR_TOKEN_SHA256, bot: c.ENCLAVE_BOT_TOKEN_SHA256 });
-  const vault = await KeyVault.open(sealer);
+  const vault = await KeyVault.open(sealer, { nowMs: clock(), pendingTtlMs: PENDING_TTL_MS });
   const log = new ReplayLog(sealer, c.ENCLAVE_DATA_DIR);
   const kill: KillSwitch = { global: false, masters: new Set() };
   if (await sealer.has("config/kill")) { const k = JSON.parse(fromUtf8(await sealer.unseal("config/kill"))); kill.global = !!k.global; kill.masters = new Set(k.masters); }
@@ -61,8 +64,20 @@ export async function start(env: Record<string, string | undefined> = process.en
       try { await runner.tick(clock()); } catch { console.log("tick failed"); } finally { busy = false; }
     }, c.ENCLAVE_TICK_MS);
   }
+  // todo 32: expired pending requests leave the vault every minute even with no traffic; expired approved agents of
+  // masters the runner holds nothing for are forgotten once an hour. Neither runs inside a request.
+  let upkeepBusy = false, lastForget = 0;
+  const upkeep = setInterval(async () => {
+    if (upkeepBusy) return;
+    upkeepBusy = true;
+    try {
+      const t = clock();
+      await vault.sweep(t, PENDING_TTL_MS, 1024);
+      if (t - lastForget >= 3_600_000) { lastForget = t; await vault.forgetExpired(t, AGENT_FORGET_GRACE_MS, (m) => !!runner.master(m)); }
+    } catch { console.log("vault upkeep failed"); } finally { upkeepBusy = false; }
+  }, 60_000);
   console.log(`enclave up net=${net} sealer=${sealer.kind} port=${server?.port ?? "-"} jobs=${c.ENCLAVE_JOBS.join(",")}`);
-  return { app, runner, server, stop: () => { if (timer) clearInterval(timer); prices.stop(); server?.stop(true); } };
+  return { app, runner, server, stop: () => { if (timer) clearInterval(timer); clearInterval(upkeep); prices.stop(); server?.stop(true); } };
 }
 
 if (import.meta.main) {

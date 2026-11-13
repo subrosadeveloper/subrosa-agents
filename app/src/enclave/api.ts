@@ -14,7 +14,7 @@ import type { Network } from "../mandate/markets";
 import { buildApproval, MAX_AGENT_DAYS } from "../venues/hyperliquid";
 import { keyRequest } from "../venues/arcus";
 import { sha256Hex } from "./canon";
-import { clientIp, DEFAULT_LIMITS, net48, Windows, type ApiLimits } from "./limits";
+import { clientIp, DEFAULT_LIMITS, net48, PENDING_SWEEP_GRACE_MS, Windows, type ApiLimits } from "./limits";
 import { regionMiddleware, type RegionConfig } from "../region";
 import { EXPIRY_WARN_MS, type Runner } from "./runner";
 import { cors } from "../cors";
@@ -516,10 +516,14 @@ export function buildApi(d: ApiDeps): Hono {
     if (b.reqKey !== undefined && (typeof b.reqKey !== "string" || !REQ_KEY_RE.test(b.reqKey) || /^0x0+$/.test(b.reqKey))) return c.json({ error: "bad_req_key" }, 400);
     const t = now(), ip = ipOf(c);
     for (const [k, v] of pending) if (t - v.atMs > lim.pendingTtlMs) pending.delete(k);
+    // todo 32: expired requests leave the vault here (a bounded number of small writes), before a new one is added.
+    // What can be pending at once is bounded by the pre-auth budget every request of a master with no live agent
+    // has already drawn on to get here (preAuthGlobalPerMin, limits.ts "Vault records").
+    await d.vault.sweep(t, lim.pendingTtlMs + PENDING_SWEEP_GRACE_MS);
     // RC3: a few agent requests per master and per IP, and a bounded number of brand-new masters per IP and overall
     const known = isKnown(master); // r2-enclave-04: never behind a bucket shared with strangers
     if (win.full(`agents-m|${master}`, lim.agentsPerMasterPerHour, t) || (!known && win.full(`agents-ip|${ip}`, lim.agentsPerIpPerHour, t))) return limited(c);
-    if (d.vault.records(master).length === 0) {
+    if (!d.vault.knows(master)) { // todo 32: no record, and not first seen inside the last day
       if (win.full(`new-ip|${ip}`, lim.newMastersPerIpPerDay, t) || win.full("new-all", lim.newMastersPerHour, t)) return limited(c);
       win.take(`new-ip|${ip}`, lim.newMastersPerIpPerDay, 86_400_000, t); win.take("new-all", lim.newMastersPerHour, HOUR, t);
     }
@@ -541,8 +545,9 @@ export function buildApi(d: ApiDeps): Hono {
       pending.set(`${master}|rhc-spot`, { venue, body: null, validUntilMs: t + MAX_AGENT_DAYS * 86_400_000, typedData: null, atMs: t });
       return c.json({ agentAddress: address, typedData: null, ...rk });
     }
-    // the vault already guaranteed freshness against its sealed used set; buildApproval records into it
-    const ap = buildApproval(master, address, t, MAX_AGENT_DAYS, { net: d.network, used: { has: () => false, add: (a) => void d.vault.markUsed(a) } });
+    // the vault already guaranteed freshness against its used set and holds this address as pending; the address and
+    // the master join the permanent sealed set when the approval is accepted (vault.activate), not here (todo 32)
+    const ap = buildApproval(master, address, t, MAX_AGENT_DAYS, { net: d.network, used: { has: () => false, add: () => {} } });
     pending.set(`${master}|${venue}`, { venue, body: ap.action, validUntilMs: ap.validUntilMs, typedData: ap.typedData, atMs: t });
     await d.vault.setPendingExpiry(master, venue, ap.validUntilMs);
     return c.json(json({ agentAddress: address, typedData: ap.typedData, ...rk }));
