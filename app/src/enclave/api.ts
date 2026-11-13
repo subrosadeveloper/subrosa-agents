@@ -12,7 +12,7 @@ import { splitSig } from "../../../sdk/src/venues/arcus";
 import { ParseError, parseMandate, TEMPLATE_IDS, type TemplateId } from "../mandate/parse";
 import type { Network } from "../mandate/markets";
 import { buildApproval, MAX_AGENT_DAYS } from "../venues/hyperliquid";
-import { keyRequest } from "../venues/arcus";
+import { assertAccountIndex, keyRequest } from "../venues/arcus";
 import { sha256Hex } from "./canon";
 import { clientIp, DEFAULT_LIMITS, net48, PENDING_SWEEP_GRACE_MS, PRUNE_BATCH, Windows, type ApiLimits } from "./limits";
 import { regionMiddleware, type RegionConfig } from "../region";
@@ -523,6 +523,8 @@ export function buildApi(d: ApiDeps): Hono {
     const b = bodyOf(c);
     const venue = venueOf(b?.venue);
     if (!venue) return c.json({ error: "bad_venue" }, 400);
+    // IND9-1: the arcus sub-account is checked before anything is counted, stored or sealed (an integer 0-9, never 255)
+    if (venue === "arcus" && b.accountIndex !== undefined) { try { assertAccountIndex(b.accountIndex); } catch { return c.json({ error: "bad_account_index" }, 400); } }
     // todo 25: the request key rides inside this signed call (set, or rotated by a renewal); never echoed back
     if (b.reqKey !== undefined && (typeof b.reqKey !== "string" || !REQ_KEY_RE.test(b.reqKey) || /^0x0+$/.test(b.reqKey))) return c.json({ error: "bad_req_key" }, 400);
     const t = now(), ip = ipOf(c);

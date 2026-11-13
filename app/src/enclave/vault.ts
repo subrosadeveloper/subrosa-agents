@@ -4,7 +4,7 @@
 // (R2; see "The used set" below). The reporter key is derived under `reporter/v1`, is type-tagged
 // "reporter" and can never be used as a venue signer (R8).
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { arcusKeyFromSeed, newArcusKey } from "../venues/arcus";
+import { arcusKeyFromSeed, assertAccountIndex, newArcusKey } from "../venues/arcus";
 import type { ArcusKeySigner } from "../venues/arcus";
 import type { Signer } from "../venues/types";
 import { type Sealer, fromUtf8, utf8 } from "./sealer";
@@ -351,6 +351,7 @@ export class KeyVault {
   }
 
   async newEd25519Agent(masterId: string, venue: "arcus", nowMs: number, accountIndex = 1): Promise<{ publicKeyHex: string }> {
+    assertAccountIndex(accountIndex); // IND9-1: never store a record the venue request would refuse
     if (venue !== "arcus") throw new VaultError("unknown ed25519 venue");
     const rec: AgentRecord = { masterId: masterId.toLowerCase(), venue, seq: ++this.seq, createdMs: nowMs, validUntilMs: null, active: false, accountIndex };
     let sealedBytes: Uint8Array | null = null;

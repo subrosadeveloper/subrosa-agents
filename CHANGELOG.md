@@ -6,6 +6,8 @@ Format: a section per milestone, newest first.
 ## Unreleased
 
 ### Added
+- Enclave: a bad Arcus `accountIndex` at `/agents` is refused 400 before anything is counted, stored or sealed,
+  and the vault refuses it too (IND9-1, rescore 9). Before, the value was sealed into the pending record first.
 - Enclave request keys need a live agent (todo 30). A request key holds one of the `keyedMastersMax` slots only while
   its master has an agent the venue approved (Hyperliquid or Arcus) that has not expired; a key sent without one is only
   staged for ten minutes. `/agents`, `/agents/active` and `/status` say `requestKey: "armed" | "pending" | "not-armed"`,

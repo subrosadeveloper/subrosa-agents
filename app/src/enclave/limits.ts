@@ -151,7 +151,7 @@ export const AGENT_FORGET_GRACE_MS = 7 * 86_400_000;
 //   Who can fill a class: only pa-ip and pa-48 are free (one key per IPv6 /64 or /48 before any check; 60 s windows),
 //     so 200,001 distinct /64s inside a minute make the 200,001st and later NEW /64s wait out the minute (429 for an
 //     unknown master, the slow lane for a live one). Every other class is minted behind a global counter or by a
-//     master with an approved agent, and stays under MAX_KEYS: rf and ip at most preAuthGlobalPerMin (6,000) new keys
+//     master with an approved agent, and stays under MAX_KEYS: pf and ip at most preAuthGlobalPerMin (6,000) new keys
 //     a minute with 60 s windows; agents-m one per master the vault knows (unapproved: 12,000 remembered plus
 //     126,000 with a live request at most, see above); new-ip at most newMastersPerHour an hour (12,000 live over
 //     its day); m / mg / kr / kf / brake-lift / tg-link / link one per approved master or link (past 200,000
@@ -177,15 +177,18 @@ export const AGENT_FORGET_GRACE_MS = 7 * 86_400_000;
 //                                  request [was a walk of all of it on every /agents]
 //   api   staged (request keys)    the same size -> front prune, 64 a request [had no cap on one call's work]
 //   api   lanes / byLen (slow lane) <= slowLaneMax 4,096 waiters -> O(slowLanePerSource 4): heads only
-//   api   body read                <= bodyMaxBytes 8 KB + one chunk; JSON.parse of the same
+//   api   body read                <= bodyMaxBytes 8 KB + one chunk; JSON.parse of the same. Nothing from a body is
+//                                  stored unchecked: arcus accountIndex is an integer 0-9 before any record [IND9-1]
 //   lim   Windows class tables     <= MAX_KEYS 200,000 each; pa-ip and pa-48 are free to fill -> lookup O(1); a full
 //                                  class drops expired windows from its front, 64 a call [was a walk of all 200,000,
 //                                  up to once a millisecond with staggered windows]
 //   lim   ipBucket / net48 / clientIp   one address, one X-Forwarded-For header (bounded by the server's header cap)
 //   api   region gate, cors        operator-set range and origin lists; the DB-IP lookup is a binary search
-//   vault retired (replaced addrs) one per replaced request, <= pending in 20 min (126,000) -> sweep drops <= max
+//   vault retired (replaced addrs) one per replaced request, kept up to ~40 min (its own TTL after
+//                                  replacement), <= preAuthGlobalPerMin 6,000 a minute x 40 = 240,000 -> sweep drops <= max
 //                                  (32) a call, each O(1) [IND8-1: was all of them, each with a walk of pending]
-//   vault pending                  <= 126,000 -> sweep reads the front only, <= max (32) a call
+//   vault pending                  <= 126,000 records of a few hundred bytes each (every field checked before it is
+//                                  stored [IND9-1]) -> sweep reads the front only, <= max (32) a call
 //   vault seen (known masters)     <= 12,000 -> the same
 //   vault carried / soft / perm    Set and Map lookups only
 //   vault writeMaster, records, knows, hasActive, liveUntil    O(venues = 3)
