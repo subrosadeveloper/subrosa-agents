@@ -77,6 +77,9 @@ export class KeyVault {
   private seq = 0;
   private perm = new Set<string>();
   private soft = new Set<string>();
+  /** Todo 33: how many pending records carry each id, kept in step with `pending` by pendSet/pendDel (the only two
+   *  places that write it), so "does a live request still carry this address" is one lookup, never a scan. */
+  private carried = new Map<string, number>();
   /** Addresses of pending requests that were replaced before approval: refused until their own TTL passes. */
   private retired = new Map<string, number>();
   /** Masters first seen within MASTER_FORGET_GRACE_MS, oldest first: master -> first seen. */
@@ -109,6 +112,7 @@ export class KeyVault {
     for (const [m, at] of seenAt.sort((x, y) => x[1] - y[1])) { v.seen.set(m, at); v.soft.add(m); }
     if (await sealer.has(LEGACY_INDEX)) await v.migrate(JSON.parse(fromUtf8(await sealer.unseal(LEGACY_INDEX))) as LegacyIndex, stale);
     v.pending = new Map([...v.pending].sort((x, y) => x[1].createdMs - y[1].createdMs));
+    for (const r of v.pending.values()) v.carry(r, 1);
     for (const r of [...v.agents.values(), ...v.pending.values()]) { v.soft.add(r.masterId); const id = idOf(r); if (id) v.soft.add(id); if (r.seq > v.seq) v.seq = r.seq; }
     if (opts.nowMs !== undefined && opts.pendingTtlMs !== undefined) while ((await v.sweep(opts.nowMs, opts.pendingTtlMs, 4096)) > 0);
     const rep = await v.reporter();
@@ -138,6 +142,20 @@ export class KeyVault {
     }
     for (const m of keep) await this.writeMaster(m);
     await this.sealer.remove(LEGACY_INDEX);
+  }
+
+  private carry(r: AgentRecord, by: 1 | -1): void {
+    const id = idOf(r);
+    if (!id) return;
+    const n = (this.carried.get(id) ?? 0) + by;
+    if (n > 0) this.carried.set(id, n); else this.carried.delete(id);
+  }
+  /** Every write to `pending` after open goes through these two, so `carried` always matches it. */
+  private pendSet(k: string, r: AgentRecord): void { this.pendDel(k); this.pending.set(k, r); this.carry(r, 1); }
+  private pendDel(k: string): AgentRecord | undefined {
+    const old = this.pending.get(k);
+    if (old) { this.pending.delete(k); this.carry(old, -1); }
+    return old;
   }
 
   /** Counts every change to the records (todo 30: the API re-checks its key slots only after one). */
@@ -198,13 +216,19 @@ export class KeyVault {
   /** Expires pending requests created at or before nowMs - ttlMs: the sealed key is deleted and the record goes. A
    *  master is forgotten (its blob removed) once it has no record left and was first seen more than graceMs ago. At
    *  most `max` of each per call, oldest first, so a caller pays O(max) small writes however large the backlog.
-   *  Returns how many things were removed. */
+   *  Todo 33: that holds for the replaced addresses too (`retired`): at most `max` leave per call, each in O(1).
+   *  Returns how many records and masters were removed. */
   async sweep(nowMs: number, ttlMs: number, max = 32, graceMs = MASTER_FORGET_GRACE_MS): Promise<number> {
-    for (const [a, at] of this.retired) { if (at + ttlMs > nowMs) break; this.retired.delete(a); if (!this.perm.has(a)) this.softDrop(a); }
+    let gone = 0;
+    for (const [a, at] of this.retired) {
+      if (gone >= max || at + ttlMs > nowMs) break;
+      this.retired.delete(a); gone++;
+      if (!this.perm.has(a)) this.softDrop(a);
+    }
     const out: AgentRecord[] = [];
     for (const [k, r] of this.pending) {
       if (out.length >= max || r.createdMs + ttlMs > nowMs) break;
-      this.pending.delete(k); out.push(r);
+      this.pendDel(k); out.push(r);
     }
     const masters = new Set<string>();
     let aged = 0;
@@ -213,7 +237,7 @@ export class KeyVault {
       this.seen.delete(m); masters.add(m); aged++;
     }
     if (out.length === 0 && aged === 0) return 0;
-    for (const r of out) { const id = idOf(r); if (id && !this.perm.has(id)) this.soft.delete(id); masters.add(r.masterId); }
+    for (const r of out) { const id = idOf(r); if (id && !this.perm.has(id)) this.softDrop(id); masters.add(r.masterId); }
     this.version++;
     await this.run(async () => {
       for (const r of out) await this.sealer.remove(blobName(r));
@@ -221,19 +245,38 @@ export class KeyVault {
     });
     return out.length + aged;
   }
-  /** A retired address leaves `soft` unless a live record still carries it. */
+  /** A retired or expired address leaves `soft` unless a live request still carries it. O(1) (todo 33). */
   private softDrop(a: string): void {
-    for (const r of this.pending.values()) if (idOf(r) === a) return;
-    this.soft.delete(a);
+    if (!this.carried.has(a)) this.soft.delete(a);
+  }
+  /** True while something a sweep at nowMs would remove is left. */
+  private due(nowMs: number, ttlMs: number, graceMs: number): boolean {
+    const r = this.retired.values().next(), p = this.pending.values().next(), s = this.seen.values().next();
+    return (!r.done && r.value + ttlMs <= nowMs) || (!p.done && p.value.createdMs + ttlMs <= nowMs) || (!s.done && s.value + graceMs <= nowMs);
+  }
+  /** The timer's sweep (todo 33): the whole backlog, `batch` at a time, giving the event loop back between batches
+   *  (`pause`), so a request never waits behind more than one batch however much has expired. Never called from a
+   *  request. Returns how many records and masters were removed. */
+  async drain(nowMs: number, ttlMs: number, batch = 64, pause: () => Promise<void> = () => new Promise((r) => setTimeout(r, 0)), graceMs = MASTER_FORGET_GRACE_MS): Promise<number> {
+    let n = 0;
+    while (this.due(nowMs, ttlMs, graceMs)) { n += await this.sweep(nowMs, ttlMs, batch, graceMs); await pause(); }
+    return n;
   }
   /** `forget` for approved agents that expired more than graceMs ago, skipping masters `keep` names (the caller
    *  passes the runner's: a master with runner state is never forgotten). O(approved agents): for a timer, never a
-   *  request. Returns how many were forgotten. */
-  async forgetExpired(nowMs: number, graceMs: number, keep: (masterId: string) => boolean): Promise<number> {
-    const out: AgentRecord[] = [];
-    for (const r of this.agents.values()) if (r.validUntilMs !== null && r.validUntilMs + graceMs <= nowMs && !keep(r.masterId)) out.push(r);
-    for (const r of out) await this.forget(r.masterId, r.venue);
-    return out.length;
+   *  request, and it gives the event loop back (`pause`) after every `batch` records it reads and every one it
+   *  forgets. A record that changed after it was read (renewed, or a new request arrived) is left alone (todo 33).
+   *  Returns how many were forgotten. */
+  async forgetExpired(nowMs: number, graceMs: number, keep: (masterId: string) => boolean, batch = 1024, pause: () => Promise<void> = () => new Promise((r) => setTimeout(r, 0))): Promise<number> {
+    const old = (r: AgentRecord) => r.validUntilMs !== null && r.validUntilMs + graceMs <= nowMs && !keep(r.masterId);
+    let read = 0, n = 0;
+    for (const r of this.agents.values()) { // a Map iterator stays valid while entries are added or removed
+      if (++read % batch === 0) await pause();
+      if (!old(r)) continue;
+      if (await this.forget(r.masterId, r.venue, (now) => now === r && old(now))) n++;
+      await pause();
+    }
+    return n;
   }
 
   /** The active (or last approved) record; a pending request shows only where no approved record exists. */
@@ -281,10 +324,10 @@ export class KeyVault {
       await this.sealer.remove(blobName(old));
       const id = idOf(old);
       if (id && !this.perm.has(id)) this.retired.set(id, old.createdMs);
-      this.pending.delete(k); // so the new record goes to the back: insertion order stays creation order
+      this.pendDel(k); // so the new record goes to the back: insertion order stays creation order
     }
     if (!this.knows(rec.masterId)) this.seen.set(rec.masterId, rec.createdMs);
-    this.pending.set(k, rec);
+    this.pendSet(k, rec);
     this.soft.add(rec.masterId);
     const id = idOf(rec);
     if (id) this.soft.add(id);
@@ -336,7 +379,7 @@ export class KeyVault {
       if (old) await this.sealer.remove(blobName(old));
       this.cache.delete(k);
       this.agents.set(k, p);
-      this.pending.delete(k);
+      this.pendDel(k);
     }
     const cur = this.agents.get(k);
     if (!cur) throw new VaultError("no agent for this master and venue");
@@ -391,14 +434,26 @@ export class KeyVault {
     return this.rep;
   }
 
-  /** After revoke or expiry: delete the sealed key and stop using it. The address stays in the used set for good. */
-  async forget(masterId: string, venue: string): Promise<void> {
+  /** After revoke or expiry: delete the sealed key and stop using it. The address stays in the used set for good.
+   *  Todo 33: only the records read at the start are removed, and they leave the maps in one step with no await in
+   *  between, so a renewal that lands while this waits on a write is never deleted with the old key. `only` (the
+   *  timer's): asked again after the wait with the approved record as it is then; false, or a request that arrived
+   *  meanwhile, leaves everything in place. Returns true when something was removed. */
+  async forget(masterId: string, venue: string, only?: (approved: AgentRecord | undefined) => boolean): Promise<boolean> {
     const k = keyOf(masterId, venue);
     const p = this.pending.get(k), r = this.agents.get(k);
-    if (!p && !r) return;
+    if (!p && !r) return false;
+    if (only && (p || !only(r))) return false;
     await this.addUsed([p && idOf(p), r && idOf(r), masterId]);
-    if (p) { await this.sealer.remove(blobName(p)); this.pending.delete(k); }
-    if (r) { await this.sealer.remove(blobName(r)); this.agents.delete(k); this.cache.delete(k); }
+    if (only && (this.pending.has(k) || !only(this.agents.get(k)))) return false;
+    const gone: AgentRecord[] = [];
+    for (const x of [p, r]) {
+      if (!x) continue;
+      if (this.pending.get(k) === x) { this.pendDel(k); gone.push(x); }
+      else if (this.agents.get(k) === x) { this.agents.delete(k); this.cache.delete(k); gone.push(x); }
+    }
+    for (const x of gone) await this.sealer.remove(blobName(x));
     await this.saveMaster(masterId);
+    return gone.length > 0;
   }
 }

@@ -145,7 +145,7 @@ export const AGENT_FORGET_GRACE_MS = 7 * 86_400_000;
 // counter (pa-all, new-all, relay).
 //   Global counters: a fixed handful, in their own table, never pruned, never evicted, never refused.
 //   Every other class: its own table of at most MAX_KEYS (200,000) windows, ~100 bytes each. Prune removes EXPIRED
-//     windows only. A class still full of live windows refuses NEW keys (take() is false, full() is true: the caller
+//     windows only, from the front, a bounded number a call (todo 33). A class still full of live windows refuses NEW keys (take() is false, full() is true: the caller
 //     answers 429 or queues, as for a spent limit) until the earliest of its windows expires; live limits are never
 //     forgotten, and one class filling up changes nothing in any other.
 //   Who can fill a class: only pa-ip and pa-48 are free (one key per IPv6 /64 or /48 before any check; 60 s windows),
@@ -162,10 +162,71 @@ export const AGENT_FORGET_GRACE_MS = 7 * 86_400_000;
 //     address with no window yet answers 429 until the oldest window ends. That attacker is already turning every
 //     unapproved caller away by spending the global budget; a master with an approved agent never reads agents-ip.
 //   Worst memory: 3 x 200,000 keys (~60 MB) plus the bounded classes above (~20 MB).
+//
+// Complexity audit (todo 33, IND8-1). Every loop, spread, sort, JSON.stringify and Map/Set walk a request handler can
+// reach in api.ts, vault.ts, limits.ts, sealer.ts and runner.ts, with its worst size and who controls that size.
+// The rule: whatever a stranger (a free wallet) can grow, a request walks in O(1) or O(a fixed max). "Funded" below
+// means a master whose approval hl-tradexyz or arcus accepted (the shipped ENCLAVE_VENUES); see the last line.
+// When you add a loop to one of these files, add its line here.
+//
+//  Stranger-grown state. Each is O(1) or O(PRUNE_BATCH = 64) per request.
+//   api   seen (signatures)        up to ~3 min of signed traffic: 6,000/min unapproved + the slow lane 12,000/min
+//                                  -> front prune, at most 64 a request, stops at the first live entry [was a walk
+//                                     of all of it once a second]
+//   api   pending (approvals)      one per (master, venue) asked in the last 10 min, <= 60,000 -> front prune, 64 a
+//                                  request [was a walk of all of it on every /agents]
+//   api   staged (request keys)    the same size -> front prune, 64 a request [had no cap on one call's work]
+//   api   lanes / byLen (slow lane) <= slowLaneMax 4,096 waiters -> O(slowLanePerSource 4): heads only
+//   api   body read                <= bodyMaxBytes 8 KB + one chunk; JSON.parse of the same
+//   lim   Windows class tables     <= MAX_KEYS 200,000 each; pa-ip and pa-48 are free to fill -> lookup O(1); a full
+//                                  class drops expired windows from its front, 64 a call [was a walk of all 200,000,
+//                                  up to once a millisecond with staggered windows]
+//   lim   ipBucket / net48 / clientIp   one address, one X-Forwarded-For header (bounded by the server's header cap)
+//   api   region gate, cors        operator-set range and origin lists; the DB-IP lookup is a binary search
+//   vault retired (replaced addrs) one per replaced request, <= pending in 20 min (126,000) -> sweep drops <= max
+//                                  (32) a call, each O(1) [IND8-1: was all of them, each with a walk of pending]
+//   vault pending                  <= 126,000 -> sweep reads the front only, <= max (32) a call
+//   vault seen (known masters)     <= 12,000 -> the same
+//   vault carried / soft / perm    Set and Map lookups only
+//   vault writeMaster, records, knows, hasActive, liveUntil    O(venues = 3)
+//   seal  seal / unseal / remove / has   one small blob; list() (a directory read) is called at start only
+//
+//  State only funded masters, the bot or the operator grow. O(that state) per request; each is bounded as written.
+//   api   key slots (sweep, settle, sealSlots JSON)   <= keyedMastersMax 1,536 entries + the funded masters waiting
+//                                  in line; walked only after a vault change or the earliest expiry, ~100 KB sealed
+//   api   ring (keyed queues)      <= 1,536 masters x slowLanePerSource; heads only
+//   api   codes (tg-link)          <= MAX_LIVE_LINK_CODES 100,000, 10 an hour per funded master -> front prune, 64
+//   api   links (saveLinks JSON)   one per redeemed code, never expires; re-sealed whole on redeem and delete (bot
+//                                  token only). ~80 bytes a link: 8 MB at 100,000 links. Split it before that.
+//   api   kill list (JSON)         operator token only
+//   api   status / link status     one master's positions and keys
+//   vault addUsed                  the last used shard, <= USED_SHARD 1,024 entries (~45 KB) per approval
+//   run   persist()                JSON of EVERY master's runner state, on /agents/active, /mandate and a brake
+//                                  change: O(funded masters). An estimate: 0.5 KB a master, ~5 MB at 10,000.
+//                                  Not split per master yet; do it before 10,000 funded masters.
+//
+//  Timers and start-up (never inside a request). Timer work is batched and gives the event loop back.
+//   vault drain (every minute)     the whole expired backlog, 64 a batch, a pause between batches
+//   vault forgetExpired (hourly)   reads every approved record, a pause every 1,024 and after each one forgotten;
+//                                  leaves a record that changed after it was read
+//   run   tick                     every funded master, awaiting venue I/O for each
+//   vault open (start)             reads every used shard and every master blob, sorts pending. Measured: 24,000
+//                                  masters with a request open in ~0.1 s in memory; on disk add one small file read
+//                                  each. Worst after an attack: 138,000 blobs, most deleted during that same open.
+//
+//  Known gap, not closed here: rhc-spot. Its activation is posted nowhere, so where rhc-spot is listed in
+//  ENCLAVE_VENUES a stranger's /agents + /agents/active counts as an approved agent at no cost: it adds two permanent
+//  used entries and one runner state, which turns the "funded" lines above (persist(), the used set) into
+//  stranger-grown ones at up to newMastersPerHour. The shipped venue list is hl-tradexyz,arcus. Do not enable
+//  rhc-spot on a public enclave until its activation checks the on-chain policy.
 const MAX_KEYS = 200_000;
 
 interface Win { n: number; resetAt: number }
-interface WinClass { m: Map<string, Win>; nextPrune: number }
+/** Insertion order is the order the windows were opened (a renewed window moves to the back). */
+interface WinClass { m: Map<string, Win> }
+/** Todo 33: the most expired windows one call removes from a full class. A call adds at most one window, so this
+ *  keeps up with any rate of new keys while no request ever walks the table. */
+export const PRUNE_BATCH = 64;
 
 export class Windows {
   private global = new Map<string, Win>();
@@ -178,16 +239,20 @@ export class Windows {
     if (i < 0) return undefined;
     const name = key.slice(0, i);
     let c = this.classes.get(name);
-    if (!c && create) { c = { m: new Map(), nextPrune: Infinity }; this.classes.set(name, c); }
+    if (!c && create) { c = { m: new Map() }; this.classes.set(name, c); }
     return c;
   }
-  /** True when the class can hold one more key. Scans (and drops expired windows only) at most once per expiry. */
+  /** True when the class can hold one more key. Todo 33: never a scan. A full class drops EXPIRED windows from its
+   *  front only, at most PRUNE_BATCH a call, and stops at the first live one. Every class is used with one window
+   *  length, so its front is its earliest expiry; were a class ever mixed, a live window at the front would only
+   *  delay the pruning behind it (new keys refused a little longer), never drop a live limit. */
   private room(c: WinClass, now: number): boolean {
     if (c.m.size < this.maxKeys) return true;
-    if (now < c.nextPrune) return false;
-    let next = Infinity;
-    for (const [k, w] of c.m) { if (w.resetAt <= now) c.m.delete(k); else if (w.resetAt < next) next = w.resetAt; }
-    c.nextPrune = next;
+    let n = 0;
+    for (const [k, w] of c.m) {
+      if (n++ >= PRUNE_BATCH || w.resetAt > now) break;
+      c.m.delete(k);
+    }
     return c.m.size < this.maxKeys;
   }
   /** Counts one hit; false (and not counted) when `key` already used `max` in its window, or when it is a new key
@@ -197,9 +262,9 @@ export class Windows {
     let w = m.get(key);
     if (!w || w.resetAt <= now) {
       if (!w && c && !this.room(c, now)) { this.refusedNew++; return false; }
+      if (w && c) c.m.delete(key); // a renewed window goes to the back, so the front stays the earliest expiry
       w = { n: 0, resetAt: now + windowMs };
       m.set(key, w);
-      if (c && w.resetAt < c.nextPrune) c.nextPrune = w.resetAt;
     }
     if (w.n >= max) return false;
     w.n++;

@@ -23,6 +23,14 @@ Format: a section per milestone, newest first.
 - `.gitleaks.toml`: exact-value allowlist for public token addresses in listings and recorded quote fixtures.
 
 ### Changed
+- Enclave: no request walks state a stranger can grow (todo 33, IND8-1). The vault's clean-up of replaced agent
+  requests removed all of them in one call, each with a scan of every pending request, so 12,000 replaced requests
+  blocked the next request for 21 s; it now removes at most 32 a call in constant time each (0.9 ms in the same
+  test). The same audit bounded four more walks: the replay set, pending approvals, staged request keys and full rate
+  tables are pruned from the front, at most 64 entries a request. The minute timer drains its backlog in small
+  batches, and the hourly forget no longer deletes a key that was renewed while it ran. The list of every loop a
+  request can reach, with sizes, is in `app/src/enclave/limits.ts` ("Complexity audit"); SECURITY.md risk 11 points
+  to it and names the open `rhc-spot` gap.
 - Enclave vault and rate windows are bounded (todo 32, IND7-1). The vault no longer seals one whole index on every
   change: each master has its own small sealed record and approved addresses go to append-only sealed lists, so a write
   costs the same at any size. An unapproved agent request and its sealed key are deleted 20 minutes after it was made,

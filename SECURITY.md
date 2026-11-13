@@ -91,6 +91,15 @@ contract, the steps to reproduce and the impact. We will acknowledge the report 
      is what stops an address from ever being issued twice, so it is kept for good; only owners of funded,
      venue-approved accounts can add to it. An address that was requested but never approved is not kept after its
      request expires: its key never signed anything and is deleted with it.
+   - Work per request: nothing a stranger can grow is walked by a request. Expired entries leave from the front of
+     each list, at most 64 a request (32 for the vault), and the once-a-minute clean-up works in small batches with
+     the event loop given back between them. The full list of loops, their worst sizes and who controls each is the
+     "Complexity audit" comment in `app/src/enclave/limits.ts`. Two writes still grow with the number of funded,
+     venue-approved users (the runner's state file and the Telegram link index); both are listed there with sizes.
+   - Not covered: the `rhc-spot` venue has no venue-side approval, so with it enabled an agent counts as approved at
+     no cost and the "funded accounts only" bounds above do not hold. It is off in the shipped configuration
+     (`ENCLAVE_VENUES=hl-tradexyz,arcus`) and must stay off on a public enclave until its activation checks the
+     on-chain policy.
 
 ## Contacts and monitoring
 

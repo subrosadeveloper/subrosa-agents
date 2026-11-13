@@ -72,7 +72,7 @@ export async function start(env: Record<string, string | undefined> = process.en
     upkeepBusy = true;
     try {
       const t = clock();
-      await vault.sweep(t, PENDING_TTL_MS, 1024);
+      await vault.drain(t, PENDING_TTL_MS); // todo 33: the whole backlog, in small batches with the event loop given back between them
       if (t - lastForget >= 3_600_000) { lastForget = t; await vault.forgetExpired(t, AGENT_FORGET_GRACE_MS, (m) => !!runner.master(m)); }
     } catch { console.log("vault upkeep failed"); } finally { upkeepBusy = false; }
   }, 60_000);

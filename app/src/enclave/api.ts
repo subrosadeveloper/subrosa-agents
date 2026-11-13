@@ -14,7 +14,7 @@ import type { Network } from "../mandate/markets";
 import { buildApproval, MAX_AGENT_DAYS } from "../venues/hyperliquid";
 import { keyRequest } from "../venues/arcus";
 import { sha256Hex } from "./canon";
-import { clientIp, DEFAULT_LIMITS, net48, PENDING_SWEEP_GRACE_MS, Windows, type ApiLimits } from "./limits";
+import { clientIp, DEFAULT_LIMITS, net48, PENDING_SWEEP_GRACE_MS, PRUNE_BATCH, Windows, type ApiLimits } from "./limits";
 import { regionMiddleware, type RegionConfig } from "../region";
 import { EXPIRY_WARN_MS, type Runner } from "./runner";
 import { cors } from "../cors";
@@ -117,9 +117,14 @@ export async function sealTokenHashes(sealer: Sealer, env: { operator?: string; 
 
 export function buildApi(d: ApiDeps): Hono {
   const now = d.now;
-  const seen = new Map<string, number>(); // signature -> expiry
-  let lastPrune = 0;
-  const pending = new Map<string, { venue: AgentVenue; body: unknown; validUntilMs: number; typedData: unknown; atMs: number }>();
+  // Todo 33: every map below that a stranger's request can add to is kept in expiry order (an entry is written at
+  // the back with a lifetime fixed for its map), and is pruned from the FRONT only, at most PRUNE_BATCH entries a
+  // request, stopping at the first live one. A request adds at most one entry to each, so pruning always keeps up
+  // and no request walks a map. The table of every such path is in limits.ts ("Complexity audit").
+  const seen = new Map<string, number>(); // signature -> expiry; insertion order is expiry order
+  type PendingApproval = { venue: AgentVenue; body: unknown; validUntilMs: number; typedData: unknown; atMs: number };
+  const pending = new Map<string, PendingApproval>(); // insertion order is age order (a re-request moves to the back)
+  const setPending = (k: string, v: PendingApproval) => { pending.delete(k); pending.set(k, v); };
   const lim: ApiLimits = { ...DEFAULT_LIMITS, ...d.limits };
   const win = new Windows();
   const ipOf = (c: Context): string => {
@@ -262,7 +267,8 @@ export function buildApi(d: ApiDeps): Hono {
   const setReqKey = async (m: string, hex: string, t: number): Promise<RequestKeyState> => {
     const key = Buffer.from(hex.slice(2), "hex");
     const keys = await reqKeys();
-    for (const [k, v] of staged) { if (t - v.atMs <= lim.pendingTtlMs) break; staged.delete(k); }
+    let cut = 0;
+    for (const [k, v] of staged) { if (cut++ >= PRUNE_BATCH || t - v.atMs <= lim.pendingTtlMs) break; staged.delete(k); }
     if (slotUntil(m, t) > 0) { const r = arm(keys, m, key, t); await sealing; return r; }
     staged.delete(m); staged.set(m, { key, atMs: t });
     // no live agent yet: nothing is armed. Say now whether a slot would be free, so the page never has to guess.
@@ -441,9 +447,11 @@ export function buildApi(d: ApiDeps): Hono {
     // one reserves only that master's own failure budget (EV-1s) and reads no budget anyone else can spend.
     const reqKey = c.get("reqKey" as never) as Buffer | undefined;
     if (reqKey && !macOk(reqKey, `${msg}\n${sig}`, c.req.header("x-subrosa-mac") ?? "")) return unauthorized(c);
-    // r2-enclave-01: prune at most once a second, so a flood of fresh signatures does not make every request O(seen)
-    if (t - lastPrune >= 1000) { lastPrune = t; for (const [s, exp] of seen) if (exp < t) seen.delete(s); }
-    else { const e = seen.get(sig); if (e !== undefined && e < t) seen.delete(sig); }
+    // r2-enclave-01, todo 33: no request is O(seen). Expired signatures leave from the front, a bounded number a
+    // request; this request's own signature is checked by itself, so a stale entry never refuses it.
+    let cut = 0;
+    for (const [s, exp] of seen) { if (cut++ >= PRUNE_BATCH || exp >= t) break; seen.delete(s); }
+    const e = seen.get(sig); if (e !== undefined && e < t) seen.delete(sig);
     // EV-3: a canonical signature has exactly one spelling, so this key cannot be dodged by rewriting v or s
     if (seen.has(sig)) return unauthorized(c);
     // r2-enclave-04: bounds count signed requests only, so unsigned junk cannot fill them. Behind the dstack gateway
@@ -487,7 +495,10 @@ export function buildApi(d: ApiDeps): Hono {
       }
     }
     if (seen.has(sig)) return reserved || reqKey ? c.json({ error: "unauthorized" }, 401) : (isLive ? limited(c) : unauthorized(c));
-    seen.set(sig, ts + 2 * AUTH_WINDOW_MS); // held across the recovery, so a concurrent copy cannot pass the check too
+    // held across the recovery, so a concurrent copy cannot pass the check too. Kept until 2 windows from NOW: the
+    // signature stops being accepted at ts + 1 window and ts is at most 1 window ahead, so this always outlasts it,
+    // and expiry follows insertion order (todo 33)
+    seen.set(sig, now() + 2 * AUTH_WINDOW_MS);
     let who = "";
     try { who = await recover({ message: msg, signature: sig as `0x${string}` }); } catch { who = ""; }
     if (who.toLowerCase() !== m) {
@@ -515,7 +526,8 @@ export function buildApi(d: ApiDeps): Hono {
     // todo 25: the request key rides inside this signed call (set, or rotated by a renewal); never echoed back
     if (b.reqKey !== undefined && (typeof b.reqKey !== "string" || !REQ_KEY_RE.test(b.reqKey) || /^0x0+$/.test(b.reqKey))) return c.json({ error: "bad_req_key" }, 400);
     const t = now(), ip = ipOf(c);
-    for (const [k, v] of pending) if (t - v.atMs > lim.pendingTtlMs) pending.delete(k);
+    let cut = 0; // todo 33: oldest first, a bounded number a request (was a walk of every pending approval)
+    for (const [k, v] of pending) { if (cut++ >= PRUNE_BATCH || t - v.atMs <= lim.pendingTtlMs) break; pending.delete(k); }
     // todo 32: expired requests leave the vault here (a bounded number of small writes), before a new one is added.
     // What can be pending at once is bounded by the pre-auth budget every request of a master with no live agent
     // has already drawn on to get here (preAuthGlobalPerMin, limits.ts "Vault records").
@@ -535,20 +547,20 @@ export function buildApi(d: ApiDeps): Hono {
       const accountIndex = b.accountIndex === undefined ? 1 : b.accountIndex;
       const { publicKeyHex } = await d.vault.newEd25519Agent(master, "arcus", t, accountIndex);
       const req = keyRequest(master, publicKeyHex, accountIndex, t, MAX_AGENT_DAYS, d.network);
-      pending.set(`${master}|arcus`, { venue, body: req.body, validUntilMs: req.body.validUntil as number, typedData: req.typedData, atMs: t });
+      setPending(`${master}|arcus`, { venue, body: req.body, validUntilMs: req.body.validUntil as number, typedData: req.typedData, atMs: t });
       await d.vault.setPendingExpiry(master, "arcus", req.body.validUntil as number);
       return c.json(json({ publicKeyHex, typedData: req.typedData, ...rk }));
     }
     const { address } = await d.vault.newEvmAgent(master, venue, t);
     if (venue === "rhc-spot") {
       // the vault policy that names this agent is opened by the user's own wallet on chain (sdk openTypedData)
-      pending.set(`${master}|rhc-spot`, { venue, body: null, validUntilMs: t + MAX_AGENT_DAYS * 86_400_000, typedData: null, atMs: t });
+      setPending(`${master}|rhc-spot`, { venue, body: null, validUntilMs: t + MAX_AGENT_DAYS * 86_400_000, typedData: null, atMs: t });
       return c.json({ agentAddress: address, typedData: null, ...rk });
     }
     // the vault already guaranteed freshness against its used set and holds this address as pending; the address and
     // the master join the permanent sealed set when the approval is accepted (vault.activate), not here (todo 32)
     const ap = buildApproval(master, address, t, MAX_AGENT_DAYS, { net: d.network, used: { has: () => false, add: () => {} } });
-    pending.set(`${master}|${venue}`, { venue, body: ap.action, validUntilMs: ap.validUntilMs, typedData: ap.typedData, atMs: t });
+    setPending(`${master}|${venue}`, { venue, body: ap.action, validUntilMs: ap.validUntilMs, typedData: ap.typedData, atMs: t });
     await d.vault.setPendingExpiry(master, venue, ap.validUntilMs);
     return c.json(json({ agentAddress: address, typedData: ap.typedData, ...rk }));
   });
@@ -650,7 +662,8 @@ export function buildApi(d: ApiDeps): Hono {
     if (!win.take(`tg-link|${master}`, lim.tgLinksPerMasterPerHour, HOUR, t)) return limited(c);
     const old = codeOf.get(master);
     if (old) dropCode(old);
-    if (codes.size >= MAX_LIVE_LINK_CODES) for (const [k, v] of codes) if (v.expMs < t) dropCode(k);
+    // todo 33: codes all live LINK_CODE_MS, so insertion order is expiry order: expired ones leave from the front
+    if (codes.size >= MAX_LIVE_LINK_CODES) { let cut = 0; for (const [k, v] of codes) { if (cut++ >= PRUNE_BATCH || v.expMs >= t) break; dropCode(k); } }
     if (codes.size >= MAX_LIVE_LINK_CODES) return limited(c);
     const code = newLinkCode();
     codes.set(code, { master, expMs: t + LINK_CODE_MS });
