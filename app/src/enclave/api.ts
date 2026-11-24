@@ -31,7 +31,7 @@ import { EXPIRY_WARN_MS, type Runner } from "./runner";
 import { cors } from "../cors";
 import { parseBody, ROUTES, type Bodies, type Route } from "./schema";
 import { fromUtf8, utf8, type Sealer } from "./sealer";
-import { Bucket, RING_SIZE, TICKET_SKEW_MS, TICKET_TTL_MS, type Seat } from "./seats";
+import { Bucket, TICKET_SKEW_MS, TICKET_TTL_MS, type Seat } from "./seats";
 import type { AgentVenue, KeyVault } from "./vault";
 
 export { AUTH_WINDOW_MS };
@@ -198,12 +198,9 @@ export function buildApi(d: ApiDeps): Hono {
     // has already retried. The seat's generation moves on, so this request (it names the old one) never passes.
     if (ts - t > AUTH_WINDOW_MS) { seat.gen++; return "stale"; }
     if (t - ts > AUTH_WINDOW_MS || ts <= startFloor || ts <= seat.floor) return "stale";
-    const ring = (seat.ring ??= []), tag = `${ts}:${mac.slice(0, 16)}`;
-    work("loop", ring.length);
-    if (ring.includes(tag)) return "no";
-    ring.push(tag);
-    if (ring.length > RING_SIZE) { const old = Number(ring.shift()!.split(":")[0]); if (old > seat.floor) seat.floor = old; }
-    return "ok";
+    work("loop", seat.ringN);
+    // the tag is the MAC's first 32 bits; the ring holds numbers, not strings
+    return seat.once(ts, parseInt(mac.slice(0, 8), 16)) ? "ok" : "no";
   };
 
   // ---- admission: the one step in front of every master route ----

@@ -49,6 +49,26 @@ describe("derived agent keys and tickets", () => {
 });
 
 describe("the seat record", () => {
+  test("the replay ring is a fixed 768 bytes: a pair is accepted once, the 65th pushes the oldest out and raises the floor to its ts", async () => {
+    const st = await SeatStore.open(new MemorySealer(ROOT), { nowMs: T0 });
+    const s = st.admit("0x" + "00".repeat(19) + "0a", "hl-tradexyz", { t: T0, id: "0x" + "12".repeat(20), validUntilMs: T0 + 30 * DAY }, Buffer.alloc(32, 1), T0);
+    expect(T0).toBeGreaterThan(2 ** 32); // both halves of the ts are in play
+    expect(s.once(T0 + 1, 7)).toBe(true);
+    expect(s.once(T0 + 1, 7)).toBe(false); // the same pair: a replay
+    expect(s.once(T0 + 1, 8)).toBe(true); // the same ts, another request
+    expect(s.once(T0 + 1 + 2 ** 32, 7)).toBe(true); // the same low word, another ts
+    expect([s.ringN, s.floor]).toEqual([3, 0]);
+    for (let k = 0; k < 61; k++) expect(s.once(T0 + 10 + k, k)).toBe(true);
+    expect([s.ringN, s.floor]).toEqual([64, 0]);
+    expect(s.once(T0 + 100, 1)).toBe(true); // the oldest (T0 + 1, 7) leaves
+    expect([s.ringN, s.floor]).toEqual([64, T0 + 1]);
+    expect(s.once(T0 + 101, 1)).toBe(true); // (T0 + 1, 8) leaves: the floor does not move back
+    expect(s.once(T0 + 102, 1)).toBe(true); // (T0 + 1 + 2^32, 7) leaves: the floor is the largest ts ever dropped
+    expect(s.floor).toBe(T0 + 1 + 2 ** 32);
+    expect(s.once(T0 + 100, 1)).toBe(false); // still in the ring
+    for (let k = 0; k < 500; k++) s.once(T0 + 1_000 + k, k);
+    expect(s.ringN).toBe(64);
+  });
   test("a seat with all three venues seals well under its 1,024-byte cap, and survives a restart exactly", async () => {
     const sealer = new CountingSealer(ROOT);
     const st = await SeatStore.open(sealer, { nowMs: T0 });

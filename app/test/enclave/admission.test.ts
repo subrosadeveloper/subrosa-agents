@@ -318,7 +318,7 @@ describe("the owner path", () => {
     const again = await send(t1); // long out of the ring: the floor refuses it
     expect(again.status).toBe(401);
     expect(((await again.json()) as any).error).toBe("stale_ts");
-    expect(w.env.vault.seats.get(o.u.address.toLowerCase())!.ring!.length).toBe(64);
+    expect(w.env.vault.seats.get(o.u.address.toLowerCase())!.ringN).toBe(64);
     // a different body at the same ts is a different request
     const t2 = ++w.t;
     expect((await own(w, o.u, o.key, "POST", "reduce-only", { on: true }, { ts: t2 })).status).toBe(200);

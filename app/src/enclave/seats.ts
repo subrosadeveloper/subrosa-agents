@@ -66,8 +66,12 @@ export class Seat {
   venues: Partial<Record<SeatVenue, VenueSeat>> = {};
   // limits: heap only, made full at a restart
   readonly req: Bucket; readonly write: Bucket; readonly ask: Bucket; readonly act: Bucket; readonly tg: Bucket;
-  /** Replay ring: the last RING_SIZE accepted (ts, tag) pairs, made on first use. */
-  ring: string[] | null = null;
+  /** Replay ring: the last RING_SIZE accepted (ts, tag) pairs, made on first use. One flat array of 3 x RING_SIZE
+   *  32-bit words (ts high, ts low, tag: 768 bytes), never a list of strings: its size is fixed whatever the owner sends. */
+  private ring: Uint32Array | null = null;
+  private ringAt = 0;
+  /** Pairs in the ring (at most RING_SIZE): what one replay check compares. */
+  ringN = 0;
   /** No request with ts at or below this is accepted (the newest ts the ring has dropped). */
   floor = 0;
   /** Part of the epoch owner requests name; moves on when a correctly keyed request is refused for a timestamp ahead
@@ -82,6 +86,23 @@ export class Seat {
     this.ask = new Bucket(lim.renewalsPerDay, lim.renewalsPerDay / 86_400_000, nowMs);
     this.act = new Bucket(lim.renewalsPerDay, lim.renewalsPerDay / 86_400_000, nowMs);
     this.tg = new Bucket(lim.tgLinksPerHour, lim.tgLinksPerHour / 3_600_000, nowMs);
+  }
+  /** Records an accepted request's (ts, tag). False when the pair is already in the ring: a replay, nothing changes.
+   *  When the ring is full the oldest pair leaves and the floor rises to its ts. `tag` is 32 bits of the MAC. */
+  once(ts: number, tag: number): boolean {
+    const r = (this.ring ??= new Uint32Array(RING_SIZE * 3));
+    const hi = Math.floor(ts / 0x1_0000_0000), lo = ts >>> 0, tg = tag >>> 0;
+    for (let i = 0; i < this.ringN; i++) if (r[3 * i + 1] === lo && r[3 * i + 2] === tg && r[3 * i] === hi) return false;
+    let i = this.ringN;
+    if (i < RING_SIZE) this.ringN++;
+    else {
+      i = this.ringAt;
+      const old = r[3 * i]! * 0x1_0000_0000 + r[3 * i + 1]!;
+      if (old > this.floor) this.floor = old;
+      this.ringAt = (i + 1) % RING_SIZE;
+    }
+    r[3 * i] = hi; r[3 * i + 1] = lo; r[3 * i + 2] = tg;
+    return true;
   }
   /** A seat serialises to its public side only: never the request key. */
   toJSON(): unknown { return { master: this.master, createdMs: this.createdMs, venues: this.venues }; }
