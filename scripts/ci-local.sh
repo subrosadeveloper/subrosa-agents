@@ -28,6 +28,8 @@ step sdk-test       sdk       bun run test
 step sdk-tsc        sdk       bunx tsc --noEmit
 step app-install    app       bun install --frozen-lockfile
 step app-test       app       bun test
+# the admission model, P1 to P6 after every step: 200 seeds x 2,000 steps (app-test above runs its default 20 seeds)
+step app-admission  app       env ADMISSION_MODEL=enforce ADMISSION_MODEL_SEEDS=200 ADMISSION_MODEL_STEPS=2000 bun test ./test/enclave/admission-model.test.ts
 step app-tsc        app       bunx tsc --noEmit
 step web-install    web       bun install --frozen-lockfile
 step web-vitest     web       bunx vitest run

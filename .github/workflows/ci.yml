@@ -75,6 +75,8 @@ jobs:
         working-directory: app
       - run: bun test
         working-directory: app
+      - run: ADMISSION_MODEL=enforce ADMISSION_MODEL_SEEDS=200 ADMISSION_MODEL_STEPS=2000 bun test ./test/enclave/admission-model.test.ts
+        working-directory: app
       - run: bunx tsc --noEmit
         working-directory: app
 
