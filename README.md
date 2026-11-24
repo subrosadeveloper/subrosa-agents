@@ -178,11 +178,17 @@ stock recording names another app); what the check proves is the chain from sour
 the fields of a quote, and that the script reads a quote correctly.
 
 The smoke test uses a fresh throwaway wallet per run, kept in `~/.subrosa/enclave-test/sim` (mode 600, never printed),
-and sends nothing to any chain or venue: health, a signed `/agents` call that creates an agent key in the sealed vault
-and stages the request key (it is in force only once a venue has approved an agent, which this test never asks for),
-the same call with and without the request MAC, the brake, the signed status read, and a container restart to show the
-sealed agent key record comes back. The enclave serves no statements; those come from the
-statements service.
+and sends nothing to any chain or venue, so its wallet never gets a seat (a seat needs a venue to accept an agent
+approval). It checks what a master with no seat can see: health; a signed `/agents` call that derives an agent key and
+answers the approval and a ticket, storing nothing; that a forged ticket and a wrong approval are refused before any
+venue call; that the brake, status, mandate and Telegram link routes answer 401 without a seat; and, after a container
+restart, that a ticket from before it is still the enclave's own (the root the keys derive from comes from the key
+service, not from a file). The enclave serves no statements; those come from the statements service.
+
+Venues the enclave gives a seat for: `hl-tradexyz` (Hyperliquid, the trade.xyz dex) and `arcus`. `rhc-spot`, the
+vault's policy agent on Robinhood Chain, yields no seat: nothing confirms its approval yet (an on-chain read of the
+vault policy is not wired), so its activation is refused and it is left out of `ENCLAVE_VENUES` by default. See
+SECURITY.md, accepted risk 11.
 
 Left for a real TDX host (nothing here is a claim about one):
 

@@ -10,15 +10,23 @@
 //
 // No bound here is keyed by an IP address: addresses are free. The IP helpers below serve the region gate only.
 //
-// State (what exists, who can grow it, what a request walks):
-//   seat/<master>      sealed + heap. <= 1,024 bytes sealed (records.ts throws above it); N <= N_MAX records. Grown
-//                      only by a master whose approval a venue accepted, and only its own. A change seals this one.
-//   seat limits, ring  heap, fields of the seat. Ring: 64 (ts, tag) pairs, at most 64 compares a request.
-//   runner/<master>    sealed + heap. <= 4,096 bytes sealed. A change seals this one record.
-//   newcomer bucket, relay bucket, seat count, one alert timer: four numbers.
+// State (what exists, who can grow it, what a request walks). N = seats, N <= N_MAX (10,000 by default).
+//   seat/<master>      sealed + heap. <= 1,024 bytes sealed, AEAD overhead included (records.ts throws above it); N
+//                      records. Grown only by a master whose approval a venue accepted, and only its own. A change
+//                      seals this one record. Measured: 426 bytes each, 4.06 MB at 10,000 (bound 10 MB).
+//   seat limits, ring  heap, fields of the seat. Five buckets and the replay ring: 64 (ts, tag) pairs in one
+//                      768-byte array, at most 64 compares a request, and a floor. Measured: 1,910 bytes of heap a
+//                      seat with two agents and a full ring, 18.2 MB at 10,000 (bound 2 KB a seat, 20 MB).
+//   runner/<master>    sealed + heap: the core (mandate, brake, limits). <= 4,096 bytes sealed. What an owner's
+//                      request changes is this one record. Measured: 482 bytes (bound 40 MB at 10,000).
+//   book/<master>      sealed + heap: positions and orders. <= 32,768 bytes sealed. Written by the runner's tick
+//                      only, never by a request. Measured: 6,134 bytes for a master trading 7 symbols.
+//   newcomer bucket, relay bucket, seat count, two alert timers: numbers.
 //   tickets            0 bytes in the enclave; the client carries them (10 min, one HMAC to check).
+//   link codes         heap: one live code per seat (10 minutes); a mint seals nothing.
 //   Stranger-grown heap and sealed bytes: zero, apart from the request being served (<= bodyMaxBytes).
 //   Timer, never inside a request: the reaper, once a minute, at most 256 seats a run from a saved cursor.
+//   open() lists and unseals the N seat records. Measured: 269 ms at 10,000 seats on the file sealer (budget 2 s).
 //
 // Work per request (signature recoveries + key derivations | loop iterations | bytes sealed | venue calls):
 //   owner, any route but renewal     0 | ring 64, venues 3, own positions | 0 or one record <= 4 KB | 0
@@ -27,7 +35,30 @@
 //   newcomer /agents/active          3 | 0 | <= 1 KB + one runner record | 1
 //   refused on the owner path (bad MAC, replay, empty bucket, bad ticket)   0 | ring | 0 | 0
 //   refused newcomer                 at most what it paid for in units
-// Per minute: newcomerUnitsPerMin + N_MAX x renewalsPerDay x 3 / 1,440 (workWorstCase below).
+// Per minute: newcomerUnitsPerMin + N_MAX x renewalsPerDay x 3 / 1,440 (workWorstCase below) = 6,084 = 4.5% of one
+// core. Measured: strangers sending valid signatures as fast as the bucket allows caused 6,090 in the minute that
+// starts with a full burst (bound 100 + 6,000). An owner's brake and status together took 27.6 ms at worst while
+// strangers spent the whole 100-unit burst (budget 100 ms each).
+// The measurements are printed by test/enclave/seats.bound.test.ts and seats.test.ts (Apple M-series, bun 1.4).
+//
+// Complexity audit: every loop a request can reach, its largest size, and who controls that size.
+//   | Where (api.ts unless named)             | Loop over                         | Largest      | Controlled by            |
+//   | admission: body reader                  | chunks of the body                | 8 KB + 1 chunk | the sender, capped      |
+//   | admission: route and venue lookups      | ROUTES (6), allowed venues (3)    | 6            | the code                 |
+//   | schema.ts: parseBody                    | keys of the body object           | 8 KB of JSON | the sender, capped; closed key set |
+//   | owner check: Seat.once (seats.ts)       | the seat's replay ring            | 64           | the seat's key holder    |
+//   | status, link status: keys and expiries  | this master's agents              | 3 venues     | the code                 |
+//   | status, link status: positions          | this master's own positions       | venues x listed markets | the owner's mandate; the market list |
+//   | tg-link: expired codes from the front   | link codes                        | 4 a request  | the code                 |
+//   | mandate: parseMandate (mandate/)        | the mandate's own lists           | 8 KB of JSON | the owner, capped        |
+//   | reduce-only, mandate: one seal          | bytes of runner/<master>          | 4,096        | the writer's cap         |
+//   | agents/active: one seal                 | bytes of seat/<master>            | 1,024        | the writer's cap         |
+//   No request loops over seats, masters, tickets, link codes of other seats or anything a stranger can add to.
+//   Outside requests: the reaper (256 seats a run, 32 a batch, then the event loop is given back); the runner's
+//   tick (every seat with a mandate, one at a time, on its own timer); open() at start (N records).
+//   Two single files still grow with use and are rewritten whole. Neither is reachable from a master's route:
+//   links/index (one entry per Telegram link, written by the bot's routes under the bot token) and config/kill
+//   (one entry per master the operator braked, written by the operator's route).
 import { inRange } from "../region";
 
 export interface ApiLimits {

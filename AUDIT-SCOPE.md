@@ -75,10 +75,13 @@ Keys held by the enclave are trade-only on every venue. The relayer pays gas for
 - `app/src/enclave/engine.ts`
 - `app/src/enclave/limits.ts`
 - `app/src/enclave/main.ts`
+- `app/src/enclave/records.ts`
 - `app/src/enclave/replay.ts`
 - `app/src/enclave/runner.ts`
+- `app/src/enclave/schema.ts`
 - `app/src/enclave/sealer-dev.ts`
 - `app/src/enclave/sealer.ts`
+- `app/src/enclave/seats.ts`
 - `app/src/enclave/vault.ts`
 - `app/src/mandate/index.ts`
 - `app/src/mandate/keccak.ts`
