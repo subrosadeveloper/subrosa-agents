@@ -1,25 +1,40 @@
 // Pure mapping from the services' and the chain's answers to the page state (todo 29). No I/O here, so every rule is
 // testable without a wallet, a chain or a service.
-import type { RequestKeyState, Statement, VenueKey } from "../types";
+import type { ServiceState, Statement, VenueKey } from "../types";
 
 export interface StatusKey { venue: string; state: "pending" | "active" | "expired"; validUntilMs: number | null; expiresSoon: boolean }
 
 const VENUE_NAME: Record<string, VenueKey["venue"]> = { "hl-tradexyz": "Hyperliquid (trade.xyz)", arcus: "Arcus" };
 
-const REQUEST_KEY_STATES: readonly string[] = ["armed", "pending", "not-armed", "none"];
-/** Every key the enclave holds for this account; rhc-spot is a vault policy agent, not a venue key, and is not listed.
- *  `requestKey` is the status reply's own field (todo 30); it is attached to active keys only, and only a known value. */
-export function keysFromStatus(account: number, keys: StatusKey[] | undefined, requestKey?: unknown): VenueKey[] {
-  const rk = typeof requestKey === "string" && REQUEST_KEY_STATES.includes(requestKey) ? (requestKey as RequestKeyState) : undefined;
+/** Every key the enclave holds for this account; rhc-spot is a vault policy agent, not a venue key, and is not listed. */
+export function keysFromStatus(account: number, keys: StatusKey[] | undefined): VenueKey[] {
   const out: VenueKey[] = [];
   for (const k of keys ?? []) {
     const venue = VENUE_NAME[k.venue];
     if (!venue) continue;
-    out.push({ id: `${account}-${k.venue}`, venue, account, scope: "", expiresAtMs: k.state === "pending" ? null : k.validUntilMs, status: k.state, expiresSoon: k.expiresSoon,
-      ...(rk && k.state === "active" ? { requestKey: rk } : {}) });
+    out.push({ id: `${account}-${k.venue}`, venue, account, scope: "", expiresAtMs: k.state === "pending" ? null : k.validUntilMs, status: k.state, expiresSoon: k.expiresSoon });
   }
   return out;
 }
+
+/** The service's answer to a status or approval call, as a state the pages can say in plain words. `status` is the
+ *  HTTP status (null: no answer at all), `code` the error code beside it. */
+export function serviceStateOf(status: number | null, code?: string): ServiceState {
+  if (status === null) return "down";
+  if (status >= 200 && status < 300) return "seat";
+  if (status === 401) return "none"; // a master with no seat is answered 401 on every route but the two approval calls
+  if (status === 503 && code === "at_capacity") return "full";
+  if (status === 429) return "busy";
+  return "down";
+}
+/** One sentence per state. Used by Status and Agents; nothing here promises an outcome. */
+export const SERVICE_COPY: Record<ServiceState, string> = {
+  seat: "This account has a place on the service. Its brake and status requests are counted against its own allowance only.",
+  none: "No place yet. An account gets one when a venue accepts its agent key.",
+  full: "The service is full, so it cannot take a new account right now. Nothing was approved or stored. Accounts that already have a place are unaffected, and Exit does not depend on this.",
+  busy: "The service is holding back new accounts for a moment. Nothing was approved or stored. Try again in a minute. Exit does not depend on this.",
+  down: "The service did not answer. Exit does not depend on it.",
+};
 
 export interface CheckedStatement { day: string; proofOk: boolean }
 

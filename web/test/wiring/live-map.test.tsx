@@ -1,12 +1,12 @@
 // Todo 29 (web flow gaps found while recording the demo videos): the pure mapping from service and chain reads to the
 // page state, and the pages that render it.
-import { fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { App } from "../../src/App";
 import { mocks } from "../../src/mocks";
 import { ActionsContext, type Actions } from "../../src/wiring/actions";
-import { keysFromStatus, statementRows } from "../../src/wiring/live-map";
+import { keysFromStatus, serviceStateOf, statementRows, SERVICE_COPY } from "../../src/wiring/live-map";
 
 const DAY = 86_400_000, NOW = mocks.connected.nowMs;
 
@@ -76,24 +76,44 @@ describe("todo 29 gap 3: a verified statement reads verified", () => {
   });
 });
 
-describe("todo 30: the request key state is shown as the enclave reports it", () => {
+describe("seats: the service's state is said in plain words, and the old request key field is gone", () => {
   const active = { venue: "hl-tradexyz", state: "active" as const, validUntilMs: NOW + 30 * DAY, expiresSoon: false };
-  it("maps status.requestKey onto active keys only, and ignores a value it does not know", () => {
-    expect(keysFromStatus(0, [active, { ...active, venue: "arcus", state: "pending" }], "not-armed").map((k) => k.requestKey)).toEqual(["not-armed", undefined]);
-    expect(keysFromStatus(0, [active], "armed")[0].requestKey).toBe("armed");
-    expect(keysFromStatus(0, [active], "something-else")[0].requestKey).toBeUndefined();
-    expect(keysFromStatus(0, [active])[0].requestKey).toBeUndefined();
+  it("a key carries no request key state, whatever the status reply holds", () => {
+    const k = keysFromStatus(0, [active])[0];
+    expect(Object.keys(k).sort()).toEqual(["account", "expiresAtMs", "expiresSoon", "id", "scope", "status", "venue"]);
   });
-  it("the Agents page says not-armed in plain words on that key's card, and armed on the other", () => {
-    page("/agents", mocks.keyNotArmed);
-    const hl = card("Hyperliquid (trade.xyz)"), arcus = card("Arcus");
-    expect(hl.querySelector('[role="status"]')?.textContent).toContain("Request key: not-armed");
-    expect(hl.textContent).toContain("nothing about your exit changes");
-    expect(arcus.textContent).toContain("Request key: armed");
-    expect(arcus.querySelector('[role="status"]')).toBeNull();
+  it("maps the service's answers: 2xx is a seat, 401 none, 503 at_capacity full, 429 busy, anything else down", () => {
+    expect(serviceStateOf(200)).toBe("seat");
+    expect(serviceStateOf(401, "unauthorized")).toBe("none");
+    expect(serviceStateOf(503, "at_capacity")).toBe("full");
+    expect(serviceStateOf(503, "internal")).toBe("down");
+    expect(serviceStateOf(429, "rate_limited")).toBe("busy");
+    expect(serviceStateOf(null)).toBe("down");
+    expect(serviceStateOf(500, "internal")).toBe("down");
   });
-  it("says nothing about the request key when the enclave reported none", () => {
-    page("/agents", mocks.connected);
-    expect(document.body.textContent).not.toContain("Request key:");
+  it("the Agents page says a full service in plain words, with the exit sentence, and never the old words", () => {
+    page("/agents", mocks.serviceFull);
+    const st = document.querySelector('[role="status"]');
+    expect(st?.textContent).toBe(SERVICE_COPY.full);
+    expect(st?.textContent).toContain("Exit does not depend on this");
+    expect(document.body.textContent).not.toMatch(/Request key|not-armed|armed/);
+  });
+  it("the Agents page says busy, and says a held place without an alert", () => {
+    page("/agents", mocks.serviceBusy);
+    expect(document.querySelector('[role="status"]')?.textContent).toBe(SERVICE_COPY.busy);
+    cleanup();
+    page("/agents", mocks.seated);
+    expect(document.querySelector('[role="status"]')).toBeNull();
+    expect(document.body.textContent).toContain(SERVICE_COPY.seat);
+    expect(document.body.textContent).not.toMatch(/Request key|not-armed|armed/);
+  });
+  it("the Status page has one Service line per state, and none when the service was never asked", () => {
+    for (const [name, want] of [["seated", SERVICE_COPY.seat], ["noSeat", SERVICE_COPY.none], ["serviceFull", SERVICE_COPY.full], ["serviceBusy", SERVICE_COPY.busy], ["serviceDown", SERVICE_COPY.down]] as const) {
+      page("/status", mocks[name]);
+      expect(document.body.textContent).toContain(want);
+      cleanup();
+    }
+    page("/status", mocks.connected);
+    expect(document.body.textContent).not.toContain("Service");
   });
 });

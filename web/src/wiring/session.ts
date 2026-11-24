@@ -66,7 +66,7 @@ export function receiptSecretFor(m: Master): Hex {
   if (!root) throw new Error("locked: derive your accounts again");
   return receiptSecret(root, m.index);
 }
-/** Todo 25: the master's request key, sent once inside the signed agent approval (never stored by the page). */
+/** The master's request key, sent in the body of the agent activation (never stored by the page). */
 export function requestKeyFor(m: Master): Hex {
   if (!root) throw new Error("locked: derive your accounts again");
   return requestKey(root, m.index);

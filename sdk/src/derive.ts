@@ -29,9 +29,24 @@ export function receiptSecret(root: Hex, index: number): Hex {
   return keccak256(concat([toHex("receipt/v1"), root, toHex(index, { size: 4 })]));
 }
 
-/** Per-master request key (todo 25): the enclave stores it at the owner's signed agent approval and then checks an
- *  HMAC-SHA256 under it on every request for that master before any signature recovery. Domain-separated from the
- *  master key and the receipt secret; it only decides cost and order, the owner signature is still required. */
+/** Per-master request key. The enclave stores it with the seat when a venue accepts the master's first agent
+ *  approval (it travels once, in the body of /agents/active). From then on it alone authenticates the master's
+ *  requests: HMAC-SHA256 under it over requestMacMessage, no signature. Domain-separated from the master key and
+ *  the receipt secret. */
 export function requestKey(root: Hex, index: number): Hex {
   return keccak256(concat([toHex("request-mac/v1"), root, toHex(index, { size: 4 })]));
+}
+
+/** The epoch a client names before the enclave has told it one (the enclave answers 401 stale_ts with the real one). */
+export const REQUEST_EPOCH_UNKNOWN = "00.00000000.0";
+
+/** What x-subrosa-mac is computed over. `bodyHash` is 0x + sha256 of the raw body ("" for a GET), `ts` the client
+ *  time in ms (header x-subrosa-ts), `epoch` the enclave's last stated epoch (header x-subrosa-epoch). */
+export function requestMacMessage(method: "GET" | "POST", path: string, bodyHash: Hex, ts: number, epoch: string): string {
+  return `subrosa-req-v2\n${method}\n${path}\n${bodyHash}\n${ts}\n${epoch}`;
+}
+
+/** What a master with no seat signs (EIP-191) on its two agents calls, header x-subrosa-sig. Nothing else is signed. */
+export function newcomerSignMessage(method: "POST", path: string, bodyHash: Hex, ts: number): string {
+  return `${method}\n${path}\n${bodyHash}\n${ts}`;
 }

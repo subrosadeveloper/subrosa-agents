@@ -39,6 +39,8 @@ test("pick a template and save it", async ({ page }) => {
   await expect(page.getByRole("status").filter({ hasText: "Saved." })).toBeVisible();
   const post = world.seen.find((s) => s.url.endsWith("/mandate"))!;
   expect(JSON.parse(post.body)).toEqual({ template: "weekend-hedge", params: { hedgeRatio: 0.5, index: "NDX", venue: "arcus" } });
+  // the page learned the epoch from one 401 stale_ts and sent the call again; the mandate was posted once after that
+  expect(world.seen.filter((s) => s.url.endsWith("/mandate")).length).toBeLessThanOrEqual(2);
   expect(await noSideScroll(page)).toBe(true);
 });
 

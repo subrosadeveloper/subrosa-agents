@@ -6,13 +6,13 @@ import type { Address } from "viem";
 import type { AppState, Account, VenueKey } from "../types";
 import { ActionsContext, type Actions } from "./actions";
 import { approveArcus, approveHl, setMandate } from "./approvals";
-import { enclaveCall } from "./auth";
+import { ApiError, enclaveCall } from "./auth";
 import { contractsFor, tokensFor } from "./contracts";
 import { service } from "./env";
 import { exitAll } from "./exit";
 import { vaultBalances, vaultsOf } from "./factory";
 import { clear, currentMasters, derive, sessionVersion, subscribeSession } from "./session";
-import { keysFromStatus, statementRows, type CheckedStatement, type StatusKey } from "./live-map";
+import { keysFromStatus, serviceStateOf, SERVICE_COPY, statementRows, type CheckedStatement, type StatusKey } from "./live-map";
 import { loadStatements } from "./statements";
 import { ACCOUNT_SALT, openPolicy, openVault, predictedVault } from "./vault";
 import { getWallet, injectedWallet, setWallet, subscribeWallet } from "./wallet";
@@ -76,11 +76,15 @@ export function LiveProvider({ children, render }: { children?: ReactNode; rende
       for (const a of next.accounts) {
         try {
           const m = masters[a.index];
-          const s = await enclaveCall<{ killed: boolean; mandateHash: string | null; nextRunAt: number | null; keys?: StatusKey[]; requestKey?: string }>(m, "GET", `/v1/masters/${m.address.toLowerCase()}/status`);
+          const s = await enclaveCall<{ killed: boolean; mandateHash: string | null; nextRunAt: number | null; keys?: StatusKey[] }>(m, "GET", `/v1/masters/${m.address.toLowerCase()}/status`);
           next.killSwitch ||= s.killed;
           if (s.mandateHash) next.mandate = { template: "Saved", summary: "A mandate is set.", perOrderUsd: limits.current.perOrderUsd, grossUsd: limits.current.grossUsd };
-          keys.push(...keysFromStatus(a.index, s.keys, s.requestKey));
-        } catch { /* enclave down */ }
+          keys.push(...keysFromStatus(a.index, s.keys));
+          if (a.index === 0 || next.service === undefined) next.service = "seat";
+        } catch (e) {
+          // no seat is an answer (401), not an outage
+          if (a.index === 0 || next.service === undefined) next.service = e instanceof ApiError ? serviceStateOf(e.status, e.code) : "down";
+        }
       }
       next.keys = keys;
       next.exitSteps = [
@@ -102,7 +106,14 @@ export function LiveProvider({ children, render }: { children?: ReactNode; rende
     async approve(venue, i) {
       const m = currentMasters()[i];
       if (!m) throw new Error("Sign the message on the Connect page before this.");
-      if (venue === "hl") await approveHl(m); else await approveArcus(m, i);
+      try { if (venue === "hl") await approveHl(m); else await approveArcus(m, i); }
+      catch (e) {
+        // a refusal for capacity is a state of the service, said in plain words on the page
+        const st = e instanceof ApiError ? serviceStateOf(e.status, e.code) : null;
+        if (st === "full" || st === "busy") { setState((s) => ({ ...s, service: st })); throw new Error(SERVICE_COPY[st]); }
+        if (e instanceof ApiError && e.code === "venue_rejected") throw new Error("The venue did not accept the approval, so no key is active. Check that this account is funded at the venue, then try again.");
+        throw e;
+      }
       setTick((n) => n + 1);
     },
     async saveLimits(perOrderUsd, grossUsd) {

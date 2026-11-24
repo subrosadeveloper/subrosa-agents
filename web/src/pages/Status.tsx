@@ -1,6 +1,7 @@
 import type { AppState } from "../types";
 import { LinkTelegram } from "../components/LinkTelegram";
 import { useActions } from "../wiring/actions";
+import { SERVICE_COPY } from "../wiring/live-map";
 
 export function Status({ state }: { state: AppState }) {
   const act = useActions();
@@ -10,6 +11,7 @@ export function Status({ state }: { state: AppState }) {
       <dl className="card">
         <dt>Kill switch</dt><dd>{state.killSwitch ? "On: no new orders" : "Off"}</dd>
         <dt>Relayer</dt><dd>{state.relayer === "up" ? "Running" : "Down. Exit does not depend on it."}</dd>
+        {state.service && <><dt>Service</dt><dd>{SERVICE_COPY[state.service]}</dd></>}
         <dt>Next run</dt><dd>{state.nextRun ?? "Nothing scheduled"}</dd>
       </dl>
       <h2>Mandate</h2>

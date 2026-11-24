@@ -47,7 +47,11 @@ export const mocks: Record<string, AppState> = {
   killOn: { ...base, killSwitch: true },
   expiredKey: { ...base, keys: [{ ...base.keys[0], expiresAtMs: NOW - 2 * DAY, status: "expired" }, base.keys[1]] },
   noKeys: { ...base, keys: [] },
-  keyNotArmed: { ...base, keys: [{ ...base.keys[0], requestKey: "not-armed" }, { ...base.keys[1], requestKey: "armed" }] },
+  seated: { ...base, service: "seat" },
+  noSeat: { ...base, keys: [], service: "none" },
+  serviceFull: { ...base, keys: [], service: "full" },
+  serviceBusy: { ...base, keys: [], service: "busy" },
+  serviceDown: { ...base, service: "down" },
 };
 
 export const defaultState: AppState = base;

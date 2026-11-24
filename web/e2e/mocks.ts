@@ -93,7 +93,13 @@ export async function mockWorld(page: Page, o: Opts = {}): Promise<Mocks> {
     return (t ? "0x" + t.slice(26) : walletAccount.address) as Address;
   }
 
+  // the seat contract: an owner's call must name the enclave's epoch; a page that does not know it yet is told once
+  // (401 stale_ts with the time, the epoch and the floor) and sends the call again
+  const EPOCH = "e2e0.0000002a.0";
   await guard("enclave.e2e.test", down.has("enclave"), async (r, u, m) => {
+    const h = r.request().headers();
+    if (!/^[0-9a-f]{64}$/.test(h["x-subrosa-mac"] ?? "") || h["x-subrosa-sig"]) return reply(r, { error: "unauthorized" }, 401);
+    if (h["x-subrosa-epoch"] !== EPOCH) return reply(r, { error: "stale_ts", now: Date.now(), epoch: EPOCH, after: Date.now() - 1_000 }, 401);
     if (u.pathname.endsWith("/status")) return reply(r, { killed: false, mandateHash: null, nextRunAt: null, keyExpiries: [] });
     if (u.pathname.endsWith("/mandate")) return reply(r, { mandateHash: "0x" + "ab".repeat(32) });
     if (u.pathname.endsWith("/reduce-only")) return reply(r, { ok: true });

@@ -12,8 +12,8 @@ beforeEach(() => { vi.stubGlobal("localStorage", memStorage); });
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); clear(); _resetSeenForTests(); store.clear(); });
 const NOW = 1_800_000_000_000, DAY = 86_400_000;
 
-const hl = (agent: string, days: number) => ({ agentAddress: agent, typedData: { domain: { name: "HyperliquidSignTransaction", version: "1", chainId: 421614, verifyingContract: "0x0000000000000000000000000000000000000000" }, types: { "HyperliquidTransaction:ApproveAgent": [{ name: "hyperliquidChain", type: "string" }, { name: "agentAddress", type: "address" }, { name: "agentName", type: "string" }, { name: "nonce", type: "uint64" }] }, primaryType: "HyperliquidTransaction:ApproveAgent", message: { hyperliquidChain: "Mainnet", agentAddress: agent, agentName: ` valid_until ${NOW + days * DAY}`, nonce: String(NOW) } } });
-const arcus = (idx: number, days: number) => ({ publicKeyHex: "00", typedData: { domain: { name: "Arcus API Key", version: "1", chainId: 4663 }, types: { CreateApiKey: [{ name: "apiWalletName", type: "string" }, { name: "apiWalletPublicKey", type: "string" }, { name: "validUntil", type: "uint256" }, { name: "nonce", type: "string" }, { name: "accountIndex", type: "uint8" }] }, primaryType: "CreateApiKey", message: { apiWalletName: "w", apiWalletPublicKey: "ab".repeat(32), validUntil: String(NOW + days * DAY), nonce: "1", accountIndex: idx } } });
+const hl = (agent: string, days: number) => ({ agentAddress: agent, ticket: "dGs.c2ln", typedData: { domain: { name: "HyperliquidSignTransaction", version: "1", chainId: 421614, verifyingContract: "0x0000000000000000000000000000000000000000" }, types: { "HyperliquidTransaction:ApproveAgent": [{ name: "hyperliquidChain", type: "string" }, { name: "agentAddress", type: "address" }, { name: "agentName", type: "string" }, { name: "nonce", type: "uint64" }] }, primaryType: "HyperliquidTransaction:ApproveAgent", message: { hyperliquidChain: "Mainnet", agentAddress: agent, agentName: ` valid_until ${NOW + days * DAY}`, nonce: String(NOW) } } });
+const arcus = (idx: number, days: number) => ({ publicKeyHex: "00", ticket: "dGs.c2ln", typedData: { domain: { name: "Arcus API Key", version: "1", chainId: 4663 }, types: { CreateApiKey: [{ name: "apiWalletName", type: "string" }, { name: "apiWalletPublicKey", type: "string" }, { name: "validUntil", type: "uint256" }, { name: "nonce", type: "string" }, { name: "accountIndex", type: "uint8" }] }, primaryType: "CreateApiKey", message: { apiWalletName: "w", apiWalletPublicKey: "ab".repeat(32), validUntil: String(NOW + days * DAY), nonce: "1", accountIndex: idx } } });
 
 async function ready() { setup(); await derive(); return currentMasters()[0]; }
 const fresh = () => privateKeyToAccount(generatePrivateKey()).address;
@@ -26,6 +26,20 @@ describe("R3 approvals", () => {
     await approveHl(m, () => NOW);
     const active = net.seen.find((s) => s.url.endsWith("/agents/active"))!;
     expect(JSON.parse(active.body).signature).toMatch(/^0x[0-9a-f]{130}$/);
+  });
+  it("HL and Arcus: the activation carries the ticket /agents answered; a reply with no ticket is refused and never posted", async () => {
+    const m = await ready();
+    const net = mockFetch((s) => (s.url.endsWith("/agents") ? { json: s.body.includes("arcus") ? arcus(2, 30) : hl(fresh(), 30) } : { json: { ok: true } }));
+    await approveHl(m, () => NOW);
+    await approveArcus(m, 2, () => NOW);
+    const active = net.seen.filter((s) => s.url.endsWith("/agents/active")).map((s) => JSON.parse(s.body));
+    expect(active.map((b) => b.ticket)).toEqual(["dGs.c2ln", "dGs.c2ln"]);
+    for (const b of active) { expect(b.reqKey).toMatch(/^0x[0-9a-f]{64}$/); expect("venue" in b).toBe(false); }
+    for (const b of net.seen.filter((s) => s.url.endsWith("/agents")).map((s) => JSON.parse(s.body))) expect("reqKey" in b).toBe(false);
+    vi.restoreAllMocks();
+    const net2 = mockFetch(() => ({ json: { ...hl(fresh(), 30), ticket: undefined } }));
+    await expect(approveHl(m, () => NOW)).rejects.toThrow(/no ticket/);
+    expect(net2.seen.some((s) => s.url.endsWith("/agents/active"))).toBe(false);
   });
   it("HL: refuses an expiry past 30 days and never posts it", async () => {
     const m = await ready();
