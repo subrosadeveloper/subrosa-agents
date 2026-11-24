@@ -9,7 +9,7 @@ import { sha256Hex } from "../../src/enclave/canon";
 import { DevSealer } from "../../src/enclave/sealer-dev";
 import { KeyVault, REPORTER_PATH } from "../../src/enclave/vault";
 import { fromUtf8 } from "../../src/enclave/sealer";
-import { addMaster, makeEnv, newUser, signed, testDir, TEST_REGION, withPeer } from "./helpers";
+import { addMaster, makeEnv, newUser, signed, testDir, TEST_REGION, withPeer, holdKey } from "./helpers";
 
 const T0 = Date.UTC(2026, 10, 17, 15, 0);
 const OP = "op-token-for-test", BOT = "bot-token-for-test";
@@ -32,19 +32,21 @@ describe("R1 keys never leave", () => {
     const outputs: string[] = [];
     let now = T0;
     const app = withPeer(buildApi({ vault: env.vault, runner: env.runner, sealer, network: "testnet", version: "t", composeHash: async () => "dev",
-      poster: env.poster, now: () => now, region: TEST_REGION }));
+      confirm: env.poster, now: () => now, region: TEST_REGION }));
     const hit = async (r: Response | Promise<Response>) => { const x = await r; const t = await x.text(); outputs.push(t); return { status: x.status, json: () => JSON.parse(t) }; };
     const u = newUser();
     const base = `/v1/masters/${u.address}`;
     const s = (method: string, path: string, body?: unknown) => hit(signed(app, u, method, path, body, { ts: now++ }));
 
     await hit(app.fetch(new Request("http://e/v1/health")));
+    const reqKey = Buffer.alloc(32, 0x4b);
     for (const venue of ["hl-tradexyz", "arcus", "rhc-spot"]) {
       const made = await s("POST", `${base}/agents`, { venue });
       expect(made.status).toBe(200);
       const td = made.json().typedData; // RC3: the approval must really be signed by the master before it is relayed
       const signature = td ? await u.signTypedData(td) : `0x${"11".repeat(65)}`;
-      expect((await s("POST", `${base}/agents/active`, { venue, signature })).status).toBe(200);
+      expect((await s("POST", `${base}/agents/active`, { ticket: made.json().ticket, signature, reqKey: `0x${reqKey.toString("hex")}` })).status).toBe(200);
+      holdKey(u.address, reqKey); // an owner from here on: the next calls carry the MAC
     }
     await s("POST", `${base}/agents`, { venue: "nope" });
     expect((await s("POST", `${base}/mandate`, { template: "quiet-dip", params: { watchlist: ["NVDA"], dipPct: 2, weeklyLimitUsd: 5000, venue: "hl-tradexyz" } })).status).toBe(200);
@@ -63,23 +65,21 @@ describe("R1 keys never leave", () => {
     env.feeds.snap = { prices: { NVDA: 90, TSLA: 90 }, highs20d: { NVDA: 100, TSLA: 100 }, stockExposureUsd: {} };
     for (let i = 0; i < 20; i++) await env.runner.tick(T0 + i * 60_000);
     // force an internal error: the 500 body must be generic
-    const broken = withPeer(buildApi({ vault: { ...env.vault, newEvmAgent: () => { throw new Error(`boom ${fromUtf8(new Uint8Array([1]))}`); } } as unknown as KeyVault,
-      runner: env.runner, sealer, network: "testnet", version: "t", composeHash: async () => "", poster: env.poster, now: () => now, region: TEST_REGION }));
-    const e = await hit(signed(broken, u, "POST", `${base}/agents`, { venue: "hl-tradexyz" }, { ts: now++ }));
+    const broken = withPeer(buildApi({ vault: env.vault, runner: { ...env.runner, master: () => { throw new Error(`boom ${fromUtf8(new Uint8Array([1]))}`); } } as unknown as typeof env.runner,
+      sealer, network: "testnet", version: "t", composeHash: async () => "", confirm: env.poster, now: () => now, region: TEST_REGION }));
+    const e = await hit(signed(broken, u, "GET", `${base}/status`, undefined, { ts: now++ }));
     expect(e.status).toBe(500);
     expect(e.json()).toEqual({ error: "internal" });
     await bot("DELETE", `/v1/links/${linkId}`);
 
     // collect every secret generated in the test, straight from the sealed store
     const secrets: string[] = [];
-    const names = filesUnder(join(dir, "sealed")).map((f) => f.split("/").pop()!.replace(/\.sealed$/, "").replaceAll("__", "/")).filter((n) => n.startsWith("key/"));
-    expect(names.length).toBeGreaterThanOrEqual(4);
-    for (const n of names) {
-      const b = await sealer.unseal(n);
-      const raw = fromUtf8(b);
-      const hex = /^0x[0-9a-f]{64}$/.test(raw) ? raw.slice(2) : Buffer.from(b).toString("hex");
-      secrets.push(hex);
-    }
+    // agent keys are derived, not sealed: take each one a seat names, the root they come from, and the request keys
+    const st = env.vault.seats;
+    for (const m of [u.address.toLowerCase(), m2]) for (const r of env.vault.records(m)) secrets.push(st.agentKey(m, r.venue, r.seq).toString("hex"));
+    expect(secrets.length).toBeGreaterThanOrEqual(4);
+    secrets.push(Buffer.from(await sealer.deriveKey("agent-root/v1")).toString("hex"), reqKey.toString("hex"), st.get(m2)!.reqKey.toString("hex"));
+    expect(filesUnder(join(dir, "sealed")).some((f) => f.includes("key__"))).toBe(false); // no key blob exists at all
     secrets.push(Buffer.from(await sealer.deriveKey(REPORTER_PATH)).toString("hex"));
     for (const p of ["seal/v1", "replay/v1", "slice-seed/v1"]) secrets.push(Buffer.from(await sealer.deriveKey(p)).toString("hex"));
     secrets.push(readFileSync(join(dir, "dev-root.key")).toString("hex"));

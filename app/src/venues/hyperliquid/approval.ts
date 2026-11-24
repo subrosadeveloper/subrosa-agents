@@ -57,3 +57,26 @@ export function buildApproval(
   used.add(m);
   return { action, typedData, validUntilMs, agentName };
 }
+
+/** The approval for the agent of (master, t), rebuilt the same from the same inputs: the enclave keeps nothing
+ *  between the request and the activation. `entropy` (31+ secret bytes, a PRF output) fixes the public name and the
+ *  validity, so both still look random and neither is derived from anything public (RC11). */
+export function buildApprovalAt(master: `0x${string}`, agent: `0x${string}`, tMs: number, entropy: Uint8Array, net: "mainnet" | "testnet", days = MAX_AGENT_DAYS):
+  { action: unknown; typedData: unknown; validUntilMs: number; agentName: string } {
+  const m = master.toLowerCase(), a = agent.toLowerCase();
+  if (!/^0x[0-9a-f]{40}$/.test(m) || !/^0x[0-9a-f]{40}$/.test(a)) throw new Error("bad address");
+  if (a === m) throw new Error("agent must differ from master");
+  if (/^0x0{40}$/.test(a)) throw new Error("zero agent address");
+  if (entropy.length < 31) throw new Error("entropy too short");
+  if (!Number.isSafeInteger(tMs) || tMs <= 0) throw new Error("bad time");
+  if (!Number.isFinite(days) || days <= 0 || days > MAX_AGENT_DAYS) throw new Error(`expiry must be within ${MAX_AGENT_DAYS} days`);
+  const len = NAME_MIN_LEN + (entropy[0]! % (NAME_MAX_LEN - NAME_MIN_LEN + 1));
+  let agentName = "";
+  for (let i = 0; i < len; i++) agentName += ALNUM[((entropy[1 + 2 * i]! << 8) | entropy[2 + 2 * i]!) % ALNUM.length];
+  let x = 0;
+  for (let i = 25; i < 31; i++) x = x * 256 + entropy[i]!;
+  const hi = days * DAY_MS, lo = Math.ceil(hi * MIN_JITTER_FRACTION);
+  const validUntilMs = Math.min(tMs + lo + (x % (Math.floor(hi - lo) + 1)), Math.floor(tMs + hi));
+  const { action, typedData } = approveAgent({ agentAddress: agent, agentName, validUntilMs, nonce: tMs, mainnet: net === "mainnet" }, tMs);
+  return { action, typedData, validUntilMs, agentName };
+}

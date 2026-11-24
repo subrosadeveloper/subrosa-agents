@@ -26,7 +26,7 @@ describe("todo 29 gap 6: CORS allow-list", () => {
 
   test("the enclave: preflight on a signed route answered for the web origin, before auth; a foreign origin gets nothing", async () => {
     const env = await makeEnv();
-    const app = buildApi({ vault: env.vault, runner: env.runner, sealer: env.sealer, network: "testnet", version: "t", composeHash: async () => "dev", poster: env.poster, now: () => Date.now(), region: TEST_REGION, corsOrigins: [WEB] });
+    const app = buildApi({ vault: env.vault, runner: env.runner, sealer: env.sealer, network: "testnet", version: "t", composeHash: async () => "dev", confirm: env.poster, now: () => Date.now(), region: TEST_REGION, corsOrigins: [WEB] });
     const path = "/v1/masters/0x00000000000000000000000000000000000b0b01/agents";
     const ok = await app.fetch(preflight(path, WEB));
     expect(ok.status).toBe(204);

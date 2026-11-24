@@ -2,12 +2,12 @@
 // offer a freshly requested key for approval and show a new key's expiry. keyExpiries keeps its near-expiry meaning
 // (the renewal warning).
 import { describe, expect, test } from "bun:test";
-import { api, DAY, makeEnv, newUser, signed } from "./helpers";
+import { api, DAY, makeEnv, newUser, signed, onboard } from "./helpers";
 
 const T0 = Date.UTC(2026, 10, 19, 15, 0);
 
 describe("todo 29 gap 1: status lists requested and fresh keys", () => {
-  test("a requested key shows as pending, an approved one as active with its expiry; keyExpiries stays near-expiry only", async () => {
+  test("a master with no seat lists nothing; an approved key is active with its expiry; keyExpiries stays near-expiry only", async () => {
     const env = await makeEnv();
     const u = newUser();
     let t = T0;
@@ -15,13 +15,10 @@ describe("todo 29 gap 1: status lists requested and fresh keys", () => {
     const status = async () => (await (await signed(app, u, "GET", `/v1/masters/${u.address}/status`, undefined, { ts: ++t })).json()) as {
       keys: { venue: string; state: string; validUntilMs: number | null; expiresSoon: boolean }[]; keyExpiries: unknown[];
     };
-    const a = await (await signed(app, u, "POST", `/v1/masters/${u.address}/agents`, { venue: "hl-tradexyz" }, { ts: ++t })).json();
-    let s = await status();
-    expect(s.keys).toEqual([expect.objectContaining({ venue: "hl-tradexyz", state: "pending", expiresSoon: false })]);
-    expect(s.keyExpiries).toEqual([]);
-
-    const signature = await u.signTypedData(a.typedData);
-    expect((await signed(app, u, "POST", `/v1/masters/${u.address}/agents/active`, { venue: "hl-tradexyz", signature }, { ts: ++t })).status).toBe(200);
+    // before a venue accepted an approval the master has no seat: nothing is listed for it, and status is not its route
+    expect((await signed(app, u, "GET", `/v1/masters/${u.address}/status`, undefined, { ts: ++t })).status).toBe(401);
+    expect((await onboard(app, env, u, "hl-tradexyz", () => ++t)).active.status).toBe(200);
+    let s: Awaited<ReturnType<typeof status>>;
     s = await status();
     expect(s.keys.length).toBe(1);
     expect(s.keys[0]).toMatchObject({ venue: "hl-tradexyz", state: "active", expiresSoon: false });

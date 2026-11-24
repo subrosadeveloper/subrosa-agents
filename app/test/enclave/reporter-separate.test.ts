@@ -4,7 +4,7 @@ import { describe, expect, test } from "bun:test";
 import { assertVenueSigner, KeyVault, REPORTER_PATH } from "../../src/enclave/vault";
 import { MemorySealer } from "../../src/enclave/sealer";
 import { privateKeyToAccount } from "viem/accounts";
-import { addMaster, makeEnv, newUser } from "./helpers";
+import { addMaster, makeEnv, newUser, activateAgent, pendingAgent } from "./helpers";
 
 const T0 = Date.UTC(2026, 10, 17, 15, 0);
 
@@ -30,13 +30,13 @@ describe("R8 reporter key is separate", () => {
     expect(() => assertVenueSigner(s, "arcus")).toThrow(/another venue/);
   });
 
-  test("never issued as an agent: it is in the used set from the first open", async () => {
+  test("never issued as an agent: agent keys are derived on a separate path", async () => {
     const env = await makeEnv();
     const rep = await env.vault.reporter();
-    expect(env.vault.isUsed(rep.address)).toBe(true);
+    // agent keys come from another derivation path (agent-root/v1) than the reporter (reporter/v1)
     for (let i = 0; i < 20; i++) {
-      const { address } = await env.vault.newEvmAgent(newUser().address, "hl-tradexyz", T0);
-      expect(address).not.toBe(rep.address);
+      const address = env.vault.seats.agentId(newUser().address.toLowerCase(), "hl-tradexyz", T0 + i);
+      expect(address).not.toBe(rep.address.toLowerCase());
     }
   });
 

@@ -1,7 +1,7 @@
 // R3: 30-day agent keys (HL and Arcus); a key within 3 days of expiry shows in status.keyExpiries; an expired key is
 // never used and the master's open risk on that venue goes reduce-only (no new risk) until a new approval.
 import { describe, expect, test } from "bun:test";
-import { addMaster, api, DAY, makeEnv, newUser, signed, venueOf } from "./helpers";
+import { addMaster, api, DAY, makeEnv, newUser, signed, venueOf, activateAgent, pendingAgent } from "./helpers";
 
 const T0 = Date.UTC(2026, 10, 17, 15, 0);
 
@@ -14,7 +14,7 @@ describe("R3 agent key expiry", () => {
       const ts = T0 + (venue === "arcus" ? 1 : 0);
       const r = await signed(app, u, "POST", `/v1/masters/${u.address}/agents`, { venue }, { ts });
       expect(r.status).toBe(200);
-      const until = env.vault.record(u.address, venue)!.validUntilMs;
+      const until = ((await r.json()) as { validUntilMs: number }).validUntilMs; // asking stores nothing: the reply names the expiry
       expect(until).toBeGreaterThanOrEqual(ts + 25 * DAY);
       expect(until).toBeLessThanOrEqual(ts + 30 * DAY);
     }
@@ -25,8 +25,8 @@ describe("R3 agent key expiry", () => {
     const m = await addMaster(env, T0, "quiet-dip", { watchlist: ["NVDA"], dipPct: 2, weeklyLimitUsd: 5000, venue: "hl-tradexyz" });
     const u = newUser();
     // status is per-master and signed: re-key the master to a user we control
-    await env.vault.newEvmAgent(u.address, "hl-tradexyz", T0);
-    await env.vault.activate(u.address, "hl-tradexyz", T0 + 30 * DAY);
+    await pendingAgent(env, u.address, "hl-tradexyz", T0);
+    await activateAgent(env, u.address, "hl-tradexyz", T0 + 30 * DAY);
     const at = async (t: number) => (await (await signed(api(env, () => t), u, "GET", `/v1/masters/${u.address}/status`, undefined, { ts: t })).json()).keyExpiries;
     expect(await at(T0 + 26 * DAY)).toEqual([]);
     const soon = await at(T0 + 27 * DAY + 1);
@@ -53,8 +53,8 @@ describe("R3 agent key expiry", () => {
     for (let i = 2; i < 10; i++) await env.runner.tick(T0 + i * 60_000);
     expect(v.attempts).toBe(before); // nothing was sent with the expired key
     // the user signs a new approval: fresh key, new 30 days
-    await env.vault.newEvmAgent(m, "hl-tradexyz", T0 + DAY);
-    await env.vault.activate(m, "hl-tradexyz", T0 + 31 * DAY);
+    await pendingAgent(env, m, "hl-tradexyz", T0 + DAY);
+    await activateAgent(env, m, "hl-tradexyz", T0 + 31 * DAY);
     env.feeds.snap = { prices: { NVDA: 90, TSLA: 90 }, highs20d: { NVDA: 100, TSLA: 100 }, stockExposureUsd: {} };
     const ok = await env.runner.tick(T0 + DAY + 60_000);
     expect(ok.allow + ok.clip).toBeGreaterThan(0);
@@ -64,7 +64,7 @@ describe("R3 agent key expiry", () => {
     const env = await makeEnv();
     const exp = T0 + 2 * 60_000;
     const m = await addMaster(env, T0 - 1000, "quiet-dip", { watchlist: ["NVDA"], dipPct: 2, weeklyLimitUsd: 50_000, venue: "hl-tradexyz" });
-    await env.vault.activate(m, "hl-tradexyz", exp);
+    await activateAgent(env, m, "hl-tradexyz", exp);
     env.feeds.snap = { prices: { NVDA: 90 }, highs20d: { NVDA: 100 }, stockExposureUsd: {} };
     await env.runner.tick(T0);
     const st = env.runner.master(m)!;

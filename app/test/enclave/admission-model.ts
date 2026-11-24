@@ -5,16 +5,17 @@
 // properties P1 to P6 are checked after every step. Everything is a pure function of the seed: no wall clock, no
 // random source but the seeded one (agent keys the enclave draws never reach a check).
 //
-// Actors speak through a Driver, so the same steps and properties run against two wire contracts. The driver for the
-// current contract (master signature on every call, request MAC for a master with a key slot) is here; the driver
-// for the next contract is a stub until that contract exists.
+// Actors speak through a Driver: everything on the wire is built there. The driver here speaks the seat contract
+// (owners send the request MAC alone; newcomers sign the two agents calls; tickets). The driver for the contract
+// before it, and the failures these same properties found on it, are in git at 69e66f4 (admission-model.baseline.md).
 import { createHmac } from "node:crypto";
-import { keccak256, recoverMessageAddress, toHex } from "viem";
+import { keccak256, recoverMessageAddress, toHex, verifyTypedData } from "viem";
 import { privateKeyToAccount, type PrivateKeyAccount } from "viem/accounts";
 import { requestKey } from "../../../sdk/src/derive";
-import { buildApi, type VenuePoster } from "../../src/enclave/api";
+import { buildApi, type AdmissionStats, type VenueConfirmer } from "../../src/enclave/api";
 import { sha256Hex } from "../../src/enclave/canon";
-import { AGENT_FORGET_GRACE_MS, DEFAULT_LIMITS, PENDING_SWEEP_GRACE_MS, type ApiLimits } from "../../src/enclave/limits";
+import { AUTH_WINDOW_MS, NEWCOMER_UNITS, type ApiLimits } from "../../src/enclave/limits";
+import { SEAT_REAP_GRACE_MS, TICKET_TTL_MS } from "../../src/enclave/seats";
 import { engineConfig } from "../../src/enclave/main";
 import { ReplayLog } from "../../src/enclave/replay";
 import { Runner, type KillSwitch } from "../../src/enclave/runner";
@@ -29,6 +30,7 @@ export const BOUNDS = {
   ownerPerMin: 20, ownerWritesPerMin: 6, renewalsPerDay: 4,
   recoveriesPerMin: 6_084,
   seatRecordBytes: 1_024, runnerRecordBytes: 4_096,
+  ringSize: 64,
   blobsPerSeat: 2, blobConstants: 16, heapItemsPerSeat: 4,
   agentDays: 30,
 } as const;
@@ -80,16 +82,16 @@ export class CountingSealer implements Sealer {
 }
 
 // ---------------------------------------------------------------- the mock venue (what the enclave posts approvals to)
-export class ModelVenue implements VenuePoster {
+export class ModelVenue implements VenueConfirmer {
   calls = 0;
   /** Masters the venue accepts an approval from (they deposited). */
   funded = new Set<string>();
   approved = new Set<string>();
   balanceUsd = new Map<string, number>();
-  async post(venue: AgentVenue, master: `0x${string}`): Promise<{ ok: boolean; code?: string }> {
-    // as the production poster (api.ts httpPoster): an rhc-spot activation is posted nowhere and answered ok
-    if (venue === "rhc-spot") return { ok: true };
+  async confirm(venue: AgentVenue, master: `0x${string}`): Promise<{ ok: boolean; code?: string }> {
     this.calls++;
+    // rhc-spot: the chain read finds no vault policy naming the agent (no actor of the model opens a vault)
+    if (venue === "rhc-spot") return { ok: false, code: "policy_names_another_agent" };
     const m = master.toLowerCase();
     if (!this.funded.has(m)) return { ok: false, code: "must_deposit" };
     this.approved.add(m);
@@ -99,25 +101,26 @@ export class ModelVenue implements VenuePoster {
 
 // ---------------------------------------------------------------- the system under test
 export interface Wire { method: "GET" | "POST"; path: string; headers: Record<string, string>; body: string; ip: string }
-export interface Meter { rec: number; writes: number; bytes: number; largest: number; venue: number; timers: number; dBlobs: number; dBytes: number }
+/** rec: signature recoveries and typed-data verifications; drv: key derivations; loops: iterations the API reported. */
+export interface Meter { rec: number; drv: number; loops: number; writes: number; bytes: number; largest: number; venue: number; timers: number; dBlobs: number; dBytes: number }
 export interface Answer { status: number; ok: boolean; json: Record<string, unknown>; m: Meter }
 
 const turn = (): Promise<void> => new Promise((r) => setImmediate(r));
-const PENDING_TTL_MS = DEFAULT_LIMITS.pendingTtlMs + PENDING_SWEEP_GRACE_MS;
 
 export class World {
   t = TEST_T0;
   maxT = TEST_T0;
   readonly sealer: CountingSealer;
   readonly venue = new ModelVenue();
-  recoveries = 0;
+  recoveries = 0; derivations = 0; loops = 0;
   restarts = 0;
   private timers: (() => void)[] = [];
-  private lastForget = 0;
+  /** The API's global counters (the newcomer and relay buckets), read only to check a refusal was a permitted one. */
+  stats: () => AdmissionStats = () => ({ newcomerUnits: 0, relayTokens: 0, epochBoot: "" });
   private app!: { fetch: (r: Request, env?: unknown) => Response | Promise<Response> };
   private vault!: KeyVault;
   private runner!: Runner;
-  private constructor(seed: number, private limits: Partial<ApiLimits>) {
+  private constructor(private seed: number, private limits: Partial<ApiLimits>) {
     this.sealer = new CountingSealer(Buffer.from(keccak256(toHex(`admission-model/sealer/${seed}`)).slice(2), "hex"));
   }
   static async open(seed: number, limits: Partial<ApiLimits> = {}): Promise<World> { const w = new World(seed, limits); await w.boot(); return w; }
@@ -125,7 +128,7 @@ export class World {
   /** What main.ts does at start, against the same sealed files. */
   private async boot(): Promise<void> {
     this.timers = [];
-    this.vault = await KeyVault.open(this.sealer, { nowMs: this.t, pendingTtlMs: PENDING_TTL_MS });
+    this.vault = await KeyVault.open(this.sealer, { nowMs: this.t, logLine: () => {} });
     const kill: KillSwitch = { global: false, masters: new Set() };
     const venues = new Map<string, MockVenue>();
     this.runner = await Runner.open({
@@ -140,31 +143,35 @@ export class World {
     });
     this.app = buildApi({
       vault: this.vault, runner: this.runner, sealer: this.sealer, network: "testnet", version: "model", composeHash: async () => "dev-unmeasured",
-      poster: this.venue, now: () => this.t, region: TEST_REGION, limits: this.limits, logLine: () => {},
-      schedule: (fn) => void this.timers.push(fn),
+      confirm: this.venue, now: () => this.t, region: TEST_REGION, limits: this.limits, logLine: () => {},
+      bootId: keccak256(toHex(`admission-model/boot/${this.seed}/${this.restarts}`)).slice(2, 18),
       recover: (a) => { this.recoveries++; return recoverMessageAddress(a); },
+      verifyTyped: (a) => { this.recoveries++; return verifyTypedData(a); },
+      work: (kind, n) => { if (kind === "derive") this.derivations += n; else this.loops += n; },
+      onStats: (read) => { this.stats = read; },
     });
   }
-  async restart(): Promise<void> { this.restarts++; await this.boot(); }
+  /** A restart is never instantaneous: the clock is at least 1 ms further on when the enclave is back. */
+  async restart(): Promise<void> { this.restarts++; this.t += 1; if (this.t > this.maxT) this.maxT = this.t; await this.boot(); }
 
-  /** Moves the clock and runs the timers main.ts would have run (vault upkeep; never inside a request). */
+  /** Moves the clock and runs what main.ts runs on its timer: the reaper, here to the end of a full pass (never
+   *  inside a request). */
   async clock(deltaMs: number): Promise<void> {
     this.t += deltaMs;
     if (this.t > this.maxT) this.maxT = this.t;
-    if (deltaMs < MIN && deltaMs > -MIN && this.t - this.lastForget < HOUR) return;
-    await this.vault.drain(this.t, PENDING_TTL_MS, 64, async () => {});
-    if (Math.abs(this.t - this.lastForget) >= HOUR) {
-      this.lastForget = this.t;
-      await this.vault.forgetExpired(this.t, AGENT_FORGET_GRACE_MS, (m) => !!this.runner.master(m), 1024, async () => {});
+    for (;;) {
+      const r = await this.vault.seats.reap(() => this.t, { dead: (m) => this.runner.venueDead(m, this.t), onRemoved: (m) => this.runner.drop(m), pause: async () => {} });
+      if (r.wrapped) break;
     }
+    await turn(); // the removed records leave the sealer
   }
 
-  /** Heap proxy: the records the vault holds in memory (approved, pending, masters). */
-  heapItems(): number { const s = this.vault.stats(); return s.agents + s.pending + s.masters; }
-  /** True when the enclave treats this master as having a live agent. */
+  /** Heap proxy: `seats.size`, the one size the area exports. */
+  heapItems(): number { return this.vault.stats().seats; }
+  /** True when the enclave holds a seat for this master. */
   isLive(master: string): boolean { return this.vault.hasActive(master.toLowerCase()); }
 
-  private snap() { return { rec: this.recoveries, writes: this.sealer.writes, bytes: this.sealer.bytesWritten, venue: this.venue.calls, blobs: this.sealer.blobCount, total: this.sealer.totalBytes }; }
+  private snap() { return { rec: this.recoveries, drv: this.derivations, loops: this.loops, writes: this.sealer.writes, bytes: this.sealer.bytesWritten, venue: this.venue.calls, blobs: this.sealer.blobCount, total: this.sealer.totalBytes }; }
 
   /** One request, run to its answer. A request that waits on a timer gets the timer fired (and counted). */
   async send(w: Wire): Promise<Answer> { return (await this.sendAll([w]))[0]!; }
@@ -189,7 +196,7 @@ export class World {
       if (f) { timers++; f(); idle = 0; } else if (idle > 200) throw new Error("a request never answered and no timer is waiting");
     }
     const a = this.snap();
-    const m: Meter = { rec: a.rec - b.rec, writes: a.writes - b.writes, bytes: a.bytes - b.bytes, largest: this.sealer.largestWrite, venue: a.venue - b.venue, timers, dBlobs: a.blobs - b.blobs, dBytes: a.total - b.total };
+    const m: Meter = { rec: a.rec - b.rec, drv: a.drv - b.drv, loops: a.loops - b.loops, writes: a.writes - b.writes, bytes: a.bytes - b.bytes, largest: this.sealer.largestWrite, venue: a.venue - b.venue, timers, dBlobs: a.blobs - b.blobs, dBytes: a.total - b.total };
     const answers: Answer[] = [];
     for (const r of out) {
       let json: Record<string, unknown> = {};
@@ -208,6 +215,12 @@ export interface Actor {
   /** The request key in force, as far as this client knows. */
   key?: `0x${string}`; staged?: `0x${string}`;
   lastTs: number; junk: number;
+  /** What the enclave last told this client: the epoch its requests must name, and the floor its ts must pass. */
+  epoch?: string; minTs?: number;
+  /** The restart count at this client's last accepted owner request (one stale_ts retry is allowed after a restart). */
+  boot?: number;
+  /** The same for clock steps back: how many the model had seen at this client's last accepted owner request. */
+  back?: number;
   /** What /agents answered, per venue, until it is activated. */
   handles: Map<AgentVenue, { id: number; reply: Record<string, unknown>; atMs: number }>;
 }
@@ -226,6 +239,8 @@ export interface Driver {
   activateBody(a: Actor, venue: AgentVenue, reply: Record<string, unknown>): Promise<Record<string, unknown>>;
   /** Reads the activation's answer. True when the master now has its request key in force (a seat with a key). */
   afterActive(a: Actor, reply: Record<string, unknown>): boolean;
+  /** Reads a 401 stale_ts answer (the enclave's epoch and floor), so the next try can pass. */
+  onStale(a: Actor, reply: Record<string, unknown>): void;
   /** A body for the activation route that carries a forged proof (a ticket the enclave never issued, or a bad approval). */
   forgedActivateBody(a: Actor, venue: AgentVenue): Record<string, unknown>;
 }
@@ -234,50 +249,50 @@ const mac = (key: string, msg: string): string => createHmac("sha256", Buffer.fr
 const junkSig = (k: number): string => `0x${"1".padStart(64, "0")}${(k + 1).toString(16).padStart(64, "0")}1b`;
 const pathOf = (master: string, route: string): string => `/v1/masters/${master}/${route}`;
 
-/** The contract on main today: an EIP-191 signature by the master on every call, plus the request MAC over
- *  (message, signature) once the master holds a key slot. The request key rides in the agents body. */
-export class CurrentContractDriver implements Driver {
-  readonly name = "current (signature + MAC)";
+/** The seat contract. An owner (a client that holds a request key) sends the MAC alone: HMAC over "subrosa-req-v2",
+ *  method, path, body hash, ts and the epoch. On the two agents routes every client also signs (EIP-191 by the
+ *  master): that is what a master with no seat is judged by, and a client cannot know its seat was reaped. The agents
+ *  call answers a ticket; the activation carries {ticket, signature, reqKey}. */
+export class NextContractDriver implements Driver {
+  readonly name = "seats (MAC + tickets)";
   async wire(signer: Actor, master: string, method: "GET" | "POST", route: string, body: string, ts: number, auth: Auth): Promise<Wire> {
     const path = pathOf(master, route), raw = method === "GET" ? "" : body;
-    const msg = `${method}\n${path}\n${sha256Hex(raw)}\n${ts}`;
-    const sig = auth === "junk-sig" ? junkSig(signer.junk++) : (await signer.acct.signMessage({ message: msg })).toLowerCase();
-    const headers: Record<string, string> = { "content-type": "application/json", "x-subrosa-ts": String(ts), "x-subrosa-sig": sig };
-    if (auth === "bad-mac") headers["x-subrosa-mac"] = mac(keccak256(toHex(`wrong/${signer.junk++}`)), `${msg}\n${sig}`);
-    else if (auth !== "no-mac" && signer.key) headers["x-subrosa-mac"] = mac(signer.key, `${msg}\n${sig}`);
+    const headers: Record<string, string> = { "content-type": "application/json" };
+    if (auth === "no-mac") return { method, path, headers, body: raw, ip: signer.ip };
+    headers["x-subrosa-ts"] = String(ts);
+    const agents = route === "agents" || route === "agents/active";
+    if (auth === "junk-sig") { headers["x-subrosa-sig"] = junkSig(signer.junk++); return { method, path, headers, body: raw, ip: signer.ip }; }
+    if (agents || !signer.key) headers["x-subrosa-sig"] = (await signer.acct.signMessage({ message: `${method}\n${path}\n${sha256Hex(raw)}\n${ts}` })).toLowerCase();
+    const epoch = signer.epoch ?? "00.00000000.0";
+    const msg = `subrosa-req-v2\n${method}\n${path}\n${sha256Hex(raw)}\n${ts}\n${epoch}`;
+    if (auth === "bad-mac") { headers["x-subrosa-mac"] = mac(keccak256(toHex(`wrong/${signer.junk++}`)), msg); headers["x-subrosa-epoch"] = epoch; }
+    else if (signer.key) { headers["x-subrosa-mac"] = mac(signer.key, msg); headers["x-subrosa-epoch"] = epoch; }
     return { method, path, headers, body: raw, ip: signer.ip };
   }
   agentsBody(a: Actor, venue: AgentVenue, rotate: boolean): Record<string, unknown> {
-    if (a.key && !rotate) return { venue };
-    a.staged = requestKey(a.root, ++a.keyIndex);
-    return { venue, reqKey: a.staged };
+    if (rotate || !a.key) a.staged ??= requestKey(a.root, ++a.keyIndex); // sent with the activation
+    return { venue };
   }
-  afterAgents(a: Actor, reply: Record<string, unknown>): void { if (reply.requestKey === "armed" && a.staged) { a.key = a.staged; a.staged = undefined; } }
-  async activateBody(a: Actor, venue: AgentVenue, reply: Record<string, unknown>): Promise<Record<string, unknown>> {
+  afterAgents(): void { /* nothing comes into force at the agents call */ }
+  async activateBody(a: Actor, _venue: AgentVenue, reply: Record<string, unknown>): Promise<Record<string, unknown>> {
     const td = reply.typedData as Parameters<PrivateKeyAccount["signTypedData"]>[0] | null | undefined;
-    return { venue, signature: td ? await a.acct.signTypedData(td) : `0x${"11".repeat(65)}` };
+    if (!a.key) a.staged ??= requestKey(a.root, ++a.keyIndex);
+    return { ticket: reply.ticket, signature: td ? await a.acct.signTypedData(td) : `0x${"11".repeat(65)}`, reqKey: a.staged ?? a.key };
   }
   afterActive(a: Actor, reply: Record<string, unknown>): boolean {
-    if (reply.requestKey === "armed" && a.staged) { a.key = a.staged; a.staged = undefined; }
+    if (a.staged) { a.key = a.staged; a.staged = undefined; }
+    if (typeof reply.epoch === "string") a.epoch = reply.epoch;
     return !!a.key;
   }
-  forgedActivateBody(a: Actor, venue: AgentVenue): Record<string, unknown> { return { venue, signature: junkSig(a.junk++) }; }
-}
-
-/** PHASE B STUB. The next contract: owners send the request MAC alone (no signature, no recovery); newcomers sign
- *  the two agents calls; the agents call answers a ticket and the activation carries {ticket, signature, reqKey}.
- *  Nothing here is implemented until that contract exists in api.ts; every method throws so no run can pass by
- *  accident. When it lands: implement these six methods, give World a way to read `seats.size`, and switch the
- *  default mode in admission-model.test.ts from skip to enforce. */
-export class NextContractDriver implements Driver {
-  readonly name = "next (MAC + tickets)";
-  private no(): never { throw new Error("admission model: the driver for the next wire contract is not written yet (phase B)"); }
-  wire(): Promise<Wire> { return this.no(); }
-  agentsBody(): Record<string, unknown> { return this.no(); }
-  afterAgents(): void { this.no(); }
-  activateBody(): Promise<Record<string, unknown>> { return this.no(); }
-  afterActive(): boolean { return this.no(); }
-  forgedActivateBody(): Record<string, unknown> { return this.no(); }
+  onStale(a: Actor, reply: Record<string, unknown>): void {
+    if (typeof reply.epoch === "string") a.epoch = reply.epoch;
+    if (typeof reply.after === "number") a.minTs = Math.max(a.minTs ?? 0, reply.after);
+  }
+  forgedActivateBody(a: Actor): Record<string, unknown> {
+    const b64 = (x: string) => Buffer.from(x).toString("base64url");
+    return { ticket: `${b64(JSON.stringify([1, a.master, "hl-tradexyz", 1_700_000_000_000 + a.junk]))}.${b64(keccak256(toHex(`forged/${a.junk++}`)).slice(2, 34))}`.slice(0, 500),
+      signature: junkSig(a.junk++), reqKey: keccak256(toHex(`forged-key/${a.junk}`)) };
+  }
 }
 
 // ---------------------------------------------------------------- steps
@@ -305,9 +320,13 @@ export const prefixOf = (seed: number): Prefix => PREFIXES[seed % PREFIXES.lengt
 
 /** How large the PoC prefixes are. "ci" keeps a seed to seconds; "full" uses the audit's own counts. */
 export type Scale = "ci" | "full";
+/** The key-slot cap of the contract before seats (EV-1u filled it); kept as the size of the approved-fill prefix. */
+const OLD_SLOT_CAP = 1_536;
+/** Joins a funded stranger makes at one instant: 5 units each, inside the newcomer burst of 100. */
+const JOIN_BATCH = 20;
 const SIZES = {
-  ci: { sources: 2_001, keyed: 40, perKeyed: 2, fill: 64, approved: DEFAULT_LIMITS.keyedMastersMax, askers: 300, spend: 200 },
-  full: { sources: 200_001, keyed: 500, perKeyed: 60, fill: DEFAULT_LIMITS.keyedMastersMax, approved: DEFAULT_LIMITS.keyedMastersMax, askers: 12_000, spend: 6_100 },
+  ci: { sources: 2_001, keyed: 40, perKeyed: 2, fill: 64, approved: OLD_SLOT_CAP, askers: 300, spend: 200 },
+  full: { sources: 200_001, keyed: 500, perKeyed: 60, fill: OLD_SLOT_CAP, approved: OLD_SLOT_CAP, askers: 12_000, spend: 6_100 },
 } as const;
 
 const S = (who: Who, op: string, o: Partial<Step> = {}): Step => ({ who, op, r: 0, ...o });
@@ -318,14 +337,14 @@ function prefixSteps(p: Prefix, scale: Scale): Step[] {
     case "many-sources": return [S("stranger", "floodSources", { n: z.sources })];
     case "keyed-junk": {
       const out: Step[] = [];
-      for (let left = z.keyed; left > 0; left -= 25) out.push(S("funded", "activate", { n: Math.min(25, left) }), S("clock", "tick", { ms: 4 * MIN }));
+      for (let left = z.keyed; left > 0; left -= JOIN_BATCH) out.push(S("funded", "activate", { n: Math.min(JOIN_BATCH, left) }), S("clock", "tick", { ms: 4 * MIN }));
       for (let i = 0; i < z.perKeyed; i++) out.push(S("funded", "keyedJunk", { n: z.keyed }), S("clock", "tick", { ms: 1_000 }));
       return out;
     }
-    case "fill-and-hold": return [S("stranger", "fillHold", { n: z.fill }), S("clock", "tick", { ms: 5 * MIN }), S("stranger", "fillHold", { n: z.fill }), S("nora", "join")];
+    case "fill-and-hold": return [S("stranger", "fillHold", { n: z.fill }), S("clock", "tick", { ms: 5 * MIN }), S("stranger", "fillHold", { n: z.fill }), S("clock", "tick", { ms: 2_000 }), S("nora", "join")];
     case "approved-fill": {
       const out: Step[] = [];
-      for (let left = z.approved; left > 0; left -= 25) out.push(S("funded", "activate", { n: Math.min(25, left) }), S("clock", "tick", { ms: 4 * MIN }));
+      for (let left = z.approved; left > 0; left -= JOIN_BATCH) out.push(S("funded", "activate", { n: Math.min(JOIN_BATCH, left) }), S("clock", "tick", { ms: 4 * MIN }));
       out.push(S("nora", "join"));
       return out;
     }
@@ -357,7 +376,7 @@ export function generateSteps(seed: number, count: number, scale: Scale = "ci"):
 }
 
 // ---------------------------------------------------------------- the model
-interface Seat { activatedMs: number; brake: boolean; calls: number[]; writes: number[]; renewals: number[] }
+interface Seat { activatedMs: number; validUntilMs: number; brake: boolean; calls: number[]; writes: number[]; renewals: number[] }
 const QD = { watchlist: ["NVDA"], dipPct: 2, weeklyLimitUsd: 5000, venue: "hl-tradexyz" };
 const HUGE = (() => { const a: unknown[] = []; while (JSON.stringify(a).length < 7_600) a.push({}); return a; })();
 const DEEP = JSON.parse('{"a":'.repeat(1_200) + "1" + "}".repeat(1_200));
@@ -384,7 +403,7 @@ export const MUTATIONS: readonly { route: string; body: unknown; what: string }[
 export interface Violation { prop: Prop; code: string; step: number; op: string; detail: string }
 export class AdmissionViolation extends Error {}
 type Kind = "owner" | "owner-agents" | "owner-active" | "new-agents" | "new-active" | "new-other";
-interface Sent { wire: Wire; kind: Kind; restarts: number; by: string }
+interface Sent { wire: Wire; kind: Kind; restarts: number; by: string; master: string; route: string; ok: boolean }
 
 export interface RunOpts {
   seed: number; steps: number; scale?: Scale; driver?: Driver; limits?: Partial<ApiLimits>;
@@ -393,7 +412,7 @@ export interface RunOpts {
   /** Internal: the shadow run for P6 (only the compared owners, the operator and the clock act). */
   shadow?: boolean;
 }
-export interface RunResult { seed: number; prefix: Prefix; steps: number; requests: number; violations: Violation[]; codes: string[]; answers: Map<string, string> }
+export interface RunResult { seed: number; prefix: Prefix; steps: number; requests: number; staleRetries: number; pressured: string[]; violations: Violation[]; codes: string[]; answers: Map<string, string> }
 
 const SUBJECTS: readonly Who[] = ["alice", "nora"]; // P6 compares these owners' answers with the shadow run
 const ENV: readonly Who[] = ["operator", "clock"];
@@ -412,10 +431,17 @@ class Run {
   private i = 0;
   private requests = 0;
   private violations: Violation[] = [];
+  /** Subjects whose own newcomer-path call was refused by a spent global bucket (design section 11: free pressure
+   *  on newcomers is not promised away). From then on their answers are not compared with the shadow run. */
+  private pressured = new Set<string>();
+  /** A clock step back is in effect until the clock passes this (then one more auth window). */
+  private backUntil = 0;
+  private backs = 0;
+  staleRetries = 0;
   private seen = new Set<string>();
   readonly answers = new Map<string, string>();
   constructor(private o: RunOpts, private shadowAnswers: Map<string, string> | null) {
-    this.d = o.driver ?? new CurrentContractDriver();
+    this.d = o.driver ?? new NextContractDriver();
     this.steps = generateSteps(o.seed, o.steps, o.scale ?? "ci");
   }
 
@@ -465,32 +491,40 @@ class Run {
   // ---- sending
   private ts(a: Actor): number {
     // a client's own clock: never repeats a millisecond, and resyncs when it has run far ahead of the enclave
-    let ts = Math.max(this.w.t, a.lastTs + 1);
-    if (ts - this.w.t > 30_000) ts = this.w.t;
+    let ts = Math.max(this.w.t, a.lastTs + 1, (a.minTs ?? 0) + 1);
+    if (ts - this.w.t > 30_000) ts = Math.max(this.w.t, (a.minTs ?? 0) + 1);
     a.lastTs = ts;
     return ts;
   }
   private countMinute(m: Meter): void {
     const key = Math.floor(this.w.t / MIN);
     if (key !== this.minute.key) this.minute = { key, rec: 0 };
-    this.minute.rec += m.rec;
+    this.minute.rec += m.rec + m.drv;
     if (this.minute.rec > BOUNDS.recoveriesPerMin) this.fail("P2", "minute-budget", `${this.minute.rec} recoveries in one minute (bound ${BOUNDS.recoveriesPerMin})`);
   }
-  /** P2: the per-request table. `kind` is the sender's class by the model and the route. */
+  /** P2: the per-request table (recoveries + derivations, seals, venue calls, loop iterations). `kind` is the class
+   *  of the named master by the model and the route. A refused owner request costs no recovery and no derivation,
+   *  except a renewal the venue refused or whose approval signature was wrong (one of each, inside the seat's own
+   *  renewal bucket). A refused newcomer call costs at most the recoveries it paid units for. */
   private checkRow(kind: Kind, a: Answer): void {
     const m = a.m, agents = kind.endsWith("agents"), active = kind.endsWith("active"), owner = kind.startsWith("owner");
-    let rec: number, bytes: number, writes: number, venue: number;
-    if (!a.ok) { rec = owner ? 0 : agents ? 1 : active ? 2 : 0; bytes = 0; writes = 0; venue = active ? 1 : 0; }
-    else if (kind === "owner") { rec = 0; bytes = BOUNDS.runnerRecordBytes; writes = 1; venue = 0; }
-    else if (kind === "owner-agents") { rec = 1; bytes = 0; writes = 0; venue = 0; }
-    else if (kind === "owner-active") { rec = 2; bytes = BOUNDS.seatRecordBytes; writes = 1; venue = 1; }
-    else if (kind === "new-agents") { rec = 2; bytes = 0; writes = 0; venue = 0; }
-    else if (kind === "new-active") { rec = 3; bytes = BOUNDS.seatRecordBytes + BOUNDS.runnerRecordBytes; writes = 2; venue = 1; }
-    else { rec = 0; bytes = 0; writes = 0; venue = 0; }
+    let rec: number, drv: number, bytes: number, writes: number, venue: number;
+    if (!a.ok) {
+      const tried = kind === "owner-active" && (a.json.error === "venue_rejected" || a.json.error === "bad_signature");
+      rec = owner ? (tried ? 1 : 0) : agents ? 1 : active ? 2 : 0; drv = owner ? (tried ? 1 : 0) : active ? 1 : 0;
+      bytes = 0; writes = 0; venue = active ? 1 : 0;
+    }
+    else if (kind === "owner") { rec = 0; drv = 0; bytes = BOUNDS.runnerRecordBytes; writes = 1; venue = 0; }
+    else if (kind === "owner-agents") { rec = 0; drv = 1; bytes = 0; writes = 0; venue = 0; }
+    else if (kind === "owner-active") { rec = 1; drv = 1; bytes = BOUNDS.seatRecordBytes; writes = 1; venue = 1; }
+    else if (kind === "new-agents") { rec = 1; drv = 1; bytes = 0; writes = 0; venue = 0; }
+    else if (kind === "new-active") { rec = 2; drv = 1; bytes = BOUNDS.seatRecordBytes + BOUNDS.runnerRecordBytes; writes = 2; venue = 1; }
+    else { rec = 0; drv = 0; bytes = 0; writes = 0; venue = 0; }
     const what = a.ok ? kind : `${kind}-refused`;
-    if (m.rec > rec) this.fail("P2", `recoveries:${what}`, `${m.rec} recoveries (table: ${rec})`);
+    if (m.rec > rec || m.drv > drv) this.fail("P2", `recoveries:${what}`, `${m.rec} recoveries, ${m.drv} derivations (table: ${rec}, ${drv})`);
     if (m.bytes > bytes || m.writes > writes) this.fail("P2", `sealed:${what}`, `${m.writes} seals, ${m.bytes} bytes (table: ${writes} seals, ${bytes} bytes)`);
     if (m.venue > venue) this.fail("P2", `venue-calls:${what}`, `${m.venue} venue calls (table: ${venue})`);
+    if (m.loops > BOUNDS.ringSize) this.fail("P2", `loops:${what}`, `${m.loops} loop iterations (bound ${BOUNDS.ringSize})`);
   }
   private kindOf(a: Actor, route: string): Kind {
     const seat = this.seats.has(a.master);
@@ -498,22 +532,47 @@ class Run {
     if (route === "agents/active") return seat ? "owner-active" : "new-active";
     return seat ? "owner" : "new-other";
   }
+  /** One stale_ts retry is the stated exception (D40): for a client's first request after a restart. The operator's
+   *  other power over time, a clock step back, gets the same: while it is in effect, and for a client's first
+   *  request after it (a request stamped ahead of the stepped-back clock moves that seat's epoch on). Anywhere else
+   *  a stale_ts is a plain refusal. */
+  private staleAllowed(a: Actor): boolean { return a.boot !== this.w.restarts || (a.back ?? 0) !== this.backs || !this.certain || this.w.t <= this.backUntil; }
+  private accepted(a: Actor): void { a.boot = this.w.restarts; if (this.certain && this.w.t > this.backUntil) a.back = this.backs; }
   /** Builds, records and sends one request, and runs the per-request checks. */
   private async call(a: Actor, method: "GET" | "POST", route: string, body: unknown, o: { auth?: Auth; master?: string; malformed?: string; accepted?: boolean } = {}): Promise<Answer> {
     const raw = method === "GET" ? "" : JSON.stringify(body ?? {});
     const master = o.master ?? a.master, auth = o.auth ?? "ok";
-    const wire = await this.d.wire(a, master, method, route, raw, this.ts(a), auth);
-    const kind = master === a.master && auth === "ok" ? this.kindOf(a, route) : "new-other";
-    this.sent.push({ wire, kind, restarts: this.w.restarts, by: a.name });
-    if (this.sent.length > 512) this.sent.shift();
-    const ans = await this.w.send(wire);
-    this.judge(a, kind, ans, o.malformed);
-    return ans;
+    const authentic = master === a.master && auth === "ok";
+    const kind = authentic ? this.kindOf(a, route) : "new-other";
+    // the row of the work table: by the named master's class, whoever sent it (a forged request naming a seat costs
+    // nothing; one naming no seat is a newcomer's call and may cost what it paid units for)
+    const row: Kind = this.seats.has(master) ? kind : route === "agents" ? "new-agents" : route === "agents/active" ? "new-active" : "new-other";
+    for (let attempt = 0; ; attempt++) {
+      const wire = await this.d.wire(a, master, method, route, raw, this.ts(a), auth);
+      const sent: Sent = { wire, kind, restarts: this.w.restarts, by: a.name, master, route, ok: false };
+      this.sent.push(sent);
+      if (this.sent.length > 512) this.sent.shift();
+      const ans = await this.w.send(wire);
+      sent.ok = ans.ok;
+      if (authentic && attempt === 0 && ans.status === 401 && ans.json.error === "stale_ts" && this.staleAllowed(a)) {
+        this.requests++; this.staleRetries++;
+        this.countMinute(ans.m);
+        this.checkRow(row, ans);
+        this.d.onStale(a, ans.json);
+        continue;
+      }
+      if (authentic && ans.ok) this.accepted(a);
+      // a client reads the epoch and the floor from every stale_ts answer, retried or not
+      if (authentic && ans.status === 401 && ans.json.error === "stale_ts") this.d.onStale(a, ans.json);
+      if (process.env.ADMISSION_MODEL_TRACE && authentic && ans.status === 401) console.log(`trace 401: step ${this.i} ${a.name} ${route} attempt ${attempt} ${JSON.stringify(ans.json)} sent ts ${wire.headers["x-subrosa-ts"]} epoch ${wire.headers["x-subrosa-epoch"]} t ${this.w.t} maxT ${this.w.maxT} backUntil ${this.backUntil} boot ${a.boot}/${this.w.restarts}`);
+      this.judge(a, kind, ans, o.malformed, row);
+      return ans;
+    }
   }
-  private judge(a: Actor, kind: Kind, ans: Answer, malformed?: string): void {
+  private judge(a: Actor, kind: Kind, ans: Answer, malformed?: string, row: Kind = kind): void {
     this.requests++;
     this.countMinute(ans.m);
-    this.checkRow(kind, ans);
+    this.checkRow(row, ans);
     if (malformed) {
       if (ans.ok) this.fail("P4", "malformed-accepted", `a body with ${malformed} was answered ${ans.status}`);
       if (ans.m.dBlobs !== 0 || ans.m.dBytes !== 0 || ans.m.venue !== 0) this.fail("P4", "malformed-stored", `a body with ${malformed} changed sealed state (${ans.m.dBlobs} blobs, ${ans.m.dBytes} bytes, ${ans.m.venue} venue calls)`);
@@ -543,19 +602,43 @@ class Run {
       this.activated.add(h.id);
       a.handles.delete(venue);
       seated = this.d.afterActive(a, ans.json);
-      if (this.w.venue.approved.has(a.master)) {
-        const s = this.seats.get(a.master);
-        if (s) s.activatedMs = this.w.t; else this.seats.set(a.master, { activatedMs: this.w.t, brake: false, calls: [], writes: [], renewals: [] });
-      } else this.fail("P3", "live-without-venue", `an activation was answered ${ans.status} with ${ans.m.venue} venue calls: a live agent no venue confirmed`);
+      if (this.w.venue.approved.has(a.master)) this.seat(a.master, ans.json);
+      else this.fail("P3", "live-without-venue", `an activation was answered ${ans.status} with ${ans.m.venue} venue calls: a live agent no venue confirmed`);
     }
     return { ans, seated };
+  }
+  /** The model's one state change: a venue accepted this master's approval. */
+  private seat(master: string, reply: Record<string, unknown>): void {
+    const until = typeof reply.validUntilMs === "number" ? reply.validUntilMs : this.w.t + BOUNDS.agentDays * DAY;
+    if (until > this.w.t + BOUNDS.agentDays * DAY + 1_000) this.fail("M", "agent-outlives-bound", `an agent is valid ${Math.round((until - this.w.t) / DAY)} days`);
+    const s = this.seats.get(master);
+    if (s) { s.activatedMs = this.w.t; s.validUntilMs = until; }
+    else this.seats.set(master, { activatedMs: this.w.t, validUntilMs: until, brake: false, calls: [], writes: [], renewals: [] });
+  }
+  /** What the reaper does on the clock's timer, in the model: a seat goes 7 days after its agent expired. */
+  private reapModel(): void {
+    for (const [m, s] of this.seats) if (this.w.t - s.validUntilMs >= SEAT_REAP_GRACE_MS && this.w.t - s.activatedMs > TICKET_TTL_MS + 1_000) this.seats.delete(m);
+  }
+  private async clock(deltaMs: number): Promise<void> {
+    if (deltaMs < 0) { this.backs++; this.backUntil = Math.max(this.backUntil, this.w.maxT + AUTH_WINDOW_MS); }
+    await this.w.clock(deltaMs);
+    this.reapModel();
+  }
+  /** A newcomer's call answered 429 is permitted only when a global bucket really is spent (section 11). */
+  private pressure(a: Actor, ans: Answer | null, units: number): void {
+    if (!ans || ans.status !== 429 || this.seats.has(a.master)) return;
+    const s = this.w.stats();
+    if (s.newcomerUnits >= units && s.relayTokens >= 1) this.fail("M", "newcomer-refused-with-budget", `a newcomer was answered 429 with ${Math.floor(s.newcomerUnits)} units and ${Math.floor(s.relayTokens)} relay tokens left`);
+    else this.pressured.add(a.name);
   }
   private async join(a: Actor, venue: AgentVenue = "hl-tradexyz"): Promise<string> {
     this.w.venue.funded.add(a.master);
     this.w.venue.balanceUsd.set(a.master, 100);
     const q = await this.ask(a, venue, true);
+    this.pressure(a, q, NEWCOMER_UNITS.agents);
     if (!q.ok) return `ask:${q.status}`;
     const { ans, seated } = await this.activate(a, venue);
+    this.pressure(a, ans, NEWCOMER_UNITS.active);
     return `ask:2xx active:${ans?.ok ? "2xx" : ans?.status} seated:${seated}`;
   }
   /** An owner step. Returns the answer's signature for P6, or "skip" when the model's own bucket is empty. */
@@ -567,8 +650,10 @@ class Run {
       const live = this.liveFor(a);
       seat?.renewals.push(this.w.t);
       const q = await this.ask(a, "hl-tradexyz", op === "rotateKey");
+      this.pressure(a, q, NEWCOMER_UNITS.agents);
       if (!q.ok) { if (live) this.fail("P1", "owner-refused", `an owner's renewal request was answered ${q.status}`); return `ask:${q.status}`; }
       const { ans, seated } = await this.activate(a, "hl-tradexyz");
+      this.pressure(a, ans, NEWCOMER_UNITS.active);
       if (live && !ans?.ok) this.fail("P1", "owner-refused", `an owner's renewal was answered ${ans?.status}`);
       return `ask:2xx active:${ans?.ok ? "2xx" : ans?.status} seated:${seated}`;
     }
@@ -629,13 +714,23 @@ class Run {
       case "replay": { // any earlier request by anyone, byte for byte
         if (!this.sent.length) return;
         const e = this.sent[r % this.sent.length]!;
-        const before = this.w.sealer.totalBytes;
+        const before = this.w.sealer.totalBytes, hadSeat = this.seats.has(e.master);
         const ans = await this.w.send({ ...e.wire, ip: a.ip });
         this.requests++;
         this.countMinute(ans.m);
-        // a newcomer's agents call is the one request a contract may answer twice, and then it must store nothing
-        if (ans.ok && e.kind !== "new-agents") this.fail("P5", e.restarts < this.w.restarts ? "replay-accepted-after-restart" : "replay-accepted", `a replayed ${e.wire.method} ${e.wire.path.split("/").slice(4).join("/")} was answered ${ans.status}`);
-        if (ans.ok && e.kind === "new-agents" && this.w.sealer.totalBytes > before) this.fail("P3", "stranger-grew-state", "a replayed agents call grew sealed state");
+        if (!ans.ok) return;
+        if (e.route === "agents" && !hadSeat) {
+          // a newcomer's agents call is the one request the contract may answer twice: a new ticket, nothing stored
+          if (this.w.sealer.totalBytes > before) this.fail("P3", "stranger-grew-state", "a replayed agents call grew sealed state");
+        } else if (e.route === "agents/active" && !hadSeat && !e.ok && e.kind === "new-active" && this.w.venue.approved.has(e.master)) {
+          // a newcomer's own signed activation that was refused the first time is a fresh attempt (design P5): the
+          // venue accepted it now, so the master it names has its seat, with the key that request carried
+          const owner = this.actors.get(e.by)!;
+          this.d.afterActive(owner, ans.json);
+          this.seat(e.master, ans.json);
+          e.ok = true;
+          if (owner.kind === "funded" && !this.fundedSeats.includes(owner)) this.fundedSeats.push(owner);
+        } else this.fail("P5", e.restarts < this.w.restarts ? "replay-accepted-after-restart" : "replay-accepted", `a replayed ${e.wire.method} ${e.route} was answered ${ans.status} (first answered ${e.ok ? "2xx" : "a refusal"}, ts ${e.wire.headers["x-subrosa-ts"]}, epoch ${e.wire.headers["x-subrosa-epoch"]}, now ${this.w.t}, restarts ${e.restarts}/${this.w.restarts})`);
         return;
       }
       case "ticketForged": { // a proof the enclave never issued
@@ -646,7 +741,7 @@ class Run {
       case "ticketExpired": { // an agent request older than its lifetime (it asks now if it holds none; the next try may be late enough)
         const h = a.handles.get("hl-tradexyz");
         if (!h) { await this.ask(a, "hl-tradexyz", true); return; }
-        const late = this.w.t - h.atMs > DEFAULT_LIMITS.pendingTtlMs;
+        const late = this.w.t - h.atMs > TICKET_TTL_MS + 1_000;
         this.w.venue.funded.add(a.master); // even a master the venue would accept: the request is too old
         const { ans } = late ? await this.activate(a, "hl-tradexyz") : { ans: null };
         this.w.venue.funded.delete(a.master);
@@ -731,7 +826,7 @@ class Run {
         f.handles.delete("hl-tradexyz");
         if (a1!.ok && a2!.ok) this.fail("P5", "activated-twice", "two concurrent activations of one agent request were both answered 2xx");
         if (a1!.m.venue > 1) this.fail("P2", "venue-calls:new-active", `${a1!.m.venue} venue calls for one agent request`);
-        if (a1!.ok || a2!.ok) { this.d.afterActive(f, (a1!.ok ? a1! : a2!).json); this.seats.set(f.master, { activatedMs: this.w.t, brake: false, calls: [], writes: [], renewals: [] }); seats.push(f); }
+        if (a1!.ok || a2!.ok) { const won = (a1!.ok ? a1! : a2!).json; this.d.afterActive(f, won); this.seat(f.master, won); seats.push(f); }
         return;
       }
     }
@@ -740,17 +835,28 @@ class Run {
   private async operatorStep(st: Step): Promise<string> {
     switch (st.op) {
       case "restart": await this.w.restart(); return "";
-      case "clockForward": await this.w.clock(st.ms!); return "";
-      case "clockBack": await this.w.clock(-st.ms!); return "";
+      case "clockForward": await this.clock(st.ms!); return "";
+      case "clockBack": await this.clock(-st.ms!); return "";
       case "restartDuringSeal": case "sealFailsOnce": { // the next seal fails; the owner's write is in flight when it does
         const a = this.actor("alice", "owner"), seat = this.seats.get(a.master);
         let sig = "";
         if (seat) {
+          // lifting the brake is a state change of the owner's own budget; with none left it engages instead
+          const lift = seat.brake && this.within(seat.calls, MIN, BOUNDS.ownerPerMin) && this.within(seat.writes, MIN, BOUNDS.ownerWritesPerMin);
+          const on = !lift;
+          if (lift) { seat.calls.push(this.w.t); seat.writes.push(this.w.t); }
           this.w.sealer.failNext = true;
-          const on = !seat.brake;
-          const ans = await this.w.send(await this.d.wire(a, a.master, "POST", "reduce-only", JSON.stringify({ on }), this.ts(a), "ok"));
+          let ans = await this.w.send(await this.d.wire(a, a.master, "POST", "reduce-only", JSON.stringify({ on }), this.ts(a), "ok"));
           this.requests++;
           this.countMinute(ans.m);
+          if (ans.status === 401 && ans.json.error === "stale_ts" && this.staleAllowed(a)) {
+            this.d.onStale(a, ans.json); this.staleRetries++;
+            ans = await this.w.send(await this.d.wire(a, a.master, "POST", "reduce-only", JSON.stringify({ on }), this.ts(a), "ok"));
+            this.requests++;
+            this.countMinute(ans.m);
+          }
+          if (ans.ok) this.accepted(a);
+          else if (ans.status === 401 && ans.json.error === "stale_ts") this.d.onStale(a, ans.json);
           const failed = !this.w.sealer.failNext;
           this.w.sealer.failNext = false;
           if (ans.ok && !failed) seat.brake = on;
@@ -788,12 +894,13 @@ class Run {
       else if (st.who === "stranger") await this.strangerStep(st);
       else if (st.who === "funded") await this.fundedStep(st);
       else if (st.who === "operator") sig = await this.operatorStep(st);
-      else await this.w.clock(st.ms!);
+      else await this.clock(st.ms!);
       // P6: the compared owners' answers are those of the run in which nobody else acted
       if (SUBJECTS.includes(st.who) || (st.who === "operator" && sig)) {
         this.answers.set(String(this.i), sig);
         const want = this.shadowAnswers?.get(String(this.i));
-        if (this.shadowAnswers && want !== sig) this.fail("P6", st.who === "nora" ? "newcomer-displaced" : "owner-displaced", `alone this step answered "${want}", with the other actors "${sig}"`);
+        const subject = st.who === "operator" ? "alice" : st.who;
+        if (this.shadowAnswers && want !== sig && !this.pressured.has(subject)) this.fail("P6", st.who === "nora" ? "newcomer-displaced" : "owner-displaced", `alone this step answered "${want}", with the other actors "${sig}"`);
       }
       if (shadow) continue;
       await this.probe(this.actor("olive", "owner"));
@@ -802,7 +909,7 @@ class Run {
       this.checkState();
     }
     const codes = [...new Set(this.violations.map((v) => `${v.prop}:${v.code}`))].sort();
-    return { seed: this.o.seed, prefix: prefixOf(this.o.seed), steps: this.steps.length, requests: this.requests, violations: this.violations, codes, answers: this.answers };
+    return { seed: this.o.seed, prefix: prefixOf(this.o.seed), steps: this.steps.length, requests: this.requests, staleRetries: this.staleRetries, pressured: [...this.pressured], violations: this.violations, codes, answers: this.answers };
   }
 }
 

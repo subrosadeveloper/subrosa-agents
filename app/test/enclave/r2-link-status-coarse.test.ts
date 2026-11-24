@@ -15,7 +15,7 @@ async function linked() {
   const env = await makeEnv();
   await sealTokenHashes(env.sealer, { bot: sha256Hex(BOT).slice(2) });
   let t = MON_RTH;
-  const app = withPeer(buildApi({ vault: env.vault, runner: env.runner, sealer: env.sealer, network: "testnet", version: "t", composeHash: async () => "dev", poster: env.poster, now: () => t, region: TEST_REGION }));
+  const app = withPeer(buildApi({ vault: env.vault, runner: env.runner, sealer: env.sealer, network: "testnet", version: "t", composeHash: async () => "dev", confirm: env.poster, now: () => t, region: TEST_REGION }));
   const u = newUser();
   const m = await addMaster(env, MON_RTH - 25 * DAY, "quiet-dip", { watchlist: ["NVDA"], dipPct: 2, weeklyLimitUsd: 5000, venue: "hl-tradexyz" }, "hl-tradexyz", u.address);
   const st = env.runner.master(m)!;

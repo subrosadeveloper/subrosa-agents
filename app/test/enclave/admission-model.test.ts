@@ -2,24 +2,18 @@
 // the clock against the real API, with properties P1 to P6 checked after every step.
 //
 // Modes, by the ADMISSION_MODEL environment variable:
-//   (unset)          the model runs are SKIPPED, with the reason in the test name. Only the harness's own cheap
-//                    self-tests run (no request is sent). This is what `bun test` and ci-local see until the next
-//                    wire contract lands; then the default becomes "enforce".
-//   main-baseline    the expected-fail run on the current contract: every seed runs in collect mode and the test
-//                    passes only if the failures recorded in admission-model.baseline.md are found again. A recorded
-//                    failure that no longer shows fails this mode: the baseline is then out of date.
-//   enforce          the real run: the first violation fails the test and prints the seed and the steps. On the
-//                    current contract this fails, as it must.
-// Knobs: ADMISSION_MODEL_SEEDS (count, default 20), ADMISSION_MODEL_STEPS (default 2000), ADMISSION_MODEL_SEED (one
-// seed, to replay a failure), ADMISSION_MODEL_SCALE=full (the audit's own counts in the scripted prefixes),
-// ADMISSION_MODEL_DRIVER=next (the next contract's driver; a stub for now).
+//   (unset), enforce the real run: the first violation fails the test and prints the seed and the steps.
+//   off              the model runs are skipped (the harness's own cheap self-tests still run).
+// Knobs: ADMISSION_MODEL_SEEDS (count, default 20; ci-local runs 200), ADMISSION_MODEL_STEPS (default 2000),
+// ADMISSION_MODEL_SEED (one seed, to replay a failure), ADMISSION_MODEL_SCALE=full (the audit's own counts in the
+// scripted prefixes). What these properties found on the contract before seats is in admission-model.baseline.md;
+// that run (ADMISSION_MODEL=main-baseline) exists at commit 69e66f4 only, with the contract it ran against.
 import { describe, expect, test } from "bun:test";
-import { CountingSealer, CurrentContractDriver, generateSteps, GRAMMAR, MUTATIONS, NextContractDriver, PREFIXES, prefixOf, prng, PROPERTIES, runModel, type Scale } from "./admission-model";
+import { CountingSealer, generateSteps, GRAMMAR, MUTATIONS, NextContractDriver, PREFIXES, prefixOf, prng, PROPERTIES, runModel, type Scale } from "./admission-model";
 
-const MODE = process.env.ADMISSION_MODEL ?? "";
+const MODE = process.env.ADMISSION_MODEL ?? "enforce";
 const SCALE: Scale = process.env.ADMISSION_MODEL_SCALE === "full" ? "full" : "ci";
 const num = (name: string, dflt: number): number => { const v = Number(process.env[name]); return Number.isSafeInteger(v) && v >= 0 ? v : dflt; };
-const driver = () => (process.env.ADMISSION_MODEL_DRIVER === "next" ? new NextContractDriver() : new CurrentContractDriver());
 
 describe("the harness itself (always runs; sends nothing)", () => {
   test("a run is a pure function of its seed: the same seed gives the same steps, another seed gives others", () => {
@@ -59,60 +53,31 @@ describe("the harness itself (always runs; sends nothing)", () => {
     await s.remove("a/1");
     expect([s.blobCount, s.totalBytes]).toEqual([2, 38 + 29]);
   });
-  test("the next contract's driver is a stub that cannot pass by accident", () => {
-    const d = new NextContractDriver();
-    expect(() => d.agentsBody()).toThrow(/phase B/);
-    expect(() => d.wire()).toThrow(/phase B/);
+  test("the driver: an owner's call carries the MAC and no signature; the two agents calls are also signed", async () => {
+    const { privateKeyToAccount } = await import("viem/accounts");
+    const d = new NextContractDriver(), acct = privateKeyToAccount(`0x${"07".repeat(32)}`);
+    const a = { name: "a", kind: "owner" as const, acct, master: acct.address.toLowerCase(), ip: "192.0.2.1", root: `0x${"09".repeat(32)}` as const, keyIndex: 0, lastTs: 0, junk: 0, handles: new Map(),
+      key: `0x${"0a".repeat(32)}` as `0x${string}`, epoch: "00ff.00000001.0" };
+    const st = await d.wire(a, a.master, "GET", "status", "", 1_700_000_000_000, "ok");
+    expect(Object.keys(st.headers).sort()).toEqual(["content-type", "x-subrosa-epoch", "x-subrosa-mac", "x-subrosa-ts"]);
+    const ag = await d.wire(a, a.master, "POST", "agents", "{}", 1_700_000_000_001, "ok");
+    expect(Object.keys(ag.headers).sort()).toEqual(["content-type", "x-subrosa-epoch", "x-subrosa-mac", "x-subrosa-sig", "x-subrosa-ts"]);
+    expect(Object.keys((await d.wire(a, a.master, "GET", "status", "", 1, "no-mac")).headers)).toEqual(["content-type"]);
+    expect(d.forgedActivateBody(a).ticket as string).toMatch(/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/);
   });
 });
 
-// What the current contract is known to fail, per seed (seed % 10 picks the scripted prefix). Each entry is a
-// property and a short code; admission-model.baseline.md says what each one means. Other violations may show too.
-const BASELINE_STEPS = 200;
-const EVERY_SEED = ["P2:recoveries:owner", "P2:sealed:new-agents", "P3:stranger-grew-state", "P3:blob-over-cap", "P4:malformed-accepted"];
-const BASELINE: Record<number, string[]> = {
-  0: ["P4:malformed-stored", "P5:replay-accepted-after-restart", "P1:probe-awaited-timer"],
-  1: ["P4:malformed-stored"],
-  2: ["P4:malformed-stored"],
-  3: ["P3:blob-count", "P3:heap-items", "P5:replay-accepted-after-restart"],
-  4: ["P6:newcomer-displaced"], //                                  the EV-1u shape
-  5: ["P3:blob-count", "P3:heap-items"],
-  6: ["P4:malformed-stored"],
-  7: ["P3:live-without-venue", "P2:live-master-unbounded"], //      the EV-5r shape
-  8: ["P5:activated-twice", "P2:venue-calls:new-active"],
-  9: ["P5:replay-accepted-after-restart"],
-};
-
-if (MODE === "main-baseline") {
-  describe("admission model, expected-fail baseline on the current contract", () => {
-    for (const seed of Object.keys(BASELINE).map(Number)) {
-      test(`seed ${seed} (${prefixOf(seed)}) breaks the recorded properties`, async () => {
-        const r = await runModel({ seed, steps: BASELINE_STEPS, collect: true, scale: SCALE });
-        console.log(`seed ${seed} ${r.prefix}: ${r.steps} steps, ${r.requests} requests, ${r.codes.length} distinct violations`);
-        for (const v of r.violations) console.log(`  ${v.prop} ${v.code} at step ${v.step} (${v.op}): ${v.detail}`);
-        for (const code of [...EVERY_SEED, ...BASELINE[seed]!]) expect(r.codes.includes(code) ? code : `missing ${code}`).toBe(code);
-      }, 600_000);
-    }
-    test("a seed replays: two runs give the same violations at the same steps", async () => {
-      const a = await runModel({ seed: 8, steps: 120, collect: true }), b = await runModel({ seed: 8, steps: 120, collect: true });
-      expect(a.violations.length).toBeGreaterThan(0);
-      expect(JSON.stringify(a.violations)).toBe(JSON.stringify(b.violations));
-      expect(a.requests).toBe(b.requests);
-    }, 600_000);
-    test("without collect mode the first violation throws, naming the seed and the steps", async () => {
-      await expect(runModel({ seed: 0, steps: 20 })).rejects.toThrow(/seed 0, prefix none[\s\S]*ADMISSION_MODEL_SEED=0/);
-    }, 600_000);
-  });
-} else if (MODE === "enforce") {
+if (MODE === "enforce") {
   describe("admission model", () => {
     const one = process.env.ADMISSION_MODEL_SEED;
     const seeds = one !== undefined ? [Number(one)] : Array.from({ length: num("ADMISSION_MODEL_SEEDS", 20) }, (_, i) => i);
     const steps = num("ADMISSION_MODEL_STEPS", 2_000);
     for (const seed of seeds) test(`seed ${seed} (${prefixOf(seed)}): P1 to P6 hold after each of ${steps} steps`, async () => {
-      const r = await runModel({ seed, steps, scale: SCALE, driver: driver() });
+      const r = await runModel({ seed, steps, scale: SCALE });
+      if (process.env.ADMISSION_MODEL_VERBOSE) console.log(`seed ${seed} ${r.prefix}: ${r.steps} steps, ${r.requests} requests, ${r.staleRetries} stale retries, pressured: ${r.pressured.join(",") || "none"}`);
       expect(r.violations).toEqual([]);
     }, 3_600_000);
   });
 } else {
-  test.skip("admission model: SKIPPED by default until the next wire contract and its driver land (phase B); the current contract fails it by design. ADMISSION_MODEL=main-baseline runs the expected-fail baseline, ADMISSION_MODEL=enforce the real run", () => {});
+  test.skip("admission model: SKIPPED because ADMISSION_MODEL=off", () => {});
 }

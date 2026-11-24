@@ -1,6 +1,10 @@
 // Smoke test through the enclave on the dstack simulator (scripts/enclave/smoke.sh runs it). A throwaway test wallet
 // only; its key and request key live in SUBROSA_SIM_KEYDIR (mode 600) and are never printed. No chain or venue is
 // contacted: /agents only creates a sealed agent key and returns the approval for the user to sign.
+// PHASE C (wire contract): this script still speaks the contract before seats (a signature on every call, the
+// request key in /agents). On the seat contract a master with no seat gets 401 outside the two agents calls, and a
+// seat needs a venue to accept an approval, which the simulator run has no funded account for. It is not part of
+// `bun test` or ci-local; scripts/enclave/smoke.sh fails on it until it is rewritten with the web and SDK change.
 import { createHmac, randomBytes } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";

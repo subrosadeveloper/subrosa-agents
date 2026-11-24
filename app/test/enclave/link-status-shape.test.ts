@@ -12,7 +12,7 @@ const BOT = "bot-token-for-tests";
 async function linked() {
   const env = await makeEnv();
   await sealTokenHashes(env.sealer, { bot: sha256Hex(BOT).slice(2) });
-  const app = withPeer(buildApi({ vault: env.vault, runner: env.runner, sealer: env.sealer, network: "testnet", version: "t", composeHash: async () => "dev", poster: env.poster, now: testClock, region: TEST_REGION }));
+  const app = withPeer(buildApi({ vault: env.vault, runner: env.runner, sealer: env.sealer, network: "testnet", version: "t", composeHash: async () => "dev", confirm: env.poster, now: testClock, region: TEST_REGION }));
   const u = newUser();
   const m = await addMaster(env, MON_RTH, "quiet-dip", { watchlist: ["NVDA"], dipPct: 2, weeklyLimitUsd: 5000, venue: "hl-tradexyz" }, "hl-tradexyz", u.address);
   env.runner.master(m)!.posByVenue = { "hl-tradexyz": { NVDA: 1234.56, AAPL: -40, TSLA: 0 } };

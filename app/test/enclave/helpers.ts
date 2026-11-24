@@ -5,7 +5,8 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { generatePrivateKey, privateKeyToAccount, type PrivateKeyAccount } from "viem/accounts";
 import type { PlaceResult, VenueAdapter, VenueFill, VenueOrder, VenuePosition } from "../../src/venues/types";
-import { buildApi, type VenuePoster } from "../../src/enclave/api";
+import { createHmac } from "node:crypto";
+import { buildApi, type ApiDeps, type VenueConfirmer } from "../../src/enclave/api";
 import { sha256Hex } from "../../src/enclave/canon";
 import { engineConfig } from "../../src/enclave/main";
 import { ReplayLog } from "../../src/enclave/replay";
@@ -81,17 +82,17 @@ export class StaticFeeds implements Feeds {
 
 export interface Env {
   sealer: Sealer; vault: KeyVault; log: ReplayLog; runner: Runner; kill: KillSwitch; feeds: StaticFeeds;
-  venues: Map<string, MockVenue>; logLines: string[]; poster: VenuePoster & { calls: number };
+  venues: Map<string, MockVenue>; logLines: string[]; poster: VenueConfirmer & { calls: number; refuse?: string };
 }
 
-export async function makeEnv(o: { sealer?: Sealer; dir?: string | null; persist?: boolean; childTif?: VenueOrder["tif"]; ioTimeoutMs?: number; equity?: number; placeMode?: PlaceMode } = {}): Promise<Env> {
+export async function makeEnv(o: { nMax?: number; nowMs?: number; sealer?: Sealer; dir?: string | null; persist?: boolean; childTif?: VenueOrder["tif"]; ioTimeoutMs?: number; equity?: number; placeMode?: PlaceMode } = {}): Promise<Env> {
   const sealer = o.sealer ?? new MemorySealer();
-  const vault = await KeyVault.open(sealer);
+  const logLines: string[] = [];
+  const vault = await KeyVault.open(sealer, { nMax: o.nMax, nowMs: o.nowMs ?? TEST_T0, logLine: (s) => logLines.push(s) });
   const log = new ReplayLog(sealer, o.dir ?? null);
   const kill: KillSwitch = { global: false, masters: new Set() };
   const feeds = new StaticFeeds();
   const venues = new Map<string, MockVenue>();
-  const logLines: string[] = [];
   const runner = await Runner.open({
     vault, log, sealer, kill, config: engineConfig(), feeds, network: "testnet", persist: o.persist ?? false,
     childTif: o.childTif, ioTimeoutMs: o.ioTimeoutMs ?? 200, logLine: (s) => logLines.push(s),
@@ -102,23 +103,35 @@ export async function makeEnv(o: { sealer?: Sealer; dir?: string | null; persist
       return v;
     },
   });
-  const poster = { calls: 0, async post() { poster.calls++; return { ok: true }; } };
-  return { sealer, vault, log, runner, kill, feeds, venues, logLines, poster };
+  const poster: Env["poster"] = { calls: 0, async confirm() { poster.calls++; return poster.refuse ? { ok: false, code: poster.refuse } : { ok: true }; } };
+  return useEnv({ sealer, vault, log, runner, kill, feeds, venues, logLines, poster });
 }
 
-/** A master with an active agent on `venue` (approval treated as posted) and a parsed mandate. */
+/** The request keys the tests' owners hold, by master (what a browser derives next to the master key). */
+const reqKeys = new Map<string, Buffer>();
+export const holdKey = (master: string, key: Buffer): void => void reqKeys.set(master.toLowerCase(), key);
+export const reqKeyOf = (master: string): Buffer | undefined => reqKeys.get(master.toLowerCase());
+let seatSeq = 0;
+
+/** Gives `master` a seat with an agent on `venue`, as the activation does once the venue confirmed the approval
+ *  (SeatStore.admit is that one place). Returns the request key the owner now holds. */
+export async function seat(env: Env, master: string, nowMs: number, venue: AgentVenue = "hl-tradexyz", o: { validUntilMs?: number; accountIndex?: number } = {}): Promise<Buffer> {
+  const m = master.toLowerCase(), st = env.vault.seats;
+  const key = reqKeys.get(m) ?? createHmac("sha256", "test-request-key").update(`${m}|${++seatSeq}`).digest();
+  const t = Math.max(nowMs, (st.get(m)?.venues[venue]?.t ?? 0) + 1);
+  st.admit(m, venue, { t, id: st.agentId(m, venue, t), validUntilMs: o.validUntilMs ?? nowMs + 30 * DAY, ...(venue === "arcus" ? { accountIndex: o.accountIndex ?? 1 } : {}) }, key, nowMs);
+  reqKeys.set(m, key);
+  env.runner.ensureMaster(m);
+  await st.save(m);
+  return key;
+}
+
+/** A master with a seat on `venue` and a parsed mandate. */
 export async function addMaster(env: Env, nowMs: number, template: TemplateId, params: unknown, venue: AgentVenue = "hl-tradexyz", master?: `0x${string}`): Promise<`0x${string}`> {
   const id = (master ?? privateKeyToAccount(generatePrivateKey()).address).toLowerCase() as `0x${string}`;
-  if (venue === "arcus") await env.vault.newEd25519Agent(id, "arcus", nowMs);
-  else await env.vault.newEvmAgent(id, venue, nowMs);
-  await env.vault.activate(id, venue, nowMs + 30 * DAY);
+  await seat(env, id, nowMs, venue);
   await env.runner.setMandate(id, parseMandate(template, params, nowMs, "testnet"));
   return id;
-}
-
-/** Todo 30: the venue accepted the approval for the agent this master asked for at /agents (it is live from now). */
-export async function approve(env: Env, master: string, nowMs: number, venue: AgentVenue = "hl-tradexyz"): Promise<void> {
-  await env.vault.activate(master.toLowerCase(), venue, nowMs + 30 * DAY);
 }
 
 export function venueOf(env: Env, master: string, venue: AgentVenue = "hl-tradexyz"): MockVenue {
@@ -139,19 +152,72 @@ export const TEST_REGION: RegionConfig = { mode: "db", trustedProxies: [], looku
 export const withPeer = <A extends { fetch: (r: Request, env?: unknown) => Response | Promise<Response> }>(app: A, ip: string | (() => string) = "192.0.2.1") =>
   ({ fetch: (r: Request) => app.fetch(r, { requestIP: () => ({ address: typeof ip === "string" ? ip : ip() }) }) });
 
-export function api(env: Env, now: () => number = testClock, region: RegionConfig = TEST_REGION) {
-  return withPeer(buildApi({ vault: env.vault, runner: env.runner, sealer: env.sealer, network: "testnet", version: "test", composeHash: async () => "dev-unmeasured", poster: env.poster, now, region }));
+export const TEST_BOOT = "00000000000000aa";
+export function api(env: Env, now: () => number = testClock, region: RegionConfig = TEST_REGION, extra: Partial<ApiDeps> = {}) {
+  return withPeer(buildApi({ vault: env.vault, runner: env.runner, sealer: env.sealer, network: "testnet", version: "test", composeHash: async () => "dev-unmeasured", confirm: env.poster, now, region,
+    bootId: TEST_BOOT, logLine: (s) => env.logLines.push(s), ...extra }));
 }
 
 export const newUser = (): PrivateKeyAccount => privateKeyToAccount(generatePrivateKey());
+type App = { fetch: (r: Request) => Response | Promise<Response> };
+let lastEnv: Env | null = null;
+export const useEnv = (env: Env): Env => (lastEnv = env);
 
-export async function signed(app: { fetch: (r: Request) => Response | Promise<Response> }, user: PrivateKeyAccount, method: string, path: string,
+/** An owner's request: the MAC under its request key, no signature. `key`, `epoch` and `mac` override what the helper
+ *  knows. Like a real client it reads a 401 stale_ts (the enclave's epoch and floor) and tries once more, unless the
+ *  test fixed the epoch or the MAC itself. */
+export async function owned(app: App, master: string, method: string, path: string, body: unknown = undefined,
+  o: { ts?: number; key?: Buffer; epoch?: string; mac?: string; raw?: string; noRetry?: boolean } = {}): Promise<Response> {
+  const m = master.toLowerCase(), raw = o.raw ?? (method === "GET" ? "" : JSON.stringify(body ?? {}));
+  const key = o.key ?? reqKeys.get(m) ?? Buffer.alloc(32, 1);
+  const st = lastEnv?.vault.seats.get(m);
+  const send = (ts: number, epoch: string): Response | Promise<Response> => {
+    const mac = o.mac ?? createHmac("sha256", key).update(`subrosa-req-v2\n${method}\n${path}\n${sha256Hex(raw)}\n${ts}\n${epoch}`).digest("hex");
+    return app.fetch(new Request(`http://enclave${path}`, { method, body: method === "GET" ? undefined : raw,
+      headers: { "content-type": "application/json", "x-subrosa-ts": String(ts), "x-subrosa-mac": mac, "x-subrosa-epoch": epoch } }));
+  };
+  const ts = o.ts ?? ++testNow;
+  const r = await send(ts, o.epoch ?? `${TEST_BOOT}.${st?.nonce ?? "00000000"}.${(st?.gen ?? 0).toString(16)}`);
+  if (r.status !== 401 || o.epoch !== undefined || o.mac !== undefined || o.noRetry) return r;
+  const j = (await r.clone().json().catch(() => ({}))) as { error?: string; epoch?: string; after?: number };
+  if (j.error !== "stale_ts" || typeof j.epoch !== "string") return r;
+  return send(Math.max(ts, (j.after ?? 0) + 1), j.epoch);
+}
+
+/** Old two-step fixture, kept for the runner tests: note when an agent was asked for, then seat it with that expiry. */
+const askedAt = new Map<string, number>();
+export async function pendingAgent(_env: Env, master: string, venue: AgentVenue, nowMs: number): Promise<void> { askedAt.set(`${master.toLowerCase()}|${venue}`, nowMs); }
+export async function activateAgent(env: Env, master: string, venue: AgentVenue, validUntilMs: number): Promise<void> {
+  const k = `${master.toLowerCase()}|${venue}`;
+  await seat(env, master, askedAt.get(k) ?? TEST_T0, venue, { validUntilMs });
+  askedAt.delete(k);
+}
+
+/** A request from `user`: the owner's MAC when the tests seated it (helpers.seat, onboard), else the master's
+ *  signature, which is what a newcomer's two agents calls are judged by. */
+export async function signed(app: App, user: PrivateKeyAccount, method: string, path: string,
   body: unknown = undefined, o: { ts?: number; sig?: string; as?: string } = {}): Promise<Response> {
+  const m = user.address.toLowerCase();
+  if (!o.sig && reqKeys.has(m) && path.toLowerCase().includes(m)) return owned(app, m, method, path, body, { ts: o.ts });
   const raw = method === "GET" ? "" : JSON.stringify(body ?? {});
   const ts = o.ts ?? ++testNow;
   const sig = o.sig ?? (await user.signMessage({ message: `${method}\n${path}\n${sha256Hex(raw)}\n${ts}` }));
   return app.fetch(new Request(`http://enclave${path}`, { method, body: method === "GET" ? undefined : raw,
     headers: { "content-type": "application/json", "x-subrosa-ts": String(ts), "x-subrosa-sig": sig } }));
+}
+
+/** The whole newcomer path over the API: ask for an agent, sign the approval, activate. The user is an owner after. */
+export async function onboard(app: App, env: Env, user: PrivateKeyAccount, venue: AgentVenue = "hl-tradexyz", ts?: () => number): Promise<{ ask: Response; active: Response; reply: Record<string, any> }> {
+  useEnv(env);
+  const base = `/v1/masters/${user.address}`;
+  const ask = await signed(app, user, "POST", `${base}/agents`, { venue }, { ts: ts?.() });
+  const reply = (await ask.clone().json()) as Record<string, any>;
+  if (!ask.ok) return { ask, active: ask, reply };
+  const key = createHmac("sha256", "test-request-key").update(`${user.address.toLowerCase()}|onboard|${++seatSeq}`).digest();
+  const signature = reply.typedData ? await user.signTypedData(reply.typedData) : `0x${"11".repeat(65)}`;
+  const active = await signed(app, user, "POST", `${base}/agents/active`, { ticket: reply.ticket, signature, reqKey: `0x${key.toString("hex")}` }, { ts: ts?.() });
+  if (active.ok) reqKeys.set(user.address.toLowerCase(), key);
+  return { ask, active, reply };
 }
 
 /** Monday 2026-11-16 15:00 UTC = 10:00 ET (regular hours). */

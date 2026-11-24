@@ -13,7 +13,7 @@ export type Job = (typeof JOBS)[number];
 
 const KNOWN = [
   "ENCLAVE_PORT", "ENCLAVE_HOST", "ENCLAVE_DATA_DIR", "ENCLAVE_SEALER", "ENCLAVE_VENUES", "ENCLAVE_JOBS", "ENCLAVE_MAINNET_PROOFS",
-  "ENCLAVE_OPERATOR_TOKEN_SHA256", "ENCLAVE_BOT_TOKEN_SHA256", "ENCLAVE_TICK_MS", "ENCLAVE_VERSION", "ENCLAVE_HL_DEX", "ENCLAVE_CORS_ORIGINS",
+  "ENCLAVE_OPERATOR_TOKEN_SHA256", "ENCLAVE_BOT_TOKEN_SHA256", "ENCLAVE_TICK_MS", "ENCLAVE_SEATS_MAX", "ENCLAVE_VERSION", "ENCLAVE_HL_DEX", "ENCLAVE_CORS_ORIGINS",
 ] as const;
 
 export class ConfigError extends Error {}
@@ -38,6 +38,8 @@ const Schema = z.object({
   ENCLAVE_OPERATOR_TOKEN_SHA256: hash.optional(),
   ENCLAVE_BOT_TOKEN_SHA256: hash.optional(),
   ENCLAVE_TICK_MS: z.coerce.number().int().min(1000).max(3_600_000).default(60_000),
+  // D37: seat capacity N_MAX, an operator setting (no new image to change it); alert lines at 80% and on refusals
+  ENCLAVE_SEATS_MAX: z.coerce.number().int().min(1).max(1_000_000).default(10_000),
   ENCLAVE_VERSION: z.string().default("0.1.0"),
   ENCLAVE_HL_DEX: z.string().default("xyz"),
   // todo 29 gap 6: exact web origins allowed to call the API from a browser (comma list; never *)

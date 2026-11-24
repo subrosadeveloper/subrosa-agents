@@ -1,4 +1,8 @@
-# Admission model: baseline on the current wire contract
+# Admission model: baseline on the wire contract before seats
+
+> History. This is what the model found on the contract that seats replaced (base commit eb10a31). That contract
+> and its driver no longer exist in the tree, so the `main-baseline` mode below runs at commit 69e66f4 only. On the
+> seat contract the same properties run in enforce mode by default and must find nothing: see README.md here.
 
 What `admission-model.test.ts` finds on the current contract (master signature on every call, request MAC for a
 master with a key slot), base commit eb10a31. These are the failures the admission redesign is built to remove.

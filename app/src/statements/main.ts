@@ -4,7 +4,7 @@ import { loadDeployments } from "../../../sdk/src/deployments";
 import { HyperliquidAdapter } from "../venues/hyperliquid";
 import { ReplayLog } from "../enclave/replay";
 import { DstackSealer, fromUtf8, utf8, type Sealer } from "../enclave/sealer";
-import { KeyVault } from "../enclave/vault";
+import { reporterSigner } from "../enclave/vault";
 import { Board } from "./chain";
 import { loadStatementsConfig, StatementsConfigError, type StatementsConfig } from "./config";
 import type { NavMemory, VenueReader } from "./content";
@@ -39,7 +39,7 @@ const sealedNav = (s: Sealer): NavMemory => {
 export async function start(env: Record<string, string | undefined> = process.env, argv: string[] = process.argv.slice(2)) {
   const c = loadStatementsConfig(env);
   const sealer = await makeSealer(c);
-  const reporter = await (await KeyVault.open(sealer)).reporter();
+  const reporter = await reporterSigner(sealer);
   const board = new Board(loadDeployments(c.STATEMENTS_CHAIN_ID, c.STATEMENTS_DEPLOYMENTS_DIR).ReceiptBoard, c.STATEMENTS_RPC_URL);
   const chainId = await board.client.getChainId();
   if (chainId !== c.STATEMENTS_CHAIN_ID) throw new StatementsConfigError(`STATEMENTS_RPC_URL is chain ${chainId}, not ${c.STATEMENTS_CHAIN_ID}`);

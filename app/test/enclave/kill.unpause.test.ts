@@ -3,7 +3,7 @@
 import { describe, expect, test } from "bun:test";
 import { sealTokenHashes } from "../../src/enclave/api";
 import { sha256Hex } from "../../src/enclave/canon";
-import { addMaster, api, makeEnv, newUser, signed } from "./helpers";
+import { addMaster, api, makeEnv, newUser, signed, activateAgent, pendingAgent } from "./helpers";
 
 const T0 = Date.UTC(2026, 10, 17, 15, 0);
 const OP = "operator-test-token-not-a-secret";
@@ -49,8 +49,8 @@ describe("R6 unpause", () => {
     const m = user.address.toLowerCase();
     const path = `/v1/masters/${user.address}/reduce-only`;
     // r2-enclave-01: the brake applies to a master with an active agent (a bare key has nothing to brake)
-    await env.vault.newEvmAgent(m, "hl-tradexyz", T0 - 1000);
-    await env.vault.activate(m, "hl-tradexyz", T0 + 30 * 86_400_000);
+    await pendingAgent(env, m, "hl-tradexyz", T0 - 1000);
+    await activateAgent(env, m, "hl-tradexyz", T0 + 30 * 86_400_000);
     expect((await signed(app, user, "POST", path, {}, { ts: T0 })).status).toBe(200);
     expect(env.runner.killed(m)).toBe(true);
     await kill(app, { scope: "global", on: false });

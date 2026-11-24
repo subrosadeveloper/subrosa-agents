@@ -5,7 +5,7 @@
 // before any route or auth middleware. Requests with no Origin (server to server, the bot) pass untouched.
 import type { MiddlewareHandler } from "hono";
 
-export const CORS_ALLOW_HEADERS = "content-type, x-subrosa-ts, x-subrosa-sig, x-subrosa-mac";
+export const CORS_ALLOW_HEADERS = "content-type, x-subrosa-ts, x-subrosa-sig, x-subrosa-mac, x-subrosa-epoch";
 const LOCAL = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
 export class CorsConfigError extends Error {}

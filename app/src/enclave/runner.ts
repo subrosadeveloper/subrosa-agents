@@ -12,7 +12,8 @@ import type { VenueAdapter, VenueOrder } from "../venues/types";
 import { sha256Hex, utcDay } from "./canon";
 import { childrenFor, decide, seedCommit, sliceSeed, type EngineConfig, type Gates } from "./engine";
 import type { ReplayLog } from "./replay";
-import { fromUtf8, utf8, type Sealer } from "./sealer";
+import { BOOK_RECORD_MAX_BYTES, recordWriter, RUNNER_RECORD_MAX_BYTES, type RecordWriter } from "./records";
+import { fromUtf8, type Sealer } from "./sealer";
 import { assertVenueSigner, type AgentVenue, type ArcusVenueSigner, type KeyVault, type VenueSigner } from "./vault";
 
 export const TICK_MS = 60_000;
@@ -21,6 +22,10 @@ export const MAX_SKEW_MS = 5_000;
 export const EXPIRY_WARN_MS = 3 * 86_400_000;
 /** r2-policy-03: a venue whose key lapsed counts at its last good equity for this long after that read, no longer.
  *  Its cash can leave without the enclave seeing it (the user withdraws directly), so after the grace it is unknown. */
+export const RUNNER_PREFIX = "runner/";
+export const BOOK_PREFIX = "book/";
+/** D38: a venue account under this, with no position and no order, has nothing to trade and nothing to brake. */
+export const MIN_SEAT_USD = 10;
 export const LAPSE_GRACE_MS = 2 * TICK_MS;
 
 export interface KillSwitch { global: boolean; masters: Set<string> } // reduce-only, D17
@@ -66,7 +71,26 @@ export interface MasterState {
   own?: Record<string, { opened: number; closed: number }>;
   /** Children sent (or maybe sent) whose fills are read on the next good tick. */
   unread?: Unread[];
+  /** Counts mandates set; the sealed book names the one its rule state belongs to (see CORE_KEYS). */
+  ruleSeq?: number;
 }
+
+/** One master is sealed as two records, so that what an owner's request changes is always one small write:
+ *   runner/<master>  the core: what the owner sets (mandate, brake) and the few numbers that go with them. At most
+ *                    RUNNER_RECORD_MAX_BYTES; its size depends on the mandate alone, never on trading.
+ *   book/<master>    everything the tick keeps (queued children, rule state, last reads). Written by the tick only.
+ *  A new mandate resets the rule state in memory at once and on disk at the next tick; until then the sealed book
+ *  still names the old mandate (`ruleFor`), and a restart in between drops its rule state for that reason. */
+const CORE_KEYS = ["masterId", "network", "mandate", "userBrake", "mustClose", "peakEquityUsd", "lastEquityUsd", "ruleSeq"] as const;
+type Core = Pick<MasterState, (typeof CORE_KEYS)[number]>;
+type Book = Omit<MasterState, (typeof CORE_KEYS)[number]> & { ruleFor: number };
+function splitState(m: MasterState): { core: Core; book: Book } {
+  const core: Record<string, unknown> = {}, book: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(m)) ((CORE_KEYS as readonly string[]).includes(k) ? core : book)[k] = v;
+  book.ruleFor = m.ruleSeq ?? 0;
+  return { core: core as unknown as Core, book: book as unknown as Book };
+}
+const emptyBook = (): Omit<Book, "ruleFor"> => ({ ruleState: {}, newRiskByDay: {}, week: "", weekSpentUsd: 0, posByVenue: {}, pending: [], resting: [] });
 
 export interface FeedSnapshot {
   prices: Record<string, number>; highs20d: Record<string, number>; stockExposureUsd: Record<string, number>;
@@ -112,6 +136,13 @@ export class Runner {
   private rules = new Map<string, Rule[]>();
   private adapters = new Map<string, VenueAdapter>();
   private seedKey: Uint8Array | null = null;
+  private writer!: RecordWriter<Core>;
+  private bookWriter!: RecordWriter<Book>;
+  private dirty = new Set<string>();
+  private bookDue = new Set<string>();
+  private flushing = new Map<string, Promise<void>>();
+  /** Digests of each master's core and book as last sealed, so only what changed is sealed. */
+  private saved = new Map<string, [string, string]>();
   private configHashP: Promise<`0x${string}`> | null = null;
   lastTickMs = 0;
 
@@ -120,9 +151,26 @@ export class Runner {
   static async open(o: RunnerOpts): Promise<Runner> {
     const r = new Runner(o);
     r.seedKey = await o.sealer.deriveKey("slice-seed/v1");
-    if (o.persist !== false && (await o.sealer.has("masters/index"))) {
-      const all = JSON.parse(fromUtf8(await o.sealer.unseal("masters/index"))) as MasterState[];
-      for (const m of all) r.masters.set(m.masterId, m);
+    r.writer = recordWriter<Core>(o.sealer, RUNNER_PREFIX, RUNNER_RECORD_MAX_BYTES);
+    r.bookWriter = recordWriter<Book>(o.sealer, BOOK_PREFIX, BOOK_RECORD_MAX_BYTES);
+    if (o.persist !== false) {
+      // two records per master; what belongs to a master with no seat any more (reaped while down) is removed
+      for (const name of await o.sealer.list(BOOK_PREFIX)) if (!o.vault.hasActive(name.slice(BOOK_PREFIX.length))) await o.sealer.remove(name);
+      for (const name of await o.sealer.list(RUNNER_PREFIX)) {
+        const id = name.slice(RUNNER_PREFIX.length);
+        if (!o.vault.hasActive(id)) { await o.sealer.remove(name); continue; }
+        const rawCore = fromUtf8(await o.sealer.unseal(name));
+        const core = JSON.parse(rawCore) as Core;
+        if (core.masterId !== id) throw new Error("bad runner record");
+        let rawBook = "";
+        let book: Omit<Book, "ruleFor"> & { ruleFor?: number } = emptyBook();
+        if (await o.sealer.has(BOOK_PREFIX + id)) { rawBook = fromUtf8(await o.sealer.unseal(BOOK_PREFIX + id)); book = JSON.parse(rawBook) as Book; }
+        const { ruleFor, ...rest } = book;
+        const m = { ...rest, ...core } as MasterState;
+        if (ruleFor !== (core.ruleSeq ?? 0)) m.ruleState = {}; // the book was sealed under an earlier mandate
+        r.masters.set(id, m);
+        r.saved.set(id, [sha256Hex(rawCore), rawBook ? sha256Hex(rawBook) : ""]);
+      }
     }
     return r;
   }
@@ -130,9 +178,73 @@ export class Runner {
   get killSwitch(): KillSwitch { return this.o.kill; }
   get seedKeyForReplay(): Uint8Array { return this.seedKey!; }
 
-  async persist(): Promise<void> {
+  /** Seals this one master's core record (at most RUNNER_RECORD_MAX_BYTES; the writer throws above it) through a
+   *  per-master write-behind that always writes the latest state, or removes its records when the master is gone.
+   *  `book`: also its trading book (the tick asks for that; a request never does). The caller that made a change
+   *  awaits its own seal. Nothing here is O(masters). */
+  save(masterId: string, book = false): Promise<void> {
+    if (this.o.persist === false) return Promise.resolve();
+    const id = masterId.toLowerCase();
+    this.dirty.add(id);
+    if (book) this.bookDue.add(id);
+    let p = this.flushing.get(id);
+    if (!p) {
+      p = this.flush(id).finally(() => { if (this.flushing.get(id) === p) this.flushing.delete(id); });
+      this.flushing.set(id, p);
+    }
+    return p;
+  }
+  private async flush(id: string): Promise<void> {
+    await Promise.resolve();
+    while (this.dirty.has(id)) {
+      this.dirty.delete(id);
+      const withBook = this.bookDue.delete(id);
+      const m = this.masters.get(id);
+      try {
+        if (!m) { this.saved.delete(id); await this.o.sealer.remove(RUNNER_PREFIX + id); await this.o.sealer.remove(BOOK_PREFIX + id); continue; }
+        const { core, book } = splitState(m);
+        const was = this.saved.get(id) ?? ["", ""];
+        const cd = sha256Hex(JSON.stringify(core)), bd = sha256Hex(JSON.stringify(book));
+        if (cd !== was[0]) { await this.writer.write(id, core); this.saved.set(id, [cd, (this.saved.get(id) ?? was)[1]]); }
+        if (withBook && bd !== was[1]) { await this.bookWriter.write(id, book); this.saved.set(id, [(this.saved.get(id) ?? was)[0], bd]); }
+      } catch (e) { this.dirty.add(id); if (withBook) this.bookDue.add(id); throw e; }
+    }
+  }
+  /** After a tick: seals only the masters whose state changed, core and book. */
+  private async saveChanged(ms: MasterState[]): Promise<void> {
     if (this.o.persist === false) return;
-    await this.o.sealer.seal("masters/index", utf8(JSON.stringify([...this.masters.values()])));
+    for (const m of ms) {
+      if (this.masters.get(m.masterId) !== m) continue;
+      const { core, book } = splitState(m), was = this.saved.get(m.masterId);
+      if (was && was[0] === sha256Hex(JSON.stringify(core)) && was[1] === sha256Hex(JSON.stringify(book))) continue;
+      try { await this.save(m.masterId, true); } catch (e) { this.say(`ALERT runner_record_not_saved error=${e instanceof Error ? e.name : "error"}`); }
+    }
+  }
+  /** The seat was reaped: the runner forgets the master and removes its record. */
+  drop(masterId: string): void {
+    const id = masterId.toLowerCase();
+    if (!this.masters.delete(id)) return;
+    for (const k of [...this.adapters.keys()]) if (k.startsWith(`${id}|`)) this.adapters.delete(k);
+    this.o.vault.dropSigners(id);
+    void this.save(id).catch(() => this.say("ALERT runner_record_not_removed"));
+  }
+  /** D38, asked by the reaper only while the enclave is full: true when a fresh read of every venue this master has
+   *  an agent on shows under MIN_SEAT_USD, no position, and the runner holds no order or obligation for it. A read
+   *  that fails, an expired key (it cannot be read as this agent) and anything in flight all answer false. */
+  async venueDead(masterId: string, nowMs: number): Promise<boolean> {
+    const m = this.master(masterId);
+    if (!m) return false;
+    if (m.pending.length || m.resting.length || m.mustClose?.length || m.unread?.length) return false;
+    const recs = this.o.vault.records(m.masterId);
+    if (!recs.length) return false;
+    for (const r of recs) {
+      if (r.validUntilMs === null || r.validUntilMs <= nowMs) continue; // an expired agent is the 7-day rule's business
+      try {
+        const [pos, eq] = await this.readVenue(m, r.venue, nowMs, this.o.ioTimeoutMs ?? 10_000);
+        if (!(eq < MIN_SEAT_USD) || pos.some((p) => p.sizeUsd !== 0)) return false;
+      } catch { return false; }
+    }
+    return recs.some((r) => r.validUntilMs !== null && r.validUntilMs > nowMs);
   }
 
   master(masterId: string): MasterState | undefined { return this.masters.get(masterId.toLowerCase()); }
@@ -153,10 +265,10 @@ export class Runner {
     const carry: Obligation[] = [...(m.mustClose ?? [])];
     for (const r of this.ruleSet(m)) for (const o of r.obligations?.(m.ruleState[r.id] ?? r.initial()) ?? []) carry.push(o);
     m.mustClose = carry.filter((o, i) => carry.findIndex((x) => x.venue === o.venue && x.market === o.market) === i);
-    m.mandate = mandate; m.ruleState = {}; m.peakEquityUsd = m.lastEquityUsd;
-    await this.persist();
+    m.mandate = mandate; m.ruleState = {}; m.peakEquityUsd = m.lastEquityUsd; m.ruleSeq = (m.ruleSeq ?? 0) + 1;
+    await this.save(masterId);
   }
-  async setUserBrake(masterId: string, on: boolean): Promise<void> { this.ensureMaster(masterId).userBrake = on; await this.persist(); }
+  async setUserBrake(masterId: string, on: boolean): Promise<void> { this.ensureMaster(masterId).userBrake = on; await this.save(masterId); }
   killed(masterId: string): boolean {
     const m = this.master(masterId);
     return this.o.kill.global || this.o.kill.masters.has(masterId.toLowerCase()) || !!m?.userBrake;
@@ -317,7 +429,7 @@ export class Runner {
     await each((m) => this.tickMaster(m, nowMs, cfgHash, res));
     await each((m) => this.sendDue(m, nowMs, res, "new-risk"));
     this.lastTickMs = nowMs;
-    await this.persist();
+    await this.saveChanged(order);
     return res;
   }
 

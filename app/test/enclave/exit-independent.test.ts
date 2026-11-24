@@ -52,7 +52,8 @@ describe("R7 exits are independent of the enclave", () => {
     const b = await addMaster(env, T0 - 1000, "quiet-dip", { watchlist: ["NVDA", "TSLA"], dipPct: 2, weeklyLimitUsd: 5000, venue: "hl-tradexyz" });
     env.feeds.snap = { prices: {}, highs20d: {}, stockExposureUsd: {} };
     await env.runner.tick(T0);
-    await env.vault.forget(a, "hl-tradexyz");
+    // the enclave side of a revoke: the agent is no longer usable (an agent key is derived, there is no blob to forget)
+    env.vault.seats.get(a)!.venues["hl-tradexyz"]!.validUntilMs = T0;
     const before = venueOf(env, a).attempts;
     env.feeds.snap = { prices: { NVDA: 90, TSLA: 90 }, highs20d: { NVDA: 100, TSLA: 100 }, stockExposureUsd: {} };
     for (let i = 1; i < 20; i++) await env.runner.tick(T0 + i * 60_000);

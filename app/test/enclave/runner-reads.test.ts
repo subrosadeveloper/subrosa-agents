@@ -1,7 +1,7 @@
 // Runner read hygiene (follow-ups from the venues lane): no venue reads for a master with nothing to do, and an
 // abandoned read is aborted and never piles up behind later ticks.
 import { describe, expect, test } from "bun:test";
-import { addMaster, makeEnv, MockVenue, DAY, MIN } from "./helpers";
+import { addMaster, makeEnv, MockVenue, DAY, MIN, activateAgent, pendingAgent } from "./helpers";
 
 const T0 = Date.UTC(2026, 10, 17, 15, 0);
 
@@ -18,8 +18,8 @@ describe("runner reads", () => {
   test("reads: a master with an agent but no mandate and nothing queued is never read", async () => {
     const env = await makeEnv();
     const m = "0x00000000000000000000000000000000000000a1";
-    await env.vault.newEvmAgent(m, "hl-tradexyz", T0 - 1000);
-    await env.vault.activate(m, "hl-tradexyz", T0 + 30 * DAY);
+    await pendingAgent(env, m, "hl-tradexyz", T0 - 1000);
+    await activateAgent(env, m, "hl-tradexyz", T0 + 30 * DAY);
     env.runner.ensureMaster(m);
     for (let i = 0; i < 5; i++) await env.runner.tick(T0 + i * MIN);
     expect(env.venues.has(`${m}|hl-tradexyz`)).toBe(false);

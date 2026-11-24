@@ -7,6 +7,9 @@ export const SEAL_OVERHEAD_BYTES = 28;
 /** Sealed size caps, overhead included. */
 export const SEAT_RECORD_MAX_BYTES = 1_024;
 export const RUNNER_RECORD_MAX_BYTES = 4_096;
+/** The runner's trading book for one master (its queued children, rule state, last reads). Written by the tick
+ *  only, never by a request; a master's own orders are all that can grow it. */
+export const BOOK_RECORD_MAX_BYTES = 32_768;
 
 export class RecordTooLarge extends Error {
   constructor(readonly bytes: number, readonly cap: number) { super(`record of ${bytes} sealed bytes is over its cap of ${cap}`); }

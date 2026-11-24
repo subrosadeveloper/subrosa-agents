@@ -1,7 +1,7 @@
 // RC4 (r1-enclave-02, r1-policy-01): one unreadable or lapsed venue makes equity unknown: no new risk for that master
 // (fail closed), never decisions on frozen equity. Closes still go out.
 import { describe, expect, test } from "bun:test";
-import { addMaster, makeEnv, venueOf, DAY, MIN } from "./helpers";
+import { addMaster, makeEnv, venueOf, DAY, MIN, activateAgent, pendingAgent } from "./helpers";
 
 const T0 = Date.UTC(2026, 10, 17, 15, 0);
 const DIP = { watchlist: ["NVDA"], dipPct: 2, weeklyLimitUsd: 5000, venue: "hl-tradexyz" };
@@ -9,8 +9,8 @@ const DIP = { watchlist: ["NVDA"], dipPct: 2, weeklyLimitUsd: 5000, venue: "hl-t
 async function twoVenues(arcusDays: number) {
   const env = await makeEnv({ equity: 10_000 });
   const m = await addMaster(env, T0 - 1000, "quiet-dip", DIP);
-  await env.vault.newEd25519Agent(m, "arcus", T0 - 1000);
-  await env.vault.activate(m, "arcus", T0 + arcusDays * DAY);
+  await pendingAgent(env, m, "arcus", T0 - 1000);
+  await activateAgent(env, m, "arcus", T0 + arcusDays * DAY);
   await env.runner.tick(T0); // both venues read: equity 20,000, peak 20,000
   return { env, m, hl: venueOf(env, m), arcus: venueOf(env, m, "arcus") };
 }
@@ -67,8 +67,8 @@ describe("RC4 equity unknown = no new risk", () => {
     // reviewer case: HL 2,000 + Arcus 8,000 flat; Arcus lapses and the user withdraws its 8,000 directly
     const env = await makeEnv({ equity: 2_000 });
     const m = await addMaster(env, T0 - 1000, "quiet-dip", DIP);
-    await env.vault.newEd25519Agent(m, "arcus", T0 - 1000);
-    await env.vault.activate(m, "arcus", T0 + 0.001 * DAY);
+    await pendingAgent(env, m, "arcus", T0 - 1000);
+    await activateAgent(env, m, "arcus", T0 + 0.001 * DAY);
     await env.runner.tick(T0);
     const hl = venueOf(env, m), arcus = venueOf(env, m, "arcus");
     arcus.equity = 8_000;
@@ -79,7 +79,7 @@ describe("RC4 equity unknown = no new risk", () => {
     for (let i = 3; i <= 60; i++) await env.runner.tick(T0 + i * MIN);
     expect(hl.orders.length).toBe(0);
     // the key is renewed: Arcus reads 0, and the withdrawn 8,000 is no longer in the peak, so HL's loss trips the stop
-    await env.vault.activate(m, "arcus", T0 + 30 * DAY);
+    await activateAgent(env, m, "arcus", T0 + 30 * DAY);
     for (let i = 61; i <= 70; i++) await env.runner.tick(T0 + i * MIN);
     expect(hl.orders.length).toBe(0);
     expect(env.runner.master(m)!.peakEquityUsd).toBeLessThanOrEqual(2_000);
@@ -97,8 +97,8 @@ describe("RC4 equity unknown = no new risk", () => {
     for (let i = 1; i <= 30; i++) await env.runner.tick(T0 + i * MIN);
     const hl = venueOf(env, m);
     expect(hl.gross()).toBeGreaterThan(0);
-    await env.vault.newEd25519Agent(m, "arcus", T0 + 30 * MIN);
-    await env.vault.activate(m, "arcus", T0 + 32 * MIN);
+    await pendingAgent(env, m, "arcus", T0 + 30 * MIN);
+    await activateAgent(env, m, "arcus", T0 + 32 * MIN);
     await env.runner.tick(T0 + 31 * MIN); // Arcus read once, flat; then it lapses
     env.feeds.snap = { ...env.feeds.snap, prices: { NVDA: 100 } };
     for (let i = 40; i <= 70; i++) await env.runner.tick(T0 + i * MIN);
@@ -109,8 +109,8 @@ describe("RC4 equity unknown = no new risk", () => {
   test("rc4: closes still go out while equity is unknown", async () => {
     const env = await makeEnv({ equity: 10_000 });
     const m = await addMaster(env, T0 - 1000, "protect", { dropPct: 5, coverRatio: 1, stocks: ["NVDA"] });
-    await env.vault.newEd25519Agent(m, "arcus", T0 - 1000);
-    await env.vault.activate(m, "arcus", T0 + 30 * DAY);
+    await pendingAgent(env, m, "arcus", T0 - 1000);
+    await activateAgent(env, m, "arcus", T0 + 30 * DAY);
     env.feeds.snap = { prices: { NVDA: 100 }, highs20d: {}, stockExposureUsd: { NVDA: 2000 } };
     await env.runner.tick(T0);
     env.feeds.snap = { ...env.feeds.snap, prices: { NVDA: 90 } };

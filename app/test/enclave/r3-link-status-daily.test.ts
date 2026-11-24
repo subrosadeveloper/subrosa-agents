@@ -4,7 +4,7 @@
 import { describe, expect, test } from "bun:test";
 import * as enclaveApi from "../../src/enclave/api";
 import { sha256Hex } from "../../src/enclave/canon";
-import { DAY, makeEnv, newUser, signed, TEST_REGION, withPeer } from "./helpers";
+import { DAY, makeEnv, newUser, signed, TEST_REGION, withPeer, activateAgent, pendingAgent } from "./helpers";
 import { parseMandate } from "../../src/mandate/parse";
 
 const { buildApi, sealTokenHashes } = enclaveApi;
@@ -17,10 +17,10 @@ async function linked(validUntilMs: number, t0: number) {
   const env = await makeEnv();
   await sealTokenHashes(env.sealer, { bot: sha256Hex(BOT).slice(2) });
   let t = t0;
-  const app = withPeer(buildApi({ vault: env.vault, runner: env.runner, sealer: env.sealer, network: "testnet", version: "t", composeHash: async () => "dev", poster: env.poster, now: () => t, region: TEST_REGION }));
+  const app = withPeer(buildApi({ vault: env.vault, runner: env.runner, sealer: env.sealer, network: "testnet", version: "t", composeHash: async () => "dev", confirm: env.poster, now: () => t, region: TEST_REGION }));
   const u = newUser(), m = u.address.toLowerCase() as `0x${string}`;
-  await env.vault.newEvmAgent(m, "hl-tradexyz", t0);
-  await env.vault.activate(m, "hl-tradexyz", validUntilMs);
+  await pendingAgent(env, m, "hl-tradexyz", t0);
+  await activateAgent(env, m, "hl-tradexyz", validUntilMs);
   await env.runner.setMandate(m, parseMandate("quiet-dip", { watchlist: ["NVDA"], dipPct: 2, weeklyLimitUsd: 5000, venue: "hl-tradexyz" }, t0, "testnet"));
   const code = (await (await signed(app, u, "POST", `/v1/masters/${u.address}/tg-link`, {}, { ts: t })).json()).code;
   const bot = (method: string, path: string, body?: unknown) => app.fetch(new Request(`http://e${path}`, { method, headers: { authorization: `Bearer ${BOT}` }, body: body ? JSON.stringify(body) : undefined }));
