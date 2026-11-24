@@ -9,7 +9,7 @@
 // scripted prefixes). What these properties found on the contract before seats is in admission-model.baseline.md;
 // that run (ADMISSION_MODEL=main-baseline) exists at commit 69e66f4 only, with the contract it ran against.
 import { describe, expect, test } from "bun:test";
-import { CountingSealer, generateSteps, GRAMMAR, MUTATIONS, NextContractDriver, PREFIXES, prefixOf, prng, PROPERTIES, runModel, type Scale } from "./admission-model";
+import { CountingSealer, generateSteps, GRAMMAR, MUTATIONS, NextContractDriver, p6Exempt, PREFIXES, prefixOf, prng, PROPERTIES, runModel, type Scale } from "./admission-model";
 
 const MODE = process.env.ADMISSION_MODEL ?? "enforce";
 const SCALE: Scale = process.env.ADMISSION_MODEL_SCALE === "full" ? "full" : "ci";
@@ -65,6 +65,18 @@ describe("the harness itself (always runs; sends nothing)", () => {
     expect(Object.keys((await d.wire(a, a.master, "GET", "status", "", 1, "no-mac")).headers)).toEqual(["content-type"]);
     expect(d.forgedActivateBody(a).ticket as string).toMatch(/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/);
   });
+  test("P6 exemption: a master with a seat is never exempt, whatever it was refused as a newcomer", async () => {
+    const marked = new Set(["nora"]);
+    expect(p6Exempt(marked, "nora", false)).toBe(true); // refused by a spent bucket, still no seat
+    expect(p6Exempt(marked, "nora", true)).toBe(false); // the same name with a seat is an owner: compared
+    expect(p6Exempt(marked, "alice", false)).toBe(false);
+    expect(p6Exempt(new Set(), "nora", false)).toBe(false);
+    // and in real runs: the mark is gone once the master is seated, so no seated actor is ever in the exempt set
+    for (const seed of [0, 1, 2, 3, 4, 5, 6, 7]) {
+      const r = await runModel({ seed, steps: 300, scale: "ci" });
+      expect(r.pressured.filter((n) => r.seated.includes(n))).toEqual([]);
+    }
+  }, 600_000);
 });
 
 if (MODE === "enforce") {

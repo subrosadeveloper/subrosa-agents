@@ -412,7 +412,11 @@ export interface RunOpts {
   /** Internal: the shadow run for P6 (only the compared owners, the operator and the clock act). */
   shadow?: boolean;
 }
-export interface RunResult { seed: number; prefix: Prefix; steps: number; requests: number; staleRetries: number; pressured: string[]; violations: Violation[]; codes: string[]; answers: Map<string, string> }
+export interface RunResult { seed: number; prefix: Prefix; steps: number; requests: number; staleRetries: number; pressured: string[]; seated: string[]; violations: Violation[]; codes: string[]; answers: Map<string, string> }
+
+/** The one P6 exemption: a subject with NO seat whose own newcomer call was refused by a spent global bucket. A
+ *  master that has a seat is an owner and is always compared, whatever happened to it as a newcomer. */
+export const p6Exempt = (pressured: ReadonlySet<string>, name: string, hasSeat: boolean): boolean => !hasSeat && pressured.has(name);
 
 const SUBJECTS: readonly Who[] = ["alice", "nora"]; // P6 compares these owners' answers with the shadow run
 const ENV: readonly Who[] = ["operator", "clock"];
@@ -432,7 +436,8 @@ class Run {
   private requests = 0;
   private violations: Violation[] = [];
   /** Subjects whose own newcomer-path call was refused by a spent global bucket (design section 11: free pressure
-   *  on newcomers is not promised away). From then on their answers are not compared with the shadow run. */
+   *  on newcomers is not promised away). While they have no seat their answers are not compared with the shadow
+   *  run; the mark is cleared when the master gets a seat (an owner is never exempt, see p6Exempt). */
   private pressured = new Set<string>();
   /** A clock step back is in effect until the clock passes this (then one more auth window). */
   private backUntil = 0;
@@ -612,6 +617,7 @@ class Run {
     const until = typeof reply.validUntilMs === "number" ? reply.validUntilMs : this.w.t + BOUNDS.agentDays * DAY;
     if (until > this.w.t + BOUNDS.agentDays * DAY + 1_000) this.fail("M", "agent-outlives-bound", `an agent is valid ${Math.round((until - this.w.t) / DAY)} days`);
     const s = this.seats.get(master);
+    for (const x of this.actors.values()) if (x.master === master) this.pressured.delete(x.name); // an owner now
     if (s) { s.activatedMs = this.w.t; s.validUntilMs = until; }
     else this.seats.set(master, { activatedMs: this.w.t, validUntilMs: until, brake: false, calls: [], writes: [], renewals: [] });
   }
@@ -900,7 +906,7 @@ class Run {
         this.answers.set(String(this.i), sig);
         const want = this.shadowAnswers?.get(String(this.i));
         const subject = st.who === "operator" ? "alice" : st.who;
-        if (this.shadowAnswers && want !== sig && !this.pressured.has(subject)) this.fail("P6", st.who === "nora" ? "newcomer-displaced" : "owner-displaced", `alone this step answered "${want}", with the other actors "${sig}"`);
+        if (this.shadowAnswers && want !== sig && !p6Exempt(this.pressured, subject, this.seats.has(this.actors.get(subject)?.master ?? ""))) this.fail("P6", st.who === "nora" ? "newcomer-displaced" : "owner-displaced", `alone this step answered "${want}", with the other actors "${sig}"`);
       }
       if (shadow) continue;
       await this.probe(this.actor("olive", "owner"));
@@ -909,7 +915,7 @@ class Run {
       this.checkState();
     }
     const codes = [...new Set(this.violations.map((v) => `${v.prop}:${v.code}`))].sort();
-    return { seed: this.o.seed, prefix: prefixOf(this.o.seed), steps: this.steps.length, requests: this.requests, staleRetries: this.staleRetries, pressured: [...this.pressured], violations: this.violations, codes, answers: this.answers };
+    return { seed: this.o.seed, prefix: prefixOf(this.o.seed), steps: this.steps.length, requests: this.requests, staleRetries: this.staleRetries, pressured: [...this.pressured], seated: [...this.actors.values()].filter((x) => this.seats.has(x.master)).map((x) => x.name), violations: this.violations, codes, answers: this.answers };
   }
 }
 
