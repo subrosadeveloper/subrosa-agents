@@ -64,5 +64,9 @@ that is no longer valid; there is no key blob to forget), `expiry.test.ts`, `reg
 scan). `helpers.ts` seats a master directly for the runner tests (`seat`, and the two-step `pendingAgent` /
 `activateAgent` kept for the older fixtures).
 
-Not run by `bun test`: `sim-smoke.ts` (the dstack simulator script) still speaks the old contract; it is listed for
-the web and SDK change.
+Not run by `bun test`: `sim-smoke.ts`, the dstack simulator script (`scripts/enclave/smoke.sh`). It speaks the seat
+contract as a master with no seat: no venue is contacted on the simulator, so it checks the two agents calls, the
+401 on every other route, and that a ticket from before a restart is still the enclave's own.
+
+P6 exemption: only a subject with no seat is exempt, and the mark is cleared when it gets one (`p6Exempt`, with a
+self-test); an owner is always compared.

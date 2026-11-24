@@ -1,16 +1,20 @@
 // Smoke test through the enclave on the dstack simulator (scripts/enclave/smoke.sh runs it). A throwaway test wallet
 // only; its key and request key live in SUBROSA_SIM_KEYDIR (mode 600) and are never printed. No chain or venue is
-// contacted: /agents only creates a sealed agent key and returns the approval for the user to sign.
-// PHASE C (wire contract): this script still speaks the contract before seats (a signature on every call, the
-// request key in /agents). On the seat contract a master with no seat gets 401 outside the two agents calls, and a
-// seat needs a venue to accept an approval, which the simulator run has no funded account for. It is not part of
-// `bun test` or ci-local; scripts/enclave/smoke.sh fails on it until it is rewritten with the web and SDK change.
+// contacted, so this master never gets a seat (a seat needs a venue to accept an approval). What a master with no
+// seat can see is what the run checks, on the seat contract:
+//   - a signed POST /agents derives an agent key and answers a ticket; nothing is stored, a second call gives another key;
+//   - an unsigned call, and every route but the two agents calls, is answered 401;
+//   - POST /agents/active refuses a forged ticket (bad_ticket) and a real ticket with a wrong approval (bad_signature),
+//     both before any venue call;
+//   - after a container restart a ticket from before it is still the enclave's own: the root the keys and the ticket
+//     key derive from comes from the dstack key service, not from a file.
+// It is not part of `bun test` or ci-local.
 import { createHmac, randomBytes } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { isAddress, type Hex } from "viem";
-import { requestKey } from "../../../sdk/src/derive";
+import { newcomerSignMessage, requestKey, requestMacMessage, REQUEST_EPOCH_UNKNOWN } from "../../../sdk/src/derive";
 import { sha256Hex } from "../../src/enclave/canon";
 
 const URL_BASE = process.env.SUBROSA_SIM_URL ?? "http://127.0.0.1:48787";
@@ -38,58 +42,66 @@ const master = account.address.toLowerCase();
 
 let failed = 0;
 const check = (ok: boolean, what: string) => { console.log(`${ok ? "PASS" : "FAIL"}  ${what}`); if (!ok) failed++; };
+const TICKET_RE = /^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)+$/;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-type Mac = "good" | "none" | "wrong";
-async function signed(method: "GET" | "POST", route: string, body: unknown, mac: Mac): Promise<{ status: number; json: any }> {
-  await sleep(3); // a new timestamp, so a new signature, for every request
+type Auth = "signed" | "unsigned" | "mac-only";
+/** One request on the seat contract: the newcomer's EIP-191 signature (the two agents calls), or the owner's MAC. */
+async function call(method: "GET" | "POST", route: string, body: unknown, auth: Auth): Promise<{ status: number; json: any }> {
+  await sleep(3); // a new timestamp for every request
   const raw = method === "GET" ? "" : JSON.stringify(body ?? {});
   const ts = Date.now(), path = `/v1/masters/${master}/${route}`;
-  const msg = `${method}\n${path}\n${sha256Hex(raw)}\n${ts}`;
-  const sig = await account.signMessage({ message: msg });
-  const headers: Record<string, string> = { "x-subrosa-ts": String(ts), "x-subrosa-sig": sig, "cf-ipcountry": "DE" };
+  const headers: Record<string, string> = { "cf-ipcountry": "DE" };
   if (method === "POST") headers["content-type"] = "application/json";
-  if (mac !== "none") {
-    const key = mac === "good" ? Buffer.from(reqKey.slice(2), "hex") : randomBytes(32);
-    headers["x-subrosa-mac"] = createHmac("sha256", key).update(`${msg}\n${sig.toLowerCase()}`).digest("hex");
+  if (auth !== "unsigned") headers["x-subrosa-ts"] = String(ts);
+  if (auth === "signed") headers["x-subrosa-sig"] = (await account.signMessage({ message: newcomerSignMessage("POST", path, sha256Hex(raw), ts) })).toLowerCase();
+  if (auth === "mac-only") {
+    headers["x-subrosa-epoch"] = REQUEST_EPOCH_UNKNOWN;
+    headers["x-subrosa-mac"] = createHmac("sha256", Buffer.from(reqKey.slice(2), "hex")).update(requestMacMessage(method, path, sha256Hex(raw), ts, REQUEST_EPOCH_UNKNOWN)).digest("hex");
   }
   const res = await fetch(`${URL_BASE}${path}`, { method, headers, ...(method === "POST" ? { body: raw } : {}) });
   let json: any = null;
   try { json = await res.json(); } catch { /* not JSON */ }
   return { status: res.status, json };
 }
+const WRONG_APPROVAL = `0x${"11".repeat(65)}`; // well-formed, signed by nobody: refused before any venue call
 
 const health = await (await fetch(`${URL_BASE}/v1/health`)).json() as { ok?: boolean; composeHash?: string };
 check(health.ok === true, "health: ok");
 check(!!EXPECT && health.composeHash === EXPECT, `health: compose hash is this repo's (${String(health.composeHash).slice(0, 16)}...)`);
 
 if (phase === "first") {
-  // 1. first signed /agents: creates the agent key in the sealed vault and registers the request key
-  const a1 = await signed("POST", "agents", { venue: "hl-tradexyz", reqKey }, "none");
-  check(a1.status === 200 && isAddress(a1.json?.agentAddress ?? "") && !!a1.json?.typedData, `sealed key vault create: signed /agents -> ${a1.status}, agent address and approval returned`);
-  check(JSON.stringify(a1.json ?? {}).toLowerCase().includes(reqKey.slice(2).toLowerCase()) === false, "the request key is not echoed back");
-  // 2. todo 30: a request key is in force only once the master has a live agent (approved by the venue). This run
-  // sends nothing to any venue, so the key stays "pending", holds no slot, and the MAC is not asked for yet.
-  check(a1.json?.requestKey === "pending", `the reply names the request key state -> ${String(a1.json?.requestKey)} (no approved agent yet)`);
-  const noMac = await signed("POST", "agents", { venue: "hl-tradexyz" }, "none");
-  check(noMac.status === 200 && isAddress(noMac.json?.agentAddress ?? "") && noMac.json.agentAddress !== a1.json?.agentAddress, `signed /agents with no MAC -> ${noMac.status}, a fresh agent address (key not in force without a live agent)`);
-  const a2 = await signed("POST", "agents", { venue: "hl-tradexyz" }, "good");
-  check(a2.status === 200 && isAddress(a2.json?.agentAddress ?? ""), `signed /agents with the request MAC -> ${a2.status}`);
-  // 3. the brake
-  const b1 = await signed("POST", "reduce-only", { on: true }, "good");
-  check(b1.status === 200 && b1.json?.ok === true, `brake (reduce-only on), signed with MAC -> ${b1.status}`);
+  // 1. a signed /agents derives the agent key and answers the approval and a ticket; the enclave stores nothing
+  const a1 = await call("POST", "agents", { venue: "hl-tradexyz" }, "signed");
+  check(a1.status === 200 && isAddress(a1.json?.agentAddress ?? "") && !!a1.json?.typedData && TICKET_RE.test(a1.json?.ticket ?? ""), `signed /agents -> ${a1.status}: agent address, approval and ticket`);
+  check(!("requestKey" in (a1.json ?? {})) && !JSON.stringify(a1.json ?? {}).toLowerCase().includes(reqKey.slice(2).toLowerCase()), "the reply carries no request key and no request key state");
+  const a2 = await call("POST", "agents", { venue: "hl-tradexyz" }, "signed");
+  check(a2.status === 200 && isAddress(a2.json?.agentAddress ?? "") && a2.json.agentAddress !== a1.json?.agentAddress, `a second /agents -> ${a2.status}, another agent address (derived from the time, nothing kept)`);
+  const old = await call("POST", "agents", { venue: "hl-tradexyz", reqKey }, "signed");
+  check(old.status === 400, `the old body (reqKey in /agents) -> ${old.status} (unknown field)`);
+  const un = await call("POST", "agents", { venue: "hl-tradexyz" }, "unsigned");
+  check(un.status === 401, `unsigned /agents -> ${un.status}`);
+  // 2. the activation: a forged ticket and a wrong approval are both refused, before any venue is contacted
+  const forged = await call("POST", "agents/active", { ticket: "e30.AAAA", signature: WRONG_APPROVAL, reqKey }, "signed");
+  check(forged.status === 400 && forged.json?.error === "bad_ticket", `/agents/active with a forged ticket -> ${forged.status} ${String(forged.json?.error)}`);
+  const wrong = await call("POST", "agents/active", { ticket: a1.json?.ticket, signature: WRONG_APPROVAL, reqKey }, "signed");
+  check(wrong.status === 400 && wrong.json?.error === "bad_signature", `/agents/active with the real ticket and a wrong approval -> ${wrong.status} ${String(wrong.json?.error)} (the ticket is the enclave's own; no venue call)`);
+  if (typeof a1.json?.ticket === "string") writeSecret("ticket", a1.json.ticket);
 } else {
-  // after a container restart the agent key record must come back from the sealed volume (unsealed with the dstack key)
-  const s0 = await signed("GET", "status", null, "none");
-  const k = (s0.json?.keys ?? []).find((x: any) => x.venue === "hl-tradexyz");
-  check(s0.status === 200 && k?.state === "pending", `after restart: status lists the requested agent key -> ${s0.status}, ${String(k?.state)} (the sealed vault survived)`);
-  const b2 = await signed("POST", "reduce-only", { on: true }, "good");
-  check(b2.status === 200 && b2.json?.ok === true, `after restart: brake with MAC -> ${b2.status}`);
+  // after a container restart a ticket from before it is still accepted as the enclave's own: the root is derived
+  // from the dstack key service again, and the ticket key from the root
+  const ticket = existsSync(secretFile("ticket")) ? readFileSync(secretFile("ticket"), "utf8").trim() : "";
+  const again = await call("POST", "agents/active", { ticket, signature: WRONG_APPROVAL, reqKey }, "signed");
+  check(again.status === 400 && again.json?.error === "bad_signature", `after restart: the ticket from before it is still the enclave's -> ${again.status} ${String(again.json?.error)} (same root, same keys)`);
+  const a3 = await call("POST", "agents", { venue: "hl-tradexyz" }, "signed");
+  check(a3.status === 200 && TICKET_RE.test(a3.json?.ticket ?? ""), `after restart: signed /agents -> ${a3.status}`);
 }
-// 4. the signed status read (the enclave serves no statements: those come from the statements service)
-const st = await signed("GET", "status", null, "good");
-check(st.status === 200 && st.json && "mandateHash" in st.json && "positions" in st.json && "killed" in st.json && "keyExpiries" in st.json && "requestKey" in st.json,
-  `status fetch (signed read with MAC; statements proper come from the statements service) -> ${st.status}, fields ${st.json ? Object.keys(st.json).join(",") : "-"}`);
+// 3. no seat: every other route is 401, signed, MAC'd or neither (the brake and status belong to a seat)
+for (const [method, route, body] of [["POST", "reduce-only", { on: true }], ["GET", "status", null], ["POST", "mandate", { template: "weekend-hedge", params: {} }], ["POST", "tg-link", {}]] as const) {
+  const codes: number[] = [];
+  for (const auth of ["mac-only", "unsigned"] as const) codes.push((await call(method, route, body, auth)).status);
+  check(codes.every((c) => c === 401), `no seat: ${method} /${route} with a MAC, and with nothing -> ${codes.join(", ")}`);
+}
 
 if (failed) { console.log(`smoke (${phase}): ${failed} check(s) FAILED`); process.exit(1); }
 console.log(`smoke (${phase}): ok`);
