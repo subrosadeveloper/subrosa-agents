@@ -92,4 +92,38 @@ contract ReceiptBoardTest is TestBase {
     function attacker() internal pure returns (address) {
         return address(0xBAD);
     }
+
+    function test_admin_freezes_reporter_until_a_rotation_lands() public {
+        vm.prank(reporter);
+        board.post(id, 1, keccak256("r1"), keccak256("d1"), 1);
+
+        vm.prank(address(0xBAD));
+        vm.expectRevert(ReceiptBoard.NotAdmin.selector);
+        board.freeze(id);
+        vm.prank(reporter);
+        vm.expectRevert(ReceiptBoard.NotAdmin.selector);
+        board.freeze(id);
+
+        vm.prank(admin);
+        board.freeze(id); // instant
+        assertTrue(board.frozen(id), "frozen");
+        vm.prank(reporter);
+        vm.expectRevert(ReceiptBoard.Frozen.selector);
+        board.post(id, 2, keccak256("r2"), keccak256("d2"), 1);
+        (bytes32 root,,,) = board.roots(id, 1);
+        assertEq(root, keccak256("r1"), "posted roots are untouched");
+
+        // the only way back is a rotation, in public, after the delay
+        address next = address(0xE7C2);
+        vm.prank(admin);
+        board.queueRotation(id, next, keccak256("compose-hash-v2"));
+        vm.prank(reporter);
+        vm.expectRevert(ReceiptBoard.Frozen.selector);
+        board.post(id, 2, keccak256("r2"), keccak256("d2"), 1);
+        vm.warp(block.timestamp + 2 days);
+        board.applyRotation(id);
+        assertFalse(board.frozen(id), "a landed rotation lifts the freeze");
+        vm.prank(next);
+        board.post(id, 2, keccak256("r2"), keccak256("d2"), 1);
+    }
 }
