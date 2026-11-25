@@ -32,6 +32,8 @@ contract ReceiptBoard {
     }
 
     uint64 public constant MIN_ROTATION_DELAY = 1 days;
+    /// @notice Upper bound on a book's rotation delay: a longer one would make replacing the reporter impractical.
+    uint64 public constant MAX_ROTATION_DELAY = 30 days;
 
     mapping(bytes32 => Book) public books;
     mapping(bytes32 => Rotation) public pendingRotation;
@@ -51,6 +53,7 @@ contract ReceiptBoard {
 
     event BookOpened(bytes32 indexed id, address admin, address reporter, bytes32 attestation, uint64 rotationDelay);
     event RotationQueued(bytes32 indexed id, address reporter, bytes32 attestation, uint64 eta);
+    event RotationCancelled(bytes32 indexed id, address reporter);
     event ReporterRotated(bytes32 indexed id, address reporter, bytes32 attestation);
     event ReporterFrozen(bytes32 indexed id, address reporter);
     event RootPosted(bytes32 indexed id, uint64 indexed epoch, bytes32 root, bytes32 dataHash, uint32 leaves);
@@ -63,7 +66,7 @@ contract ReceiptBoard {
         external
         returns (bytes32 id)
     {
-        if (rotationDelay < MIN_ROTATION_DELAY) revert BadDelay();
+        if (rotationDelay < MIN_ROTATION_DELAY || rotationDelay > MAX_ROTATION_DELAY) revert BadDelay();
         id = bookId(msg.sender, salt);
         if (books[id].admin != address(0)) revert Exists();
         books[id] = Book(msg.sender, reporter, attestation, 0, rotationDelay);
@@ -77,6 +80,15 @@ contract ReceiptBoard {
         uint64 eta = uint64(block.timestamp) + b.rotationDelay;
         pendingRotation[id] = Rotation(reporter, attestation, eta);
         emit RotationQueued(id, reporter, attestation, eta);
+    }
+
+    /// @notice The admin drops a queued rotation before it lands; the current reporter stays.
+    function cancelRotation(bytes32 id) external {
+        if (msg.sender != books[id].admin) revert NotAdmin();
+        Rotation memory r = pendingRotation[id];
+        if (r.eta == 0) revert NotQueued();
+        delete pendingRotation[id];
+        emit RotationCancelled(id, r.reporter);
     }
 
     /// @notice The admin stops the reporter at once if its key is ever in doubt (removing power is instant). Nothing

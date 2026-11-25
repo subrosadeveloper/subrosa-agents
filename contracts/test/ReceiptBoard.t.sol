@@ -126,4 +126,34 @@ contract ReceiptBoardTest is TestBase {
         vm.prank(next);
         board.post(id, 2, keccak256("r2"), keccak256("d2"), 1);
     }
+
+    function test_rotation_delay_is_capped() public {
+        uint64 maxD = board.MAX_ROTATION_DELAY();
+        vm.startPrank(admin);
+        vm.expectRevert(ReceiptBoard.BadDelay.selector);
+        board.openBook(keccak256("too-long"), reporter, ATT, maxD + 1);
+        board.openBook(keccak256("longest"), reporter, ATT, maxD); // the cap itself is allowed
+        vm.stopPrank();
+    }
+
+    function test_admin_cancels_a_queued_rotation() public {
+        address next = address(0xE7C2);
+        vm.prank(admin);
+        vm.expectRevert(ReceiptBoard.NotQueued.selector);
+        board.cancelRotation(id);
+        vm.prank(admin);
+        board.queueRotation(id, next, keccak256("compose-hash-v2"));
+        vm.prank(address(0xBAD));
+        vm.expectRevert(ReceiptBoard.NotAdmin.selector);
+        board.cancelRotation(id);
+        vm.prank(admin);
+        board.cancelRotation(id);
+        vm.warp(block.timestamp + 2 days);
+        vm.expectRevert(ReceiptBoard.NotQueued.selector);
+        board.applyRotation(id);
+        (, address rep,,,) = board.books(id);
+        assertEq(rep, reporter, "reporter unchanged");
+        vm.prank(reporter);
+        board.post(id, 1, keccak256("r1"), keccak256("d1"), 1);
+    }
 }
