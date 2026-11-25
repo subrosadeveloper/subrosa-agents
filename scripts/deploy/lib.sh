@@ -104,3 +104,31 @@ src_commit() {
 
 # cnum <cast call args...>: a numeric return value without cast's " [1.7e5]" suffix
 cnum() { "$CAST" call "$@" | awk '{print $1}'; }
+
+# Safe 1.4.1 singletons recorded on 4663 and 46630 (docs/research/chain-facts.md): Safe and SafeL2.
+SAFE_SINGLETONS="0x41675c099f32341bf84bfc5382af534df5c7461a 0x29fcb43b46531bca003ddc8fcb67ffe91900c762"
+
+# assert_safe <chainId> <safe> <configFile> <rpc>: the owner is a Safe 1.4.1 proxy (slot 0 = a recorded singleton),
+# its owner count covers its threshold, and it matches config .safeThreshold / .safeOwners when those are set.
+# On 4663 both config fields are required and the threshold must be at least 2 (no single key holds owner power).
+assert_safe() {
+  local chain="$1" safe="$2" cfg="$3" rpc="$4" slot mc thr owners n want wthr
+  [ "$("$CAST" codesize "$safe" --rpc-url "$rpc")" != "0" ] || die "safe $safe has no code on chain $chain"
+  slot="$("$CAST" storage "$safe" 0 --rpc-url "$rpc")" || die "safe $safe: slot 0 could not be read"
+  mc="0x$(printf '%s' "$slot" | tr 'A-F' 'a-f' | sed 's/^0x//' | tail -c 40)"
+  case " $SAFE_SINGLETONS " in *" $mc "*) ;; *) die "safe $safe is not a Safe 1.4.1 proxy (slot 0 is $mc)" ;; esac
+  thr="$(cnum "$safe" "getThreshold()(uint256)" --rpc-url "$rpc")" || die "safe $safe: getThreshold() failed"
+  owners="$("$CAST" call "$safe" "getOwners()(address[])" --rpc-url "$rpc" | tr -d '[] ' | tr ',' '\n' | tr 'A-F' 'a-f' | grep . | sort)" \
+    || die "safe $safe: getOwners() failed"
+  n="$(printf '%s\n' "$owners" | grep -c . || true)"
+  [ "$thr" -ge 1 ] && [ "$n" -ge "$thr" ] || die "safe $safe: threshold $thr with $n owners"
+  wthr="$(jget "$cfg" .safeThreshold)"
+  want="$("$JQ" -r '.safeOwners // [] | .[]' "$cfg" | tr 'A-F' 'a-f' | sort)"
+  if [ "$chain" = "4663" ]; then
+    [ -n "$wthr" ] && [ -n "$want" ] || die "config/$chain.json: safeThreshold and safeOwners are required on 4663 (owner item)"
+    [ "$thr" -ge 2 ] || die "safe $safe: threshold $thr; at least 2 is required on 4663"
+  fi
+  if [ -n "$wthr" ] && [ "$thr" != "$wthr" ]; then die "safe $safe: threshold is $thr, config says $wthr"; fi
+  if [ -n "$want" ] && [ "$owners" != "$want" ]; then die "safe $safe: signer set differs from config/$chain.json safeOwners"; fi
+  say "safe: $safe is a Safe, $thr of $n signers"
+}

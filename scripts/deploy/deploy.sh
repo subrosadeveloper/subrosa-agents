@@ -24,9 +24,11 @@ if [ "$CHAIN" != "31337" ]; then
     v="$(jget "$CFG" ".$f")"
     if [ -z "$v" ] || [ "$(lower "$v")" = "$ZERO" ]; then die "config/$CHAIN.json: field $f is missing (owner item, docs/runbooks/deploy.md)"; fi
   done
-  if ! is_local_rpc "$RPC"; then
-    [ "$("$CAST" codesize "$SAFE" --rpc-url "$RPC")" != "0" ] || die "config/$CHAIN.json: safe $SAFE has no code on chain $CHAIN"
-  fi
+fi
+# The owner must be a real Safe with the expected signers (lib.sh assert_safe). Always off a local RPC; on a local
+# chain (plain anvil or a fork) whenever the configured Safe has code there.
+if ! is_local_rpc "$RPC" || [ "$("$CAST" codesize "$SAFE" --rpc-url "$RPC" 2>/dev/null || echo 0)" != "0" ]; then
+  assert_safe "$CHAIN" "$SAFE" "$CFG" "$RPC"
 fi
 [ "$(jget "$CFG" .registryDelaySecs)" = "172800" ] || say "note: registryDelaySecs is $(jget "$CFG" .registryDelaySecs), not 172800"
 say "config: ok (safe $SAFE)"
@@ -83,6 +85,13 @@ if [ "$MODE" = "broadcast" ]; then
   d="$(cnum "$REG" "delay()(uint64)" --rpc-url "$RPC")"
   [ "$d" = "$(jget "$CFG" .registryDelaySecs)" ] || die "registry delay is $d"
   say "check: registry and router owned by the Safe, delay $d s"
+  # Final state: every recorded contract, owner, link, immutable and payee read back and compared to the config and
+  # the build (check-deploy.sh, read-only). Any mismatch stops the run here.
+  if ! /bin/bash "$LIB_DIR/check-deploy.sh" "$CHAIN" "$RPC" > "$LOG.check" 2>&1; then
+    grep -E "MISMATCH|STOP" "$LOG.check" | head -5 >&2 || true
+    die "final state does not match config/$CHAIN.json and the build (full list: $LOG.check)"
+  fi
+  say "final $(tail -1 "$LOG.check")"
 fi
 rm -f "$PREV" "$OUT" "$OUT.stages" "$STAGE_DIR/$RUN-config.json"
 
