@@ -30,11 +30,16 @@ contract AgentVaultFactory is EIP712 {
     bytes32 public constant VENUE_TYPEHASH =
         keccak256("VenueAccount(address vault,address venue,bytes32 account,uint256 nonce,uint256 deadline)");
 
+    bytes32 public constant SET_POLICY_TYPEHASH = keccak256(
+        "SetPolicy(address vault,Policy policy,uint256 nonce,uint256 deadline)Policy(address agent,uint64 agentUntil,uint64 dayCapUsd6,uint64 maxTradeUsd6,uint16 maxSlippageBps)"
+    );
+
     error Expired();
     error BadSigner();
     error NotVault();
 
     event VaultOpened(address indexed vault, address indexed owner, bytes32 salt);
+    event NonceInvalidated(address indexed owner, uint256 nonce);
 
     mapping(address => address) public ownerOf; // vault => owner (zero if not ours)
 
@@ -108,6 +113,24 @@ contract AgentVaultFactory is EIP712 {
             sig
         );
         AgentVault(vault).setVenueAccount(venue, account);
+    }
+
+    /// @notice Owner-signed policy change any relayer can submit: rotate the agent key, extend or shorten its
+    ///         expiry, change the caps. Same power as AgentVault.setPolicy, nothing more; the whole policy is bound
+    ///         by the signature.
+    function setPolicyBySig(address vault, Policy calldata p, uint256 deadline, bytes calldata sig) external {
+        address owner = _ownerOf(vault);
+        bytes32 ph = policyHash(p);
+        _check(
+            owner, keccak256(abi.encode(SET_POLICY_TYPEHASH, vault, ph, nonces[owner]++, deadline)), deadline, sig
+        );
+        AgentVault(vault).setPolicy(p);
+    }
+
+    /// @notice The caller burns their current nonce: any action they signed with it and have not yet seen
+    ///         submitted can no longer be used.
+    function invalidateNonce() external {
+        emit NonceInvalidated(msg.sender, nonces[msg.sender]++);
     }
 
     function digest(bytes32 structHash) external view returns (bytes32) {
