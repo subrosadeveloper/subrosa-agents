@@ -5,7 +5,8 @@
 //   (unset), enforce the real run: the first violation fails the test and prints the seed and the steps.
 //   off              the model runs are skipped (the harness's own cheap self-tests still run).
 // Knobs: ADMISSION_MODEL_SEEDS (count, default 20; ci-local runs 200), ADMISSION_MODEL_STEPS (default 2000),
-// ADMISSION_MODEL_SEED (one seed, to replay a failure), ADMISSION_MODEL_SCALE=full (the audit's own counts in the
+// ADMISSION_MODEL_SEED (one seed, to replay a failure), ADMISSION_MODEL_SEED_FROM (the first seed of the run, default 0:
+// fresh seeds for a check outside the usual range), ADMISSION_MODEL_SCALE=full (the audit's own counts in the
 // scripted prefixes). What these properties found on the contract before seats is in admission-model.baseline.md;
 // that run (ADMISSION_MODEL=main-baseline) exists at commit 69e66f4 only, with the contract it ran against.
 import { describe, expect, test } from "bun:test";
@@ -65,6 +66,20 @@ describe("the harness itself (always runs; sends nothing)", () => {
     expect(Object.keys((await d.wire(a, a.master, "GET", "status", "", 1, "no-mac")).headers)).toEqual(["content-type"]);
     expect(d.forgedActivateBody(a).ticket as string).toMatch(/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/);
   });
+  test("the model's client clock (seed 1019): timestamps start again from the enclave's time only under a new epoch, so no authentic request is ever a copy of an accepted one", async () => {
+    const { privateKeyToAccount } = await import("viem/accounts");
+    const d = new NextContractDriver(), acct = privateKeyToAccount(`0x${"07".repeat(32)}`);
+    const a = { name: "a", kind: "owner" as const, acct, master: acct.address.toLowerCase(), ip: "192.0.2.1", root: `0x${"09".repeat(32)}` as const, keyIndex: 0, lastTs: 500, junk: 0, handles: new Map(),
+      key: `0x${"0a".repeat(32)}` as `0x${string}`, epoch: "00ff.00000001.0", minTs: undefined as number | undefined };
+    d.onStale(a, { error: "stale_ts", epoch: "00ff.00000001.0", after: 100 }); // the same epoch: the clock may not go back
+    expect([a.lastTs, a.minTs]).toEqual([500, 100]);
+    d.onStale(a, { error: "stale_ts", epoch: "00ff.00000001.1", after: 120 }); // a new epoch: it may
+    expect([a.lastTs, a.minTs, a.epoch]).toEqual([0, 120, "00ff.00000001.1"]);
+    // seed 1019 at step 1362 was the model's own client sending the bytes of its accepted step-1327 brake again
+    // (it had stepped its clock back under one epoch); the run now also fails itself if that ever happens
+    const r = await runModel({ seed: 1019, steps: 1_400, scale: "ci" });
+    expect(r.violations).toEqual([]);
+  }, 600_000);
   test("P6 exemption: a master with a seat is never exempt, whatever it was refused as a newcomer", async () => {
     const marked = new Set(["nora"]);
     expect(p6Exempt(marked, "nora", false)).toBe(true); // refused by a spent bucket, still no seat
@@ -82,7 +97,7 @@ describe("the harness itself (always runs; sends nothing)", () => {
 if (MODE === "enforce") {
   describe("admission model", () => {
     const one = process.env.ADMISSION_MODEL_SEED;
-    const seeds = one !== undefined ? [Number(one)] : Array.from({ length: num("ADMISSION_MODEL_SEEDS", 20) }, (_, i) => i);
+    const seeds = one !== undefined ? [Number(one)] : Array.from({ length: num("ADMISSION_MODEL_SEEDS", 20) }, (_, i) => num("ADMISSION_MODEL_SEED_FROM", 0) + i);
     const steps = num("ADMISSION_MODEL_STEPS", 2_000);
     for (const seed of seeds) test(`seed ${seed} (${prefixOf(seed)}): P1 to P6 hold after each of ${steps} steps`, async () => {
       const r = await runModel({ seed, steps, scale: SCALE });

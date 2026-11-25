@@ -54,7 +54,9 @@ export async function enclaveCall<T>(m: Master, method: "GET" | "POST", path: st
       return j as T;
     }
     if (res.status === 401 && j.error === "stale_ts") {
-      if (typeof j.epoch === "string") k.epoch = j.epoch;
+      // a new epoch: nothing sent before can collide with what is sent now (the MAC binds the epoch), so the
+      // timestamps may start again from the enclave's time, also when that is behind what this page stamped before
+      if (typeof j.epoch === "string") { if (j.epoch !== k.epoch) k.lastTs = 0; k.epoch = j.epoch; }
       if (typeof j.after === "number" && Number.isFinite(j.after)) k.minTs = Math.max(k.minTs, j.after);
       if (typeof j.now === "number" && Number.isFinite(j.now)) { const d = j.now - now(); skewMs = Math.abs(d) > SKEW_MIN_MS ? d : 0; }
       if (!staleRetried) { staleRetried = true; continue; }

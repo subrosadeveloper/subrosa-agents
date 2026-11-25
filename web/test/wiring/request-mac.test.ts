@@ -102,6 +102,20 @@ describe("the seat contract on the wire", () => {
     expect(net.seen.length).toBe(2);
   });
 
+  it("a clock far ahead of the enclave's (or an enclave clock stepped back): the retry starts again from the enclave's time under the new epoch; under one epoch a timestamp is never sent twice", async () => {
+    const { m, base } = await ready();
+    const enclaveNow = NOW - 3_600_000, E2 = "a1b2c3.0000002a.1";
+    const ok = (s: Seen) => Math.abs(Number(s.headers["x-subrosa-ts"]) - enclaveNow) <= 60_000;
+    const net = mockFetch((s) => (ok(s) && s.headers["x-subrosa-epoch"] === E2 ? { json: { ok: true } } : { status: 401, json: { error: "stale_ts", now: enclaveNow, epoch: E2, after: enclaveNow - 10_000 } }));
+    await enclaveCall(m, "POST", `${base}/reduce-only`, { on: true }, () => NOW);
+    expect(net.seen.length).toBe(2);
+    expect(Number(net.seen[1].headers["x-subrosa-ts"])).toBeLessThan(Number(net.seen[0].headers["x-subrosa-ts"]));
+    for (let i = 0; i < 5; i++) await enclaveCall(m, "POST", `${base}/reduce-only`, { on: true }, () => NOW);
+    const ts = net.seen.slice(1).map((s) => s.headers["x-subrosa-ts"]);
+    expect(new Set(ts).size).toBe(ts.length); // the same body six times in one millisecond of this clock: six timestamps
+    expect(new Set(net.seen.slice(1).map((s) => s.headers["x-subrosa-mac"])).size).toBe(ts.length);
+  });
+
   it("a renewal by an owner is not signed; when the seat is gone (401) it is sent once more, signed", async () => {
     const { m, base } = await ready();
     const agent = privateKeyToAccount(generatePrivateKey()).address;

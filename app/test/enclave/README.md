@@ -70,3 +70,11 @@ contract as a master with no seat: no venue is contacted on the simulator, so it
 
 P6 exemption: only a subject with no seat is exempt, and the mark is cleared when it gets one (`p6Exempt`, with a
 self-test); an owner is always compared.
+
+The model's client clock: a client's timestamps never repeat under one epoch, and it takes its time from the enclave
+again only when a `401 stale_ts` names a new epoch. Before, the model's client stepped its own clock back whenever it
+was 30 s ahead, under the same epoch, and so could send the bytes of a request the enclave had already accepted; the
+refusal of that copy (a replay, rightly 401) showed up as P6 `owner-displaced` (seed 1019, step 1362). A run now fails
+itself (`harness-sent-a-replay-as-authentic`) if its own client ever does that. `ADMISSION_MODEL_SEED_FROM` picks the
+first seed of a run, for checks on fresh seeds.
+

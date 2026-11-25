@@ -307,6 +307,29 @@ describe("the owner path", () => {
     expect((await own(w, o.u, o.key, "POST", "agents", { venue: "hl-tradexyz" })).status).toBe(200);
   });
 
+  test("the clock steps back (seed 1019): an owner whose own timestamps never repeat keeps its brake; only a byte-identical copy is refused, and a step past the window is one stale_ts with a new epoch", async () => {
+    const w = await world();
+    const o = await onboardAt(w);
+    const brake = (ts: number) => own(w, o.u, o.key, "POST", "reduce-only", { on: true }, { ts });
+    const t0 = w.t + 600_000; // well after the start time: the steps back below stay above the start floor
+    w.t = t0;
+    expect((await brake(t0 + 5)).status).toBe(200);
+    w.t = t0 - 9_000; // the operator steps the clock back, inside the window
+    // the copy of the accepted request (same ts, body and epoch: the same bytes) is a replay, whoever sends it
+    const copy = await brake(t0 + 5);
+    expect([copy.status, await copy.json()]).toEqual([401, { error: "unauthorized" }]);
+    // the owner's next request carries its next timestamp: accepted on the first try, though it is ahead of the clock
+    expect((await brake(t0 + 6)).status).toBe(200);
+    expect((await own(w, o.u, o.key, "GET", "status", undefined, { ts: t0 + 7 })).status).toBe(200);
+    // a step back past the window: one stale_ts that names a new epoch and the enclave's time; under the new epoch
+    // the owner starts again from that time and is accepted, with timestamps below ones it used before
+    w.t = t0 - 120_000;
+    const stale = await brake(t0 + 8);
+    const j = (await stale.json()) as { error: string; now: number; epoch: string; after: number };
+    expect([stale.status, j.error, j.now]).toEqual([401, "stale_ts", t0 - 120_000]);
+    expect((await own(w, o.u, o.key, "POST", "reduce-only", { on: true }, { ts: Math.max(j.now, j.after + 1), epoch: j.epoch })).status).toBe(200);
+  });
+
   test("replay: a request is accepted once; the ring's floor covers what the ring dropped; nothing moves the floor but the owner's own requests (R9, EV-3)", async () => {
     const w = await world();
     const o = await onboardAt(w);

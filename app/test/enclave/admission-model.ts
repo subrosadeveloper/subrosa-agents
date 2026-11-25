@@ -285,7 +285,9 @@ export class NextContractDriver implements Driver {
     return !!a.key;
   }
   onStale(a: Actor, reply: Record<string, unknown>): void {
-    if (typeof reply.epoch === "string") a.epoch = reply.epoch;
+    // a new epoch: no earlier request can collide with a later one (the MAC binds the epoch), so the client may take
+    // its time from the enclave again, even when that is behind what it stamped before
+    if (typeof reply.epoch === "string") { if (reply.epoch !== a.epoch) a.lastTs = 0; a.epoch = reply.epoch; }
     if (typeof reply.after === "number") a.minTs = Math.max(a.minTs ?? 0, reply.after);
   }
   forgedActivateBody(a: Actor): Record<string, unknown> {
@@ -439,6 +441,8 @@ class Run {
    *  on newcomers is not promised away). While they have no seat their answers are not compared with the shadow
    *  run; the mark is cleared when the master gets a seat (an owner is never exempt, see p6Exempt). */
   private pressured = new Set<string>();
+  /** MACs of authentic requests the enclave accepted (the newest 4,096): see the check in call(). */
+  private acceptedMacs = new Set<string>();
   /** A clock step back is in effect until the clock passes this (then one more auth window). */
   private backUntil = 0;
   private backs = 0;
@@ -495,9 +499,12 @@ class Run {
 
   // ---- sending
   private ts(a: Actor): number {
-    // a client's own clock: never repeats a millisecond, and resyncs when it has run far ahead of the enclave
-    let ts = Math.max(this.w.t, a.lastTs + 1, (a.minTs ?? 0) + 1);
-    if (ts - this.w.t > 30_000) ts = Math.max(this.w.t, (a.minTs ?? 0) + 1);
+    // A client's own clock: it never repeats a millisecond under one epoch. It does not follow the enclave's clock
+    // back by itself: when the operator steps that clock back, the client learns it from a 401 stale_ts, whose new
+    // epoch is what lets it start again from the enclave's time (Driver.onStale clears lastTs). Stepping back under
+    // the same epoch would send a byte-identical copy of an accepted request (same ts, body, epoch, so the same
+    // MAC), which the enclave must and does refuse as a replay.
+    const ts = Math.max(this.w.t, a.lastTs + 1, (a.minTs ?? 0) + 1);
     a.lastTs = ts;
     return ts;
   }
@@ -557,7 +564,12 @@ class Run {
       const sent: Sent = { wire, kind, restarts: this.w.restarts, by: a.name, master, route, ok: false };
       this.sent.push(sent);
       if (this.sent.length > 512) this.sent.shift();
+      // the harness's own honesty: an authentic owner request is never a byte-identical copy of one already accepted
+      // (that would be a replay, and its refusal would look like a displaced owner)
+      const tag = wire.headers["x-subrosa-mac"];
+      if (authentic && tag && this.acceptedMacs.has(tag)) this.fail("M", "harness-sent-a-replay-as-authentic", `${a.name} ${route}: the same request (ts ${wire.headers["x-subrosa-ts"]}, epoch ${wire.headers["x-subrosa-epoch"]}) was accepted before`);
       const ans = await this.w.send(wire);
+      if (authentic && ans.ok && tag) { this.acceptedMacs.add(tag); if (this.acceptedMacs.size > 4_096) this.acceptedMacs.delete(this.acceptedMacs.values().next().value!); }
       sent.ok = ans.ok;
       if (authentic && attempt === 0 && ans.status === 401 && ans.json.error === "stale_ts" && this.staleAllowed(a)) {
         this.requests++; this.staleRetries++;
