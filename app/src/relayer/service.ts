@@ -9,7 +9,7 @@
 import { Hono } from "hono";
 import { cors } from "../cors";
 import {
-  createPublicClient, createWalletClient, decodeErrorResult, defineChain, getAddress, http, keccak256,
+  createPublicClient, createWalletClient, decodeErrorResult, decodeFunctionResult, defineChain, encodeFunctionData, getAddress, http, keccak256,
   type Address, type Hex, type LocalAccount, type PublicClient,
 } from "viem";
 import { regionMiddleware, type RegionConfig } from "../region/index";
@@ -58,7 +58,8 @@ export interface RelayerConfig {
   openQueueMax?: number; // cap on the OPEN lane only
   guideUrl?: string; // self-submit guide (todo 18)
   alert?: (text: string) => unknown; // ops alert hook (runway low)
-  gasCaps?: Partial<Record<Kind, bigint>>; // most gas the relayer pays per kind (r1-relayer-02)
+  gasCaps?: Partial<Record<Kind, bigint>>; // most EXECUTION gas the relayer pays per kind (r1-relayer-02, r2-relayer-L03)
+  l1FallbackGas?: bigint; // extra room for exits when the chain's L1 data share cannot be read (default L1_FALLBACK_GAS)
   limits?: Partial<Limits>; // request budgets (r1-relayer-01/03); exits get their own, larger ones
   log?: Logger;
   valueTokens?: Address[]; // R2: an open is relayed only if the new vault's address already holds one of these (listed)
@@ -70,7 +71,19 @@ export interface RelayerConfig {
 const GATED: ReadonlySet<Kind> = new Set<Kind>(["open", "venueAccount"]);
 // Most gas the relayer pays for one action (estimate x1.2). A listed token's transfer is far below the withdraw cap; a
 // token that burns gas is refused and left to the owner, who can always send the same signature themselves.
+// r2-relayer-L03: the caps bound the action's own execution gas. On an Arbitrum Orbit chain (Robinhood Chain) the gas
+// estimate also carries the chain's L1 data charge, which moves with L1 prices and is no measure of what the call runs;
+// it is read from the chain (NodeInterface) and left out of the cap check. The relayer's spending stays bounded by the
+// full estimate: that is the transaction's gas limit and what the hourly/daily pools and the allowance ceiling charge.
 export const GAS_CAPS: Record<Kind, bigint> = { open: 1_500_000n, withdraw: 300_000n, revoke: 150_000n, venueAccount: 200_000n };
+/** When the chain's L1 share cannot be read, an EXIT may use this much on top of its cap (opens get nothing extra), so a
+ *  failed read never refuses an exit for the L1 data charge alone. */
+export const L1_FALLBACK_GAS = 1_000_000n;
+export const NODE_INTERFACE: Address = "0x00000000000000000000000000000000000000C8";
+const NODE_INTERFACE_ABI = [
+  { type: "function", name: "gasEstimateL1Component", stateMutability: "payable", inputs: [{ name: "to", type: "address" }, { name: "contractCreation", type: "bool" }, { name: "data", type: "bytes" }],
+    outputs: [{ name: "gasEstimateForL1", type: "uint64" }, { name: "baseFee", type: "uint256" }, { name: "l1BaseFeeEstimate", type: "uint256" }] },
+] as const;
 const REGISTRY_ABI = [
   { type: "function", name: "asset", stateMutability: "view", inputs: [{ type: "address" }], outputs: [{ type: "tuple", components: [
     { name: "listed", type: "bool" }, { name: "fixedUsd", type: "bool" }, { name: "isStock", type: "bool" }, { name: "multiplierEmbedded", type: "bool" },
@@ -111,6 +124,16 @@ export function createRelayer(cfg: RelayerConfig) {
   let timer: ReturnType<typeof setInterval> | undefined;
   const gate = regionMiddleware("open", cfg.region);
   const caps: Record<Kind, bigint> = { ...GAS_CAPS, ...(cfg.gasCaps ?? {}) };
+  const l1Fallback = cfg.l1FallbackGas ?? L1_FALLBACK_GAS;
+  /** The L1 data part of a gas estimate, from the chain's NodeInterface. 0n on a chain without one (the call returns no
+   *  data, as on a plain EVM node); undefined when it cannot be read (RPC trouble, unexpected answer). */
+  async function l1Gas(data: Hex, from?: Address): Promise<bigint | undefined> {
+    try {
+      const r = await pub.call({ account: from, to: NODE_INTERFACE, data: encodeFunctionData({ abi: NODE_INTERFACE_ABI, functionName: "gasEstimateL1Component", args: [cfg.factory, false, data] }) });
+      if (!r.data || r.data === "0x") return 0n;
+      return decodeFunctionResult({ abi: NODE_INTERFACE_ABI, functionName: "gasEstimateL1Component", data: r.data })[0];
+    } catch { return undefined; }
+  }
   let registry: Address | undefined;
   /** Relayed withdraws only for tokens the registry lists (r1-relayer-02); any other token stays withdrawable by the
    *  owner directly, the relayer just does not pay for running its code. */
@@ -406,14 +429,20 @@ export function createRelayer(cfg: RelayerConfig) {
     }
     if (full) {
       const from = cfg.account?.address;
+      let total: bigint;
       try {
         await pub.call({ account: from, to: cfg.factory, data });
-        c.gas = ((await pub.estimateGas({ account: from, to: cfg.factory, data })) * 12n) / 10n;
+        total = await pub.estimateGas({ account: from, to: cfg.factory, data });
       } catch (e) {
         if (!isRevert(e)) throw e; // RPC trouble, not a verdict: the handler answers rpc_down (retry or self-submit)
         return { code: "sim_revert", detail: revertName(e) };
       }
-      if (c.gas > caps[kind]) return { code: "too_costly", detail: "this action needs more gas than the relayer pays; send this signature yourself" };
+      c.gas = (total * 12n) / 10n; // the gas limit sent and charged: execution plus the chain's L1 data charge
+      // The cap bounds execution only (r2-relayer-L03). Split unknown: exits get the L1 fallback room, opens none.
+      const l1 = await l1Gas(data, from);
+      const exec = l1 === undefined ? total : total > l1 ? total - l1 : 0n;
+      const room = l1 === undefined && isExit(kind) ? l1Fallback : 0n;
+      if ((exec * 12n) / 10n > caps[kind] + room) return { code: "too_costly", detail: "this action needs more gas than the relayer pays; send this signature yourself" };
     }
     return c;
   }
