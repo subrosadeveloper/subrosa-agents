@@ -15,7 +15,7 @@ export interface PolicyConfig {
   maxOrderUsd: number;
   maxGrossUsd: number; //          sum |notional| across the book
   maxMarketUsd: number; //         per-market |notional|
-  dayCapUsd: number; //            new risk per UTC day
+  dayCapUsd: number; //            new risk per rolling day (3-hour buckets, the last 24 to 27 hours, like the vault)
   minLiqBufferPct: number; //      distance to liquidation, as a fraction of entry (0.25 = 25%)
   drawdownKillPct: number; //      stop new risk below this fraction off peak equity
   maxOpenPositions: number;

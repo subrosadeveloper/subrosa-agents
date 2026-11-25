@@ -28,13 +28,26 @@ export const BOOK_PREFIX = "book/";
 export const MIN_SEAT_USD = 10;
 export const LAPSE_GRACE_MS = 2 * TICK_MS;
 
+/** The day cap is the vault's rolling one (AgentVault BUCKET and SLOTS): new risk is booked in 3-hour buckets and the
+ *  cap applies to the current bucket plus the 8 before it, so room comes back 24 to 27 hours after it was used, not at
+ *  00:00 UTC. A bucket leaving the window stays counted for DAY_SKEW_MS more, so a chain clock that runs behind this
+ *  one never sees more used than the runner does. */
+export const DAY_BUCKET_MS = 3 * 3_600_000;
+export const DAY_SLOTS = 9;
+export const DAY_SKEW_MS = 5 * 60_000;
+export const dayBucket = (ms: number): number => Math.floor(ms / DAY_BUCKET_MS);
+/** A booking key is a bucket number. Keys sealed before the rolling cap were UTC days ("2026-11-18"): such a day's
+ *  figure is read as spent in its last bucket, the latest it can have been. */
+const keyBucket = (k: string): number => (k.includes("-") ? dayBucket(Date.parse(`${k}T00:00:00Z`) + 86_400_000 - 1) : Number(k));
+
 export interface KillSwitch { global: boolean; masters: Set<string> } // reduce-only, D17
 
 export interface Pending {
   id: string; masterId: string; venue: AgentVenue; market: string; side: "long" | "short"; reduceOnly: boolean;
   leverage: number; usd: number; atMs: number; clientId: `0x${string}`;
-  /** New risk only: the UTC days this child's USD is reserved against (its planned day, plus the next day when it
-   *  could be sent after midnight). Absent on records sealed before this field existed: then [utcDay(atMs)]. */
+  /** New risk only: the day-cap buckets (dayBucket, as strings) this child's USD is reserved against: its planned
+   *  bucket, plus the next one when it could be sent after the boundary. Records sealed before the rolling cap hold
+   *  UTC days here; absent on records sealed before this field existed: then [utcDay(atMs)]. */
   resDays?: string[];
   /** The rule whose intent planned this child; its fills are read back by clientId (simplification 2). */
   rule?: string;
@@ -46,14 +59,14 @@ export interface Unread {
   /** USD of this child's fills already counted. */
   counted: number;
   rule?: string;
-  /** New risk: the UTC day its USD is booked on; the unfilled part is given back once read (r3-r3_runner_policy-04). */
+  /** New risk: the day-cap bucket its USD is booked on; the unfilled part is given back once read (r3-r3_runner_policy-04). */
   day?: string;
 }
 
 export interface MasterState {
   masterId: string; network: Network; mandate: Mandate | null; ruleState: Record<string, RuleState>;
   peakEquityUsd: number; lastEquityUsd: number;
-  newRiskByDay: Record<string, number>; // UTC day -> new-risk USD reserved by children that may be sent that day
+  newRiskByDay: Record<string, number>; // day-cap bucket -> new-risk USD reserved by children that may be sent in it
   week: string; weekSpentUsd: number;
   userBrake: boolean; //                  the user's own reduce-only (lifted only by the same user's signed request)
   posByVenue: Record<string, Record<string, number>>; // last good read: venue -> symbol -> signed USD
@@ -324,26 +337,30 @@ export class Runner {
     return pos;
   }
 
+  /** New-risk USD inside the rolling window a send at or after `nowMs` is counted in: every bucket the vault would
+   *  still count now, plus everything reserved for later buckets (a child decided now can be sent in any of them). */
   private dayUsed(m: MasterState, nowMs: number): number {
-    const today = utcDay(nowMs), tomorrow = utcDay(nowMs + 86_400_000);
-    // children can land after midnight: a parent is checked against both days it can touch (invariant: per-day sent <= cap)
-    return Math.max(m.newRiskByDay[today] ?? 0, m.newRiskByDay[tomorrow] ?? 0);
+    const oldest = dayBucket(nowMs - DAY_SKEW_MS) - DAY_SLOTS;
+    let used = 0;
+    for (const [k, v] of Object.entries(m.newRiskByDay)) if (keyBucket(k) > oldest) used += v;
+    return Math.round(used * 100) / 100;
   }
 
   private reserve(m: MasterState, day: string, usd: number): void {
     m.newRiskByDay[day] = Math.max(0, Math.round(((m.newRiskByDay[day] ?? 0) + usd) * 100) / 100);
   }
 
-  /** Moves a due new-risk child's reservation onto the UTC day it is actually sent. False when that day has no room
-   *  left: the child is then not sent, so new risk sent per master per UTC day never exceeds dayCapUsd. */
+  /** Moves a due new-risk child's reservation onto the bucket it is actually sent in. False when the rolling window
+   *  has no room left there: the child is then not sent, so new risk sent per master inside any window the vault
+   *  counts never exceeds dayCapUsd. */
   private settleDay(m: MasterState, p: Pending, nowMs: number): boolean {
-    const sendDay = utcDay(nowMs);
+    const send = String(dayBucket(nowMs));
     const held = p.resDays ?? [utcDay(p.atMs)];
-    for (const day of held) if (day !== sendDay) this.reserve(m, day, -p.usd);
-    p.resDays = [sendDay];
-    if (held.includes(sendDay)) return true;
-    if ((m.newRiskByDay[sendDay] ?? 0) + p.usd > this.o.config.policy.dayCapUsd + 0.001) { p.resDays = []; return false; }
-    this.reserve(m, sendDay, p.usd);
+    for (const k of held) if (k !== send) this.reserve(m, k, -p.usd);
+    p.resDays = [send];
+    if (held.includes(send)) return true;
+    if (this.dayUsed(m, nowMs) + p.usd > this.o.config.policy.dayCapUsd + 0.001) { p.resDays = []; return false; }
+    this.reserve(m, send, p.usd);
     return true;
   }
 
@@ -616,13 +633,14 @@ export class Runner {
         leverage: d.leverage, usd: c.usd, atMs: c.atMs, clientId: `0x${sha256Hex(`${e.hash}|${i}`).slice(2, 34)}` };
       if (rule !== undefined) p.rule = rule;
       if (!intent.reduceOnly) {
-        // A child is sent on the first tick at or after atMs, which can fall on the next UTC day: reserve it on both.
-        p.resDays = [...new Set([utcDay(c.atMs), utcDay(c.atMs + TICK_MS)])];
+        // A child is sent on the first tick at or after atMs, which can fall in the next bucket: reserve it in both.
+        p.resDays = [...new Set([String(dayBucket(c.atMs)), String(dayBucket(c.atMs + TICK_MS))])];
         for (const day of p.resDays) this.reserve(m, day, c.usd);
       }
       m.pending.push(p);
     });
-    for (const k of Object.keys(m.newRiskByDay)) if (k < utcDay(nowMs - 2 * 86_400_000)) delete m.newRiskByDay[k];
+    const gone = dayBucket(nowMs - DAY_SKEW_MS) - DAY_SLOTS - 1; // one bucket of slack past the window
+    for (const k of Object.keys(m.newRiskByDay)) if (keyBucket(k) < gone) delete m.newRiskByDay[k];
     return children.length > 0;
   }
 

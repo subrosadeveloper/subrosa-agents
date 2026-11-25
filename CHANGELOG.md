@@ -24,6 +24,11 @@ Format: a section per milestone, newest first.
   to a gateway by mistake can be moved to the registry owner by anyone (`rescue`).
 - Listings for chain 4663: stock `maxStale` 12 hours with the weekly closed window, instead of a flat 26 hours.
 
+### Changed (enclave)
+- The runner's day budget follows the vault's rolling day cap: new risk is booked in 3-hour buckets and counted over
+  the current bucket and the 8 before it, so room returns 24 to 27 hours after it was used, not at 00:00 UTC.
+  Closing and reduce-only orders are not held back by it.
+
 ### Changed (deploy scripts)
 - `deploy.sh` can be resumed: when a broadcast stops part-way, the contracts that landed are recorded in
   `deployments/<chain>.partial.json` and the next run sends only the rest. Each config file names its chain
