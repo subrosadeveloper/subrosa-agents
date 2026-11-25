@@ -96,4 +96,46 @@ contract StaleHoursTest is AgentFixture {
         assertEq(nvda.balanceOf(owner), 3e18, "stock out on a Saturday");
         assertEq(usdg.balanceOf(address(vault)), 0, "everything out");
     }
+
+    /// The vault's slippage floor comes only from the oracle, so a swap must wait for the market: a Friday close
+    /// cannot set the floor on a Saturday, in either direction, and venue funding with stock waits too.
+    function test_vault_swap_waits_for_the_market_to_open() public {
+        nvda.mint(address(vault), 3e18);
+        vm.prank(owner);
+        vault.setVenueAccount(address(venue), ACCT);
+        vm.warp(MON + 4 days + 23 hours + 59 minutes); // Friday 23:59 UTC
+        nvdaFeed.pushNow(200e8);
+        vm.prank(agent);
+        vault.swap(address(adapter), address(usdg), address(nvda), 1_000e6, ""); // in session: fine
+
+        vm.warp(MON + 5 days + 1); // Saturday, the round is two minutes old
+        vm.startPrank(agent);
+        vm.expectRevert(AgentRegistry.MarketClosed.selector);
+        vault.swap(address(adapter), address(usdg), address(nvda), 1_000e6, "");
+        vm.expectRevert(AgentRegistry.MarketClosed.selector);
+        vault.swap(address(adapter), address(nvda), address(usdg), 1e18, "");
+        vm.expectRevert(AgentRegistry.MarketClosed.selector);
+        vault.fundVenue(address(venue), address(nvda), 1e18);
+        vault.fundVenue(address(venue), address(usdg), 100e6); // dollars still move to the owner's venue account
+        vm.stopPrank();
+
+        // the owner is never held: everything out on the Saturday
+        uint256 stock = nvda.balanceOf(address(vault));
+        vm.startPrank(owner);
+        vault.withdraw(address(nvda), owner, type(uint256).max);
+        vault.withdraw(address(usdg), owner, type(uint256).max);
+        vault.revoke();
+        vm.stopPrank();
+        assertEq(nvda.balanceOf(owner), stock, "stock out while closed");
+        assertEq(usdg.balanceOf(address(vault)), 0, "dollars out while closed");
+
+        // Monday, feed running again: the agent key (re-armed by the owner) trades
+        usdg.mint(address(vault), 5_000e6);
+        vm.warp(MON + 7 days + 2 hours);
+        nvdaFeed.pushNow(200e8);
+        vm.prank(owner);
+        vault.setPolicy(_policy());
+        vm.prank(agent);
+        vault.swap(address(adapter), address(usdg), address(nvda), 1_000e6, "");
+    }
 }
