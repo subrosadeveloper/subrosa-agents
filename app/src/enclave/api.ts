@@ -238,6 +238,12 @@ export function buildApi(d: ApiDeps): Hono {
         // not the key holder: on the agents routes it pays what a newcomer pays, so the answer and the bucket look
         // the same whether or not this address has a seat
         if (agentsRoute && !newcomer.take(units, t)) return refuseNewcomer(c, t, "newcomer_bucket", newcomer.waitMs(units, t));
+        // and its body is judged first, exactly as a newcomer's is: a body the schema refuses is the same 400 whether
+        // or not the address has a seat (ADM-2: a 401 here before the body was a free seat oracle)
+        if (agentsRoute) {
+          const q = parseBody(route, raw, { nowMs: t, network: d.network, allowedVenues: d.allowedVenues });
+          if (!q.ok) return c.json(q.detail ? { error: q.error, detail: q.detail } : { error: q.error }, 400);
+        }
         return unauthorized(c);
       }
     } else {
@@ -491,7 +497,18 @@ export function httpConfirmer(net: Network, o: { fetch?: typeof fetch; rhcPolicy
         const r = await f(req.url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(req.body), signal: AbortSignal.timeout(10_000) });
         const j: any = await r.json().catch(() => null);
         if (venue === "hl-tradexyz") return r.ok && j?.status === "ok" ? { ok: true } : { ok: false, code: `http_${r.status}` };
-        return r.ok && j?.success !== false && !j?.error ? { ok: true } : { ok: false, code: `http_${r.status}` };
+        // arcus: only its positive answer counts (ADM-3). Its createApiKey answer names the key, the owner and the
+        // scope (recorded live on testnet, test/fixtures/arcus/key-cannot-withdraw.json); an empty, non-JSON or
+        // unknown-shape 2xx is not a yes, and neither is an answer for another key, owner or subaccount
+        const want = approval.body as { publicKey?: unknown; accountIndex?: unknown };
+        const isObj = j !== null && typeof j === "object" && !Array.isArray(j);
+        const scopeOk = !isObj ? false : want.accountIndex === 255
+          ? j.allSubaccounts === true
+          : j.allSubaccounts !== true && typeof j.accountIndex === "number" && j.accountIndex === want.accountIndex;
+        const yes = r.ok && isObj && j.success !== false && !j.error && scopeOk
+          && typeof j.apiKey === "string" && typeof want.publicKey === "string" && j.apiKey.toLowerCase().replace(/^0x/, "") === want.publicKey.toLowerCase().replace(/^0x/, "")
+          && typeof j.address === "string" && j.address.toLowerCase() === master.toLowerCase();
+        return yes ? { ok: true } : { ok: false, code: r.ok ? "venue_no_positive_answer" : `http_${r.status}` };
       } catch { return { ok: false, code: "network" }; }
     },
   };

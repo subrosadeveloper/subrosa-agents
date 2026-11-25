@@ -103,9 +103,14 @@ contract, the steps to reproduce and the impact. We will acknowledge the report 
      with no position, no order and nothing the runner still owes. It never frees a seat within 10 minutes of its
      newest approval, visits at most 256 seats a run, and has no part in any exit.
    - What stays shared, by design (not fixed, bounded and alerted):
-     - New masters share the global bucket and 30 venue approvals a minute. Someone who spends them with valid
-       signatures turns other new masters away for that time (429 with a retry time, one alert line a minute).
-       Owners are not affected: they never read those counters.
+     - New masters share the global bucket and 30 venue approvals a minute. The bucket is paid before the body is
+       parsed or a signature is read, so no key and no signature is needed to spend it: about 50 requests a second,
+       even empty ones, turn every other new master away for as long as they are sent (429 with a retry time, one
+       alert line a minute). Owners are not affected: they never read those counters. Accepted (rescore 10, ADM-1):
+       checking the signature first would make each junk request cost a recovery, which is the work the bucket bounds.
+     - A caller with no key gets the same answers on the two agents routes whether or not the address has a seat: a
+       body the schema refuses is 400 for both, a well-formed body is 401 for both, and both pay the same units
+       (rescore 10, ADM-2, fixed).
      - Seat capacity is one operator setting (`ENCLAVE_SEATS_MAX`, default 10,000). When it is reached a new master
        is refused (503 `at_capacity`) before anything is posted to a venue; there is an alert at 80% and on
        refusals. Holding a seat costs a funded venue account, not a fee: 10,000 accounts above 10 USD fill the
