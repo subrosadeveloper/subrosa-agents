@@ -122,7 +122,7 @@ contract VaultHandler {
         maxTrade = uint64(1e6 + (maxTrade % dayCap));
         if (maxTrade > dayCap) maxTrade = dayCap;
         vmx.prank(owner);
-        vault.setPolicy(Policy(agent, uint64(block.timestamp + 30 days), dayCap, maxTrade, uint16(50 + slip % 1_951)));
+        vault.setPolicy(Policy(agent, uint64(block.timestamp + 30 days), dayCap, maxTrade, uint16(50 + slip % 451)));
     }
 
     /// Destructive moves fire on 1 call in 8 so most runs keep a live agent and listed assets.
@@ -189,8 +189,9 @@ contract AgentVaultInvariantTest is AgentFixture {
     ///         within dayCapUsd6 at that moment; the vault's own counter agrees with the ghost total.
     function invariant_day_cap() public view {
         assertEq(handler.violations(), 0, "agent spent outside the policy");
-        if (handler.actions() > 0 && vault.dayIndex() == handler.lastDay()) {
-            assertEq(vault.dayUsedUsd6(), handler.spentOnDay(handler.lastDay()), "vault day counter != ghost");
+        if (handler.actions() > 0 && block.timestamp / 1 days == handler.lastDay()) {
+            // the rolling window always covers the whole of the current UTC day so far
+            assertTrue(vault.dayUsedUsd6() >= handler.spentOnDay(handler.lastDay()), "vault window < ghost day");
         }
     }
 

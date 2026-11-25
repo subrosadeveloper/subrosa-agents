@@ -7,7 +7,7 @@ pragma solidity 0.8.28;
 struct Policy {
     address agent; //          attested TEE key (or any key the owner chooses); zero = no agent
     uint64 agentUntil; //      unix seconds; the key is dead after this, whatever else happens
-    uint64 dayCapUsd6; //      max USD the agent may move per UTC day (swaps + venue funding)
+    uint64 dayCapUsd6; //      max USD the agent may move in any 24 hours (swaps + venue funding)
     uint64 maxTradeUsd6; //    max USD per single action
     uint16 maxSlippageBps; //  floor on what comes back, measured against the oracle, not the agent's quote
 }

@@ -134,8 +134,8 @@ contract AgentVaultTest is AgentFixture {
         vm.prank(agent);
         vm.expectRevert(AgentVault.DayCapHit.selector);
         vault.swap(address(adapter), address(usdg), address(nvda), 1e6, "");
-        // next UTC day the cap resets
-        vm.warp(block.timestamp + 1 days);
+        // the cap is a rolling one: the spend leaves the window 24 to 27 hours later
+        vm.warp(block.timestamp + 27 hours);
         nvdaFeed.pushNow(200e8);
         vm.prank(agent);
         vault.swap(address(adapter), address(usdg), address(nvda), 1_000e6, "");
@@ -332,6 +332,87 @@ contract AgentVaultTest is AgentFixture {
         }
         assertTrue(moved <= 10_000e6, "cap held");
         assertEq(20_000e6 - usdg.balanceOf(address(vault)), moved, "accounting");
+    }
+
+    function test_day_cap_rolls_and_cannot_double_at_midnight() public {
+        // the old count started again at 00:00 UTC: cap spent at 23:59, cap spent again at 00:01
+        uint256 midnight = (block.timestamp / 1 days + 1) * 1 days;
+        vm.warp(midnight - 1 minutes);
+        nvdaFeed.pushNow(200e8);
+        vm.startPrank(agent);
+        vault.swap(address(adapter), address(usdg), address(nvda), 5_000e6, "");
+        vault.swap(address(adapter), address(usdg), address(nvda), 5_000e6, "");
+        vm.stopPrank();
+        assertEq(vault.headroomUsd6(), 0, "cap used");
+        vm.warp(midnight + 1 minutes);
+        assertEq(vault.headroomUsd6(), 0, "no fresh allowance at midnight");
+        vm.prank(agent);
+        vm.expectRevert(AgentVault.DayCapHit.selector);
+        vault.swap(address(adapter), address(usdg), address(nvda), 1e6, "");
+
+        // still held one second short of 24 hours after the spend
+        vm.warp(midnight - 1 minutes + 1 days - 1);
+        nvdaFeed.pushNow(200e8);
+        vm.prank(agent);
+        vm.expectRevert(AgentVault.DayCapHit.selector);
+        vault.swap(address(adapter), address(usdg), address(nvda), 1e6, "");
+        // and free again once the spend's bucket has left the window (27 hours at most)
+        vm.warp(midnight - 1 minutes + 27 hours);
+        nvdaFeed.pushNow(200e8);
+        assertEq(vault.headroomUsd6(), 10_000e6, "window moved on");
+        assertEq(vault.dayUsedUsd6(), 0, "nothing counted");
+        vm.prank(agent);
+        vault.swap(address(adapter), address(usdg), address(nvda), 5_000e6, "");
+        assertEq(vault.dayUsedUsd6(), 5_000e6, "counted in the new window");
+    }
+
+    function testFuzz_any_24h_stays_inside_the_day_cap(uint256 seed) public {
+        // random spends at random gaps: the total inside every trailing 24 hours never passes the cap
+        usdg.mint(address(vault), 200_000e6);
+        uint256[24] memory at;
+        uint256[24] memory amt;
+        for (uint256 i; i < 24; ++i) {
+            seed = uint256(keccak256(abi.encode(seed, i)));
+            vm.warp(block.timestamp + (seed % 7 hours));
+            nvdaFeed.pushNow(200e8);
+            uint256 size = 1e6 + ((seed >> 64) % 5_000e6);
+            vm.prank(agent);
+            (bool ok,) = address(vault).call(
+                abi.encodeCall(AgentVault.swap, (address(adapter), address(usdg), address(nvda), size, ""))
+            );
+            at[i] = block.timestamp;
+            amt[i] = ok ? size : 0;
+            uint256 inDay;
+            for (uint256 j; j <= i; ++j) {
+                if (at[i] - at[j] < 1 days) inDay += amt[j];
+            }
+            assertTrue(inDay <= 10_000e6, "more than the cap inside 24 hours");
+        }
+    }
+
+    function test_slippage_bound_is_capped() public {
+        Policy memory p = _policy();
+        p.maxSlippageBps = 501;
+        vm.prank(owner);
+        vm.expectRevert(AgentVault.BadPolicy.selector);
+        vault.setPolicy(p);
+        p.maxSlippageBps = 500;
+        vm.prank(owner);
+        vault.setPolicy(p); // the cap itself is allowed
+        assertEq(uint256(vault.MAX_SLIPPAGE_BPS()), 500, "cap");
+    }
+
+    function test_owner_withdraws_everything_with_the_day_cap_used_up() public {
+        vm.startPrank(agent);
+        vault.swap(address(adapter), address(usdg), address(nvda), 5_000e6, "");
+        vault.swap(address(adapter), address(usdg), address(nvda), 5_000e6, "");
+        vm.stopPrank();
+        assertEq(vault.headroomUsd6(), 0, "cap used");
+        vm.startPrank(owner);
+        vault.withdraw(address(usdg), owner, type(uint256).max);
+        vault.withdraw(address(nvda), owner, type(uint256).max);
+        vm.stopPrank();
+        assertEq(usdg.balanceOf(address(vault)) + nvda.balanceOf(address(vault)), 0, "everything out");
     }
 
     function test_adapter_returning_extra_input_reverts_by_name() public {
