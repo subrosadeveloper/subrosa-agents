@@ -277,7 +277,7 @@ contract VaultAndV4KillsTest is AdapterSetup {
         nvdaFeed.pushNow(200e8);
         t.mint(address(vault), 100e6);
         vm.prank(agent);
-        vm.expectRevert(AgentVault.OverPull.selector);
+        vm.expectRevert(AgentVault.ApproveFailed.selector);
         vault.swap(address(adapter), address(t), address(nvda), 100e6, "");
     }
 

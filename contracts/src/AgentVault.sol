@@ -41,6 +41,9 @@ contract AgentVault {
     error Reentered();
     error ZeroAmount();
     error BadPolicy();
+    error OverReturn();
+    error ApproveFailed();
+    error EthTransferFailed();
 
     event PolicySet(address indexed agent, uint64 agentUntil, uint64 dayCapUsd6, uint64 maxTradeUsd6, uint16 slipBps);
     event AgentRevoked();
@@ -48,6 +51,7 @@ contract AgentVault {
     event Swapped(address indexed tokenIn, address indexed tokenOut, uint256 amountIn, uint256 amountOut);
     event VenueFunded(address indexed venue, address indexed token, uint256 amount);
     event Withdrawn(address indexed token, address indexed to, uint256 amount);
+    event EthWithdrawn(address indexed to, uint256 amount);
 
     modifier nonReentrant() {
         if (_lock != 1) revert Reentered();
@@ -102,6 +106,16 @@ contract AgentVault {
         emit Withdrawn(token, to, amount);
     }
 
+    /// @notice Native ETH that reached this address (sent before the vault was opened, or forced in) goes out to
+    ///         where the owner says. The vault never uses ETH and has no way to receive it once opened; this only
+    ///         makes sure such ETH is not stuck. Owner only, like `withdraw`: the agent has no path to it.
+    function withdrawEth(address to, uint256 amount) external onlyOwnerOrFactory nonReentrant {
+        if (amount == type(uint256).max) amount = address(this).balance;
+        (bool ok,) = to.call{value: amount}("");
+        if (!ok) revert EthTransferFailed();
+        emit EthWithdrawn(to, amount);
+    }
+
     // ───────────────────────────── agent ─────────────────────────────
 
     /// @notice Swap `amountIn` of `tokenIn` for `tokenOut` through a listed adapter. The vault values the input
@@ -129,6 +143,8 @@ contract AgentVault {
         _approve(tokenIn, adapter, 0);
 
         uint256 inAfter = IERC20(tokenIn).balanceOf(address(this));
+        // An adapter that hands back more of the input than it took is not a swap: refuse it by name.
+        if (inAfter > inBefore) revert OverReturn();
         // slither-disable-next-line reentrancy-balance (both balances re-read under nonReentrant; approval reset to 0)
         if (inBefore - inAfter > amountIn) revert OverPull();
         got = IERC20(tokenOut).balanceOf(address(this)) - outBefore;
@@ -150,8 +166,10 @@ contract AgentVault {
         _approve(token, venue, amount);
         IVenueGateway(venue).deposit(token, amount, account);
         _approve(token, venue, 0);
+        uint256 left = IERC20(token).balanceOf(address(this));
+        if (left > before) revert OverReturn();
         // slither-disable-next-line reentrancy-balance (both balances re-read under nonReentrant; approval reset to 0)
-        if (before - IERC20(token).balanceOf(address(this)) > amount) revert OverPull();
+        if (before - left > amount) revert OverPull();
         emit VenueFunded(venue, token, amount);
     }
 
@@ -192,6 +210,6 @@ contract AgentVault {
 
     function _approve(address token, address spender, uint256 amount) internal {
         (bool ok, bytes memory ret) = token.call(abi.encodeWithSelector(0x095ea7b3, spender, amount));
-        if (!ok || (ret.length != 0 && !abi.decode(ret, (bool)))) revert OverPull();
+        if (!ok || (ret.length != 0 && !abi.decode(ret, (bool)))) revert ApproveFailed();
     }
 }

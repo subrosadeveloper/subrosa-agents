@@ -5,7 +5,8 @@ import {AgentFixture} from "./utils/AgentFixture.sol";
 import {AgentVault} from "../src/AgentVault.sol";
 import {AgentVaultFactory} from "../src/AgentVaultFactory.sol";
 import {AgentRegistry} from "../src/AgentRegistry.sol";
-import {Policy} from "../src/libraries/AgentTypes.sol";
+import {Policy, Asset} from "../src/libraries/AgentTypes.sol";
+import {IERC20} from "../src/interfaces/IERC20.sol";
 import {MockSwapAdapter} from "../src/mocks/MockSwapAdapter.sol";
 
 contract AgentVaultTest is AgentFixture {
@@ -331,5 +332,117 @@ contract AgentVaultTest is AgentFixture {
         }
         assertTrue(moved <= 10_000e6, "cap held");
         assertEq(20_000e6 - usdg.balanceOf(address(vault)), moved, "accounting");
+    }
+
+    function test_adapter_returning_extra_input_reverts_by_name() public {
+        GenerousAdapter g = new GenerousAdapter();
+        GenerousVenue gv = new GenerousVenue();
+        usdg.mint(address(g), 1_000e6);
+        usdg.mint(address(gv), 1_000e6);
+        nvda.mint(address(g), 10e18);
+        vm.startPrank(safe);
+        registry.queueAdapter(address(g));
+        registry.queueVenue(address(gv));
+        vm.stopPrank();
+        vm.warp(block.timestamp + 1 days);
+        registry.applyAdapter(address(g));
+        registry.applyVenue(address(gv));
+        nvdaFeed.pushNow(200e8);
+        vm.prank(owner);
+        vault.setVenueAccount(address(gv), ACCT);
+        uint256 before = usdg.balanceOf(address(vault));
+        vm.prank(agent);
+        vm.expectRevert(AgentVault.OverReturn.selector);
+        vault.swap(address(g), address(usdg), address(nvda), 1_000e6, "");
+        vm.prank(agent);
+        vm.expectRevert(AgentVault.OverReturn.selector);
+        vault.fundVenue(address(gv), address(usdg), 100e6);
+        assertEq(usdg.balanceOf(address(vault)), before, "vault balance unchanged");
+    }
+
+    function test_failed_approve_names_itself() public {
+        NoApproveToken bad = new NoApproveToken();
+        bad.mint(address(vault), 1_000e6);
+        vm.prank(safe);
+        registry.queueAsset(address(bad), Asset(true, true, false, false, 6, 0, 0, address(0)));
+        vm.warp(block.timestamp + 1 days);
+        registry.applyAsset(address(bad));
+        nvdaFeed.pushNow(200e8);
+        vm.prank(agent);
+        vm.expectRevert(AgentVault.ApproveFailed.selector);
+        vault.swap(address(adapter), address(bad), address(nvda), 100e6, "");
+        // the owner still takes the odd token out
+        vm.prank(owner);
+        vault.withdraw(address(bad), owner, type(uint256).max);
+        assertEq(bad.balanceOf(owner), 1_000e6, "owner exit works for a token that refuses approvals");
+    }
+
+    function test_stray_eth_goes_out_to_the_owner_only() public {
+        // ETH sent to the address before the vault exists (counterfactual funding by mistake)
+        bytes32 salt2 = keccak256("strategy-eth");
+        address predicted = factory.vaultOf(owner, salt2);
+        vm.deal(predicted, 3 ether);
+        vm.prank(owner);
+        AgentVault v2 = AgentVault(factory.open(salt2, _policy()));
+        assertEq(address(v2), predicted, "same address");
+        assertEq(address(v2).balance, 3 ether, "ETH sits in the vault");
+
+        vm.prank(agent);
+        vm.expectRevert(AgentVault.NotOwner.selector);
+        v2.withdrawEth(agent, 1 ether);
+        vm.prank(attacker);
+        vm.expectRevert(AgentVault.NotOwner.selector);
+        v2.withdrawEth(attacker, 1 ether);
+
+        address payable dest = payable(address(0xD357));
+        vm.prank(owner);
+        v2.withdrawEth(dest, 1 ether);
+        vm.prank(owner);
+        v2.withdrawEth(dest, type(uint256).max);
+        assertEq(dest.balance, 3 ether, "all ETH out");
+        assertEq(address(v2).balance, 0, "vault holds no ETH");
+        // token exit is untouched by any of this
+        usdg.mint(address(v2), 50e6);
+        vm.prank(owner);
+        v2.withdraw(address(usdg), owner, type(uint256).max);
+        assertEq(usdg.balanceOf(address(v2)), 0, "owner withdraws everything");
+    }
+}
+
+/// @dev pulls the input, then hands back more of it than it took (and some output, so only the input side is wrong)
+contract GenerousAdapter {
+    function swap(address tokenIn, address tokenOut, uint256 amountIn, uint256 minOut, address to, bytes calldata)
+        external
+        returns (uint256)
+    {
+        IERC20(tokenIn).transferFrom(msg.sender, address(this), amountIn);
+        IERC20(tokenIn).transfer(to, amountIn + 1);
+        IERC20(tokenOut).transfer(to, minOut);
+        return minOut;
+    }
+}
+
+contract GenerousVenue {
+    function deposit(address token, uint256, bytes32) external {
+        IERC20(token).transfer(msg.sender, 1);
+    }
+}
+
+/// @dev a token whose approve always returns false
+contract NoApproveToken {
+    mapping(address => uint256) public balanceOf;
+
+    function mint(address to, uint256 a) external {
+        balanceOf[to] += a;
+    }
+
+    function approve(address, uint256) external pure returns (bool) {
+        return false;
+    }
+
+    function transfer(address to, uint256 a) external returns (bool) {
+        balanceOf[msg.sender] -= a;
+        balanceOf[to] += a;
+        return true;
     }
 }
