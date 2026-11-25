@@ -132,3 +132,97 @@ assert_safe() {
   if [ -n "$want" ] && [ "$owners" != "$want" ]; then die "safe $safe: signer set differs from config/$chain.json safeOwners"; fi
   say "safe: $safe is a Safe, $thr of $n signers"
 }
+
+# require_clean_tree <chainId> <rpc>: chain 4663 is deployed only from committed files (contract sources, forge
+# settings, deploy scripts, config and listings), so the recorded commit is exactly what went on chain.
+# SUBROSA_ALLOW_DIRTY=1 lifts it against a local anvil only (tests, fork rehearsal).
+require_clean_tree() {
+  local dirty
+  [ "$1" = "4663" ] || return 0
+  if [ "${SUBROSA_ALLOW_DIRTY:-}" = "1" ] && is_local_rpc "$2"; then return 0; fi
+  dirty="$(git -C "$ROOT" status --porcelain -- contracts/src contracts/script contracts/foundry.toml scripts/deploy 2>/dev/null)" \
+    || die "git status failed in $ROOT: chain 4663 is deployed only from a git checkout"
+  if [ -n "$dirty" ]; then
+    printf '%s\n' "$dirty" | head -5 >&2
+    die "the tree has uncommitted changes (above): commit or remove them, chain 4663 is deployed only from a clean tree"
+  fi
+  say "tree: clean at $(git -C "$ROOT" rev-parse --short HEAD)"
+}
+
+# landed_names <outFile> <rpc>: the stage names of a simulated deployments file whose address holds code with the
+# simulated codehash right now, one per line.
+landed_names() {
+  local name addr want code got
+  for name in $("$JQ" -r '.addresses | keys[]' "$1"); do
+    addr="$(jget "$1" ".addresses.$name")"; want="$(jget "$1" ".codehash.$name")"
+    code="$("$CAST" code "$addr" --rpc-url "$2" 2>/dev/null)" || continue
+    [ -n "$code" ] && [ "$code" != "0x" ] || continue
+    got="$("$CAST" keccak "$code")"
+    [ "${got#0x}" = "$want" ] && echo "$name"
+  done
+  return 0
+}
+
+# receipt_blocks <deploymentsFile> <stagesFile> <chainId> <rpc>: prints the file with blocks.<Name> of every stage
+# deployed in this run replaced by the block of its creation receipt. On an Arbitrum-style chain the script's
+# block.number is the L1 number; the receipt carries the chain's own block. Creation hashes come from forge's
+# broadcast record; a contract created inside another's constructor (the vault implementation) takes its parent's
+# block. A stage with no receipt keeps the script's value.
+receipt_blocks() {
+  local f="$1" bc="$CONTRACTS/broadcast/Deploy.s.sol/$3/run-latest.json" verb name addr h b map="{}" facb=""
+  if [ -f "$bc" ]; then
+    while read -r verb name addr; do
+      [ "$verb" = "deploy" ] || continue
+      "$JQ" -e --arg n "$name" '.addresses[$n]' "$f" >/dev/null 2>&1 || continue
+      h="$("$JQ" -r --arg a "$(lower "$addr")" '[.transactions[] | select((.contractAddress // "" | ascii_downcase) == $a) | .hash // empty] | last // empty' "$bc")"
+      b=""
+      if [ -n "$h" ]; then b="$("$CAST" receipt "$h" blockNumber --rpc-url "$4" 2>/dev/null | awk '{print $1}')" || b=""; fi
+      if [ "$name" = "AgentVaultFactory" ]; then facb="$b"; fi
+      if [ -z "$b" ] && [ "$name" = "AgentVaultImplementation" ]; then b="$facb"; fi
+      case "$b" in ''|*[!0-9]*) continue ;; esac
+      map="$(printf '%s' "$map" | "$JQ" -c --arg n "$name" --argjson b "$b" '.[$n] = $b')"
+    done < "$2"
+  fi
+  "$JQ" --argjson m "$map" '.blocks = (.blocks + $m)' "$f"
+}
+
+# src_path <StageName>: the forge contract id of a deploy stage ("" for local stand-ins, which are never published)
+src_path() {
+  case "$1" in
+    AgentRegistry|AgentVaultFactory|ReceiptBoard|SubscriptionRouter) echo "src/$1.sol:$1" ;;
+    AgentVaultImplementation) echo "src/AgentVault.sol:AgentVault" ;;
+    *Adapter) echo "src/adapters/$1.sol:$1" ;;
+    *Gateway) echo "src/gateways/$1.sol:$1" ;;
+    *) echo "" ;;
+  esac
+}
+
+# verify_sources <chainId> <rpc> <logFile>: publishes the source of every recorded contract to Sourcify
+# (forge verify-contract) and stops unless each one is accepted. Always on chain 4663. On any other real chain only
+# with SUBROSA_VERIFY=1: publishing is public and cannot be undone, so a testnet rehearsal does not do it unasked.
+# Skipped against a local anvil, where there is nothing to publish to. SUBROSA_VERIFIER (local anvil only, tests)
+# names a stand-in for "forge verify-contract".
+verify_sources() {
+  local chain="$1" rpc="$2" log="$3" name addr id bad=0 n=0
+  if [ -n "${SUBROSA_VERIFIER:-}" ]; then is_local_rpc "$rpc" || die "SUBROSA_VERIFIER is only allowed against a local anvil"
+  elif is_local_rpc "$rpc"; then return 0
+  elif [ "$chain" != "4663" ] && [ "${SUBROSA_VERIFY:-}" != "1" ]; then
+    say "sources: not published on chain $chain (set SUBROSA_VERIFY=1 to publish them to Sourcify)"; return 0
+  fi
+  : > "$log"
+  for name in $("$JQ" -r '.addresses | keys[]' "$DEPLOY_DIR/$chain.json"); do
+    id="$(src_path "$name")"; [ -n "$id" ] || continue
+    addr="$(deployed_addr "$chain" "$name")"
+    n=$((n + 1))
+    printf '== %s %s\n' "$name" "$addr" >> "$log"
+    if [ -n "${SUBROSA_VERIFIER:-}" ]; then
+      "$SUBROSA_VERIFIER" "$addr" "$id" --chain "$chain" --verifier sourcify --watch --root "$CONTRACTS" >> "$log" 2>&1 \
+        || { bad=$((bad + 1)); say "source $name: NOT accepted"; }
+    else
+      "$FORGE" verify-contract "$addr" "$id" --chain "$chain" --verifier sourcify --watch --root "$CONTRACTS" >> "$log" 2>&1 \
+        || { bad=$((bad + 1)); say "source $name: NOT accepted"; }
+    fi
+  done
+  [ $bad -eq 0 ] || die "$bad of $n sources were not accepted by Sourcify (log: $log). The contracts are live and recorded; run the same command again to repeat only the verification"
+  say "sources: $n of $n published to Sourcify"
+}

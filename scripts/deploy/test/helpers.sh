@@ -10,6 +10,8 @@ TNAME="$(basename "$0" .sh)"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/subrosa-$TNAME.XXXXXX")"
 export SUBROSA_DEPLOYMENTS_DIR="$WORK/deployments" SUBROSA_OUT_DIR="$WORK/out"
 mkdir -p "$SUBROSA_DEPLOYMENTS_DIR" "$SUBROSA_OUT_DIR"
+# tests run from a working tree that may hold edits; the clean-tree gate has its own test (local anvil only)
+export SUBROSA_ALLOW_DIRTY=1
 DEPLOY_DIR="$SUBROSA_DEPLOYMENTS_DIR"
 OUT_DIR="$SUBROSA_OUT_DIR"
 ANVIL_PID=""

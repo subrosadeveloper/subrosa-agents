@@ -5,6 +5,12 @@
 # config (recorded init-code digest), prints "skip" and sends nothing; any other stage deploys again (EVM-1).
 # Off 31337 nothing is broadcast unless SUBROSA_ARM=<chainId> is set (and, on 4663, the chain id is typed again);
 # unarmed, forge simulates against the live chain and the last line says DRY RUN.
+# Resumable: when a broadcast stops part-way, the contracts that did land (code at the simulated address with the
+# simulated codehash) are recorded in deployments/<chainId>.partial.json; the next run starts from that record, skips
+# them and sends only the rest. The partial record is removed once a run completes.
+# Chain 4663 is deployed only from a clean tree (contract sources, scripts and config all committed). After a broadcast
+# to 4663 every contract's source is published to Sourcify (other real chains: only with SUBROSA_VERIFY=1); the run
+# fails if one is not accepted (run again: every stage skips and only the verification repeats).
 # Signer: Foundry keystore "subrosa-deployer" (forge asks its password, hidden). Owner roles go to the Safe in the
 # constructors; the deployer key never owns a contract.
 set -eu
@@ -35,6 +41,7 @@ say "config: ok (safe $SAFE)"
 
 MODE="$(arm_or_dry "$CHAIN")"
 SIGNER="$(signer_args "$CHAIN" "$RPC")"
+if [ "$MODE" = "broadcast" ]; then require_clean_tree "$CHAIN" "$RPC"; fi
 if [ "$MODE" = "dry" ]; then SIGNER="${SUBROSA_DEPLOYER:+--sender $SUBROSA_DEPLOYER}"; fi
 
 mkdir -p "$STAGE_DIR" "$LOG_DIR" "$DEPLOY_DIR"
@@ -42,7 +49,11 @@ RUN="$CHAIN-$$"
 PREV="$STAGE_DIR/$RUN-prev.json"
 OUT="$STAGE_DIR/$RUN-out.json"
 trap 'rm -f "$PREV" "$OUT" "$OUT.stages" "$STAGE_DIR/$RUN-config.json"' EXIT
-if [ -f "$DEPLOY_DIR/$CHAIN.json" ]; then cp "$DEPLOY_DIR/$CHAIN.json" "$PREV"; else echo '{}' > "$PREV"; fi
+PARTIAL="$DEPLOY_DIR/$CHAIN.partial.json"
+if [ -f "$PARTIAL" ]; then
+  cp "$PARTIAL" "$PREV"
+  say "resume: starting from deployments/$CHAIN.partial.json ($("$JQ" -r '.addresses | length' "$PARTIAL") contracts already on chain)"
+elif [ -f "$DEPLOY_DIR/$CHAIN.json" ]; then cp "$DEPLOY_DIR/$CHAIN.json" "$PREV"; else echo '{}' > "$PREV"; fi
 cp "$CFG" "$STAGE_DIR/$RUN-config.json"
 LOG="$LOG_DIR/deploy-$CHAIN-$(date -u +%Y%m%dT%H%M%SZ).log"
 
@@ -55,6 +66,21 @@ rc=$?
 set -e
 if [ $rc -ne 0 ] || [ ! -f "$OUT.stages" ]; then
   grep -E "Error|error|revert|STOP" "$LOG" | head -5 >&2 || true
+  # A broadcast that stopped part-way: keep what landed, so the next run does not deploy it a second time.
+  if [ "$MODE" = "broadcast" ] && [ -f "$OUT" ] && [ -f "$OUT.stages" ]; then
+    landed="$(landed_names "$OUT" "$RPC")"
+    if [ -n "$landed" ]; then
+      keep="$(printf '%s\n' "$landed" | "$JQ" -Rn '[inputs | select(length > 0)]')"
+      "$JQ" --argjson keep "$keep" 'def pick: with_entries(select(.key as $k | $keep | index($k)));
+        {chainId, addresses: (.addresses | pick), blocks: (.blocks | pick), codehash: (.codehash | pick), initcode: (.initcode | pick), commit, partial: true}' \
+        "$OUT" > "$PARTIAL.tmp"
+      receipt_blocks "$PARTIAL.tmp" "$OUT.stages" "$CHAIN" "$RPC" > "$PARTIAL.tmp2" && mv "$PARTIAL.tmp2" "$PARTIAL"
+      rm -f "$PARTIAL.tmp" "$PARTIAL.tmp2"
+      n="$(printf '%s\n' "$landed" | grep -c . || true)"
+      rm -f "$PREV" "$OUT" "$OUT.stages" "$STAGE_DIR/$RUN-config.json"
+      die "the broadcast stopped part-way: $n contracts are on chain and recorded in deployments/$CHAIN.partial.json. Run the same command again to send the rest (full log: $LOG)"
+    fi
+  fi
   rm -f "$PREV" "$OUT" "$OUT.stages" "$STAGE_DIR/$RUN-config.json"
   die "forge script failed (full log: $LOG)"
 fi
@@ -71,7 +97,7 @@ done < "$OUT.stages"
 
 if [ "$MODE" = "broadcast" ]; then
   if [ $deployed -gt 0 ] || [ ! -f "$DEPLOY_DIR/$CHAIN.json" ]; then
-    "$JQ" . "$OUT" > "$DEPLOY_DIR/$CHAIN.json.tmp" && mv "$DEPLOY_DIR/$CHAIN.json.tmp" "$DEPLOY_DIR/$CHAIN.json"
+    receipt_blocks "$OUT" "$OUT.stages" "$CHAIN" "$RPC" > "$DEPLOY_DIR/$CHAIN.json.tmp" && mv "$DEPLOY_DIR/$CHAIN.json.tmp" "$DEPLOY_DIR/$CHAIN.json"
     say "wrote deployments/$CHAIN.json"
   fi
   REG="$(deployed_addr "$CHAIN" AgentRegistry)"
@@ -92,6 +118,8 @@ if [ "$MODE" = "broadcast" ]; then
     die "final state does not match config/$CHAIN.json and the build (full list: $LOG.check)"
   fi
   say "final $(tail -1 "$LOG.check")"
+  rm -f "$PARTIAL"
+  verify_sources "$CHAIN" "$RPC" "$LOG.verify"
 fi
 rm -f "$PREV" "$OUT" "$OUT.stages" "$STAGE_DIR/$RUN-config.json"
 

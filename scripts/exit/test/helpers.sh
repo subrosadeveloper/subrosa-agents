@@ -32,7 +32,7 @@ setup_fork() {
   use_test_config
   SAFE="$(new_actor)"; DEP="$(new_actor)"
   fill_owner_fields 4663 "$SAFE"
-  echo 4663 | SUBROSA_ARM=4663 SUBROSA_SENDER="$DEP" /bin/bash "$D_DIR/deploy.sh" 4663 "$RPC" > "$WORK/deploy.log" 2>&1 \
+  echo 4663 | SUBROSA_ALLOW_DIRTY=1 SUBROSA_ARM=4663 SUBROSA_SENDER="$DEP" /bin/bash "$D_DIR/deploy.sh" 4663 "$RPC" > "$WORK/deploy.log" 2>&1 \
     || fail "fork deploy: $(tail -3 "$WORK/deploy.log")"
   FAC="$(deployed_addr 4663 AgentVaultFactory)"; DEPS="$DEPLOY_DIR/4663.json"
   USDG=0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168

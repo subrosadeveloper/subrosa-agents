@@ -24,6 +24,12 @@ Format: a section per milestone, newest first.
   to a gateway by mistake can be moved to the registry owner by anyone (`rescue`).
 - Listings for chain 4663: stock `maxStale` 12 hours with the weekly closed window, instead of a flat 26 hours.
 
+### Changed (deploy scripts)
+- `deploy.sh` can be resumed: when a broadcast stops part-way, the contracts that landed are recorded in
+  `deployments/<chain>.partial.json` and the next run sends only the rest. Each config file names its chain
+  (`chainId`) and the deploy stops on any other. Chain 4663 is deployed only from a clean tree. `blocks` holds the
+  block of each creation receipt. After a broadcast to chain 4663 the sources are published to Sourcify.
+
 ### Added
 - Enclave admission redesign, last part (seats on the wire). The web app and the SDK speak the seat contract: a
   master with a seat sends `x-subrosa-mac` over `subrosa-req-v2`, method, path, body hash, timestamp and epoch, with

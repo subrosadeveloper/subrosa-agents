@@ -2,7 +2,7 @@
 # Every Subrosa transaction on a local copy of Robinhood Chain mainnet (4663), against the real USDG, Stock Tokens,
 # Chainlink feeds, Uniswap pools and Lighter. Ends with "N of N passed" and a markdown report.
 #   /bin/bash scripts/fork/run.sh [--report-dir DIR] [--again] [--stop]
-#     (no flag)  start a fresh fork on a free port from 18545, deploy with scripts/deploy/*.sh, list, run every step;
+#     (no flag)  start a fresh fork on a free port from 18545 (or SUBROSA_FORK_PORT), deploy with scripts/deploy/*.sh, list, run every step;
 #                the fork stays up afterwards (pid in scripts/fork/out/anvil.pid; stop it with scripts/fork/down.sh)
 #     --again    reuse the running fork: revert to the snapshot taken right after deploy + listing, run every step again
 #     --stop     stop the fork (by its recorded pid) when the run ends
@@ -46,7 +46,7 @@ setup() {
   rm -rf "$CONFIG_DIR" "$LISTINGS_DIR" "$DEPLOY_DIR" "$OUT_DIR" "$FORK_OUT/state.json"
   mkdir -p "$CONFIG_DIR" "$LISTINGS_DIR" "$DEPLOY_DIR" "$OUT_DIR"
   local port i blk
-  port="$(free_port 18545)"
+  port="$(free_port "${SUBROSA_FORK_PORT:-18545}")"
   "$ANVIL" --port "$port" --fork-url "$FORK_URL" --chain-id 31337 --hardfork cancun --block-time 1 \
     --accounts 1 --compute-units-per-second 30 --retries 20 --dump-state "$FORK_OUT/state.json" \
     > "$FORK_OUT/logs/anvil.log" 2>&1 &
@@ -65,7 +65,7 @@ setup() {
   SAFE="$(new_actor)"; DEP="$(new_actor)"; REPORTER="$(new_actor)"
   OPS="$(new_actor)"; TREAS="$(new_actor)"; PERKS="$(new_actor)"; BURN="$(new_actor)"
   "$JQ" --arg s "$SAFE" --arg o "$OPS" --arg t "$TREAS" --arg p "$PERKS" --arg b "$BURN" \
-    '.safe=$s | .payees={ops:$o,treasury:$t,perks:$p,burn:$b}' "$CONTRACTS/script/config/4663.json" > "$CONFIG_DIR/31337.json"
+    '.chainId=31337 | .safe=$s | .payees={ops:$o,treasury:$t,perks:$p,burn:$b}' "$CONTRACTS/script/config/4663.json" > "$CONFIG_DIR/31337.json"
   "$JQ" --arg r "$REPORTER" --arg a "$(openssl rand -hex 32)" \
     'del(.stockSession) | (.assets[] |= (.verifiedBy = "fork-run" | if .isStock then .maxStale = 604800 else . end)) | .book.reporter=$r | .book.attestation=$a' \
     "$CONTRACTS/script/listings/4663.json" > "$LISTINGS_DIR/31337.json"

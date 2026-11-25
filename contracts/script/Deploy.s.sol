@@ -43,6 +43,9 @@ interface DeployVm {
 ///         from the current config) (EVM-1). A source fix, a compiler-setting change or a config change therefore
 ///         redeploys the stage; so does a changed dependency, since its address is a constructor argument. Driven by scripts/deploy/deploy.sh, which passes
 ///         SUBROSA_CONFIG, SUBROSA_PREV, SUBROSA_OUT and SUBROSA_COMMIT (all paths under contracts/cache/deploy).
+///         The config names its chain (.chainId) and the run stops when that is not block.chainid.
+///         `blocks` holds block.number as the script saw it; on an Arbitrum-style chain that is the L1 number, so
+///         deploy.sh replaces it with the block of each creation receipt after a broadcast.
 ///         Output: SUBROSA_OUT (the deployments file) and SUBROSA_OUT.stages (one "skip|deploy|n/a <Name>" line each).
 ///         The bash wrapper moves SUBROSA_OUT into deployments/ only after a successful broadcast.
 contract Deploy {
@@ -150,6 +153,10 @@ contract Deploy {
         prev = vm.readFile(vm.envString("SUBROSA_PREV"));
         string memory outPath = vm.envString("SUBROSA_OUT");
 
+        // the config file names its chain: a run against another chain stops before anything is sent
+        require(vm.keyExistsJson(cfg, ".chainId"), "config: chainId missing");
+        require(vm.parseJsonUint(cfg, ".chainId") == block.chainid, "config: chainId is not this chain");
+
         address safe = _cfgAddr("safe");
         require(safe != address(0), "config: safe missing");
         uint64 delay = uint64(vm.parseJsonUint(cfg, ".registryDelaySecs"));
@@ -164,9 +171,8 @@ contract Deploy {
             address m = _stage("MockUSDG", type(MockUSDG).creationCode);
             if (usdg == address(0)) usdg = m;
             bytes memory stInit = abi.encodePacked(type(MockStock).creationCode, abi.encode("TSLA"));
-            bool stNew = _live("MockTSLA", stInit) == address(0);
             address s = _stage("MockTSLA", stInit);
-            if (stNew) MockStock(s).setMultiplier(1e18);
+            if (lastFresh) MockStock(s).setMultiplier(1e18);
             _stage("MockTSLAFeed", abi.encodePacked(type(MockAggregator).creationCode, abi.encode("RHTSLA / USD")));
         }
         require(usdg != address(0), "config: usdg missing");
