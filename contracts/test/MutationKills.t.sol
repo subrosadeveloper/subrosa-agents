@@ -75,7 +75,7 @@ contract RegistryGuardKillsTest is TestBase {
     }
 
     function _ok() internal view returns (Asset memory) {
-        return Asset(true, false, false, true, 18, 1 hours, 0, feed);
+        return Asset(true, false, false, false, 18, 1 hours, 0, feed);
     }
 
     // AgentRegistry constructor: `if (delay_ < MIN_DELAY || delay_ > MAX_DELAY) revert BadDelay()`

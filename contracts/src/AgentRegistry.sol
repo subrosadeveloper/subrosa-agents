@@ -15,6 +15,9 @@ import {IERC8056} from "./interfaces/IERC8056.sol";
 contract AgentRegistry is Owned2Step {
     uint64 public constant MIN_DELAY = 1 days;
     uint64 public constant MAX_DELAY = 30 days;
+    /// @notice A queued change can be applied from its eta until eta + GRACE. After that it is dead and must be
+    ///         queued again, so an old queued change can never be sprung long after the public stopped watching.
+    uint64 public constant GRACE = 14 days;
 
     uint64 public delay;
     mapping(address => Asset) internal _assets;
@@ -40,6 +43,7 @@ contract AgentRegistry is Owned2Step {
     error Stale();
     error BadPrice();
     error CorporateAction();
+    error Expired();
 
     event AssetQueued(address indexed token, uint64 eta);
     event AssetSet(address indexed token);
@@ -51,6 +55,9 @@ contract AgentRegistry is Owned2Step {
     event DelayQueued(uint64 delay, uint64 eta);
     event DelaySet(uint64 delay);
     event DelayCancelled(uint64 delay);
+    event AssetQueueCancelled(address indexed token);
+    event AdapterQueueCancelled(address indexed adapter);
+    event VenueQueueCancelled(address indexed venue);
 
     constructor(address safe, uint64 delay_) Owned2Step(safe) {
         if (delay_ < MIN_DELAY || delay_ > MAX_DELAY) revert BadDelay();
@@ -63,6 +70,11 @@ contract AgentRegistry is Owned2Step {
         if (token == address(0) || !cfg.listed || cfg.decimals > 36) revert BadAsset();
         if (!cfg.fixedUsd && (cfg.feed == address(0) || cfg.maxStale == 0)) revert BadAsset();
         if (cfg.isStock && cfg.actionGuard == 0) revert BadAsset(); // a split must never price straight through
+        // Contradictory settings are refused instead of silently ignored: a fixed 1 USD asset has no feed, no
+        // staleness bound and is never a stock (fixedUsd would skip the corporate-action guard); the multiplier
+        // and guard fields mean something only for a stock.
+        if (cfg.fixedUsd && (cfg.isStock || cfg.feed != address(0) || cfg.maxStale != 0)) revert BadAsset();
+        if (!cfg.isStock && (cfg.multiplierEmbedded || cfg.actionGuard != 0)) revert BadAsset();
         uint64 eta = uint64(block.timestamp) + delay;
         pendingAsset[token] = PendingAsset(cfg, eta);
         emit AssetQueued(token, eta);
@@ -70,8 +82,7 @@ contract AgentRegistry is Owned2Step {
 
     function applyAsset(address token) external {
         PendingAsset memory p = pendingAsset[token];
-        if (p.eta == 0) revert NotQueued();
-        if (block.timestamp < p.eta) revert TooEarly();
+        _due(p.eta);
         _assets[token] = p.cfg;
         delete pendingAsset[token];
         emit AssetSet(token);
@@ -86,8 +97,7 @@ contract AgentRegistry is Owned2Step {
 
     function applyAdapter(address adapter) external {
         uint64 eta = pendingAdapter[adapter];
-        if (eta == 0) revert NotQueued();
-        if (block.timestamp < eta) revert TooEarly();
+        _due(eta);
         isAdapter[adapter] = true;
         delete pendingAdapter[adapter];
         emit AdapterSet(adapter, true);
@@ -102,8 +112,7 @@ contract AgentRegistry is Owned2Step {
 
     function applyVenue(address venue) external {
         uint64 eta = pendingVenue[venue];
-        if (eta == 0) revert NotQueued();
-        if (block.timestamp < eta) revert TooEarly();
+        _due(eta);
         isVenue[venue] = true;
         delete pendingVenue[venue];
         emit VenueSet(venue, true);
@@ -118,8 +127,7 @@ contract AgentRegistry is Owned2Step {
     }
 
     function applyDelay() external {
-        if (pendingDelayEta == 0) revert NotQueued();
-        if (block.timestamp < pendingDelayEta) revert TooEarly();
+        _due(pendingDelayEta);
         delay = pendingDelay;
         pendingDelay = 0;
         pendingDelayEta = 0;
@@ -146,10 +154,35 @@ contract AgentRegistry is Owned2Step {
         emit VenueSet(venue, false);
     }
 
+    /// @notice Drop a queued listing or re-config and leave the live asset exactly as it is.
+    function cancelQueuedAsset(address token) external onlyOwner {
+        if (pendingAsset[token].eta == 0) revert NotQueued();
+        delete pendingAsset[token];
+        emit AssetQueueCancelled(token);
+    }
+
+    function cancelQueuedAdapter(address adapter) external onlyOwner {
+        if (pendingAdapter[adapter] == 0) revert NotQueued();
+        delete pendingAdapter[adapter];
+        emit AdapterQueueCancelled(adapter);
+    }
+
+    function cancelQueuedVenue(address venue) external onlyOwner {
+        if (pendingVenue[venue] == 0) revert NotQueued();
+        delete pendingVenue[venue];
+        emit VenueQueueCancelled(venue);
+    }
+
     function cancelQueuedDelay() external onlyOwner {
         emit DelayCancelled(pendingDelay);
         pendingDelay = 0;
         pendingDelayEta = 0;
+    }
+
+    function _due(uint64 eta) internal view {
+        if (eta == 0) revert NotQueued();
+        if (block.timestamp < eta) revert TooEarly();
+        if (block.timestamp > eta + GRACE) revert Expired();
     }
 
     // ───────────────────────────── pricing ─────────────────────────────

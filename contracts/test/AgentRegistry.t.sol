@@ -154,4 +154,93 @@ contract AgentRegistryTest is AgentFixture {
         uint256 back = registry.valueUsd6(address(nvda), amt);
         assertTrue(back <= usd && usd - back <= 1, "round down, within 1 micro-dollar");
     }
+
+    function test_queued_changes_expire() public {
+        address a2 = address(0xADA);
+        address v2 = address(0x7E9);
+        address tok = address(0xA55E7);
+        vm.startPrank(safe);
+        registry.queueAdapter(a2);
+        registry.queueVenue(v2);
+        registry.queueAsset(tok, Asset(true, true, false, false, 6, 0, 0, address(0)));
+        registry.queueDelay(2 days);
+        vm.stopPrank();
+        uint256 eta = block.timestamp + 1 days;
+        vm.warp(eta + registry.GRACE() + 1);
+        vm.expectRevert(AgentRegistry.Expired.selector);
+        registry.applyAdapter(a2);
+        vm.expectRevert(AgentRegistry.Expired.selector);
+        registry.applyVenue(v2);
+        vm.expectRevert(AgentRegistry.Expired.selector);
+        registry.applyAsset(tok);
+        vm.expectRevert(AgentRegistry.Expired.selector);
+        registry.applyDelay();
+        assertFalse(registry.isAdapter(a2), "an expired adapter never goes live");
+        // queued again, it works inside the window, up to the last second
+        vm.prank(safe);
+        registry.queueAdapter(a2);
+        vm.warp(block.timestamp + 1 days + registry.GRACE());
+        registry.applyAdapter(a2);
+        assertTrue(registry.isAdapter(a2), "live");
+    }
+
+    function test_cancel_queued_asset_keeps_live_listing() public {
+        Asset memory live = registry.asset(address(nvda));
+        vm.prank(safe);
+        registry.queueAsset(address(nvda), Asset(true, false, true, true, 18, 1 hours, 2 days, address(tslaFeed)));
+        vm.prank(attacker);
+        vm.expectRevert();
+        registry.cancelQueuedAsset(address(nvda));
+        vm.prank(safe);
+        registry.cancelQueuedAsset(address(nvda));
+        vm.warp(block.timestamp + 1 days);
+        nvdaFeed.pushNow(200e8);
+        vm.expectRevert(AgentRegistry.NotQueued.selector);
+        registry.applyAsset(address(nvda));
+        Asset memory now_ = registry.asset(address(nvda));
+        assertTrue(now_.listed, "still listed");
+        assertEq(now_.feed, live.feed, "feed unchanged");
+        assertEq(uint256(now_.maxStale), uint256(live.maxStale), "maxStale unchanged");
+        assertEq(registry.priceUsd18(address(nvda)), 200e18, "still priced");
+        vm.prank(safe);
+        vm.expectRevert(AgentRegistry.NotQueued.selector);
+        registry.cancelQueuedAsset(address(nvda));
+    }
+
+    function test_cancel_queued_adapter_and_venue() public {
+        vm.startPrank(safe);
+        registry.queueAdapter(address(adapter)); // re-queue of a live adapter
+        registry.cancelQueuedAdapter(address(adapter));
+        registry.queueVenue(address(0x7E9));
+        registry.cancelQueuedVenue(address(0x7E9));
+        vm.expectRevert(AgentRegistry.NotQueued.selector);
+        registry.cancelQueuedVenue(address(0x7E9));
+        vm.stopPrank();
+        assertTrue(registry.isAdapter(address(adapter)), "live adapter untouched");
+        vm.warp(block.timestamp + 1 days);
+        vm.expectRevert(AgentRegistry.NotQueued.selector);
+        registry.applyVenue(address(0x7E9));
+    }
+
+    function test_contradictory_asset_config_reverts() public {
+        address tok = address(0xA55E7);
+        vm.startPrank(safe);
+        // fixed 1 USD and a stock: would skip the corporate-action guard
+        vm.expectRevert(AgentRegistry.BadAsset.selector);
+        registry.queueAsset(tok, Asset(true, true, true, false, 18, 0, 1 days, address(0)));
+        // fixed 1 USD with a feed or a staleness bound
+        vm.expectRevert(AgentRegistry.BadAsset.selector);
+        registry.queueAsset(tok, Asset(true, true, false, false, 6, 0, 0, address(nvdaFeed)));
+        vm.expectRevert(AgentRegistry.BadAsset.selector);
+        registry.queueAsset(tok, Asset(true, true, false, false, 6, 1 hours, 0, address(0)));
+        // multiplier or guard fields on something that is not a stock
+        vm.expectRevert(AgentRegistry.BadAsset.selector);
+        registry.queueAsset(tok, Asset(true, false, false, true, 18, 1 hours, 0, address(nvdaFeed)));
+        vm.expectRevert(AgentRegistry.BadAsset.selector);
+        registry.queueAsset(tok, Asset(true, false, false, false, 18, 1 hours, 1 days, address(nvdaFeed)));
+        // the plain forms still pass
+        registry.queueAsset(tok, Asset(true, false, false, false, 18, 1 hours, 0, address(nvdaFeed)));
+        registry.queueAsset(tok, Asset(true, true, false, false, 6, 0, 0, address(0)));
+        vm.stopPrank();
+    }
 }
