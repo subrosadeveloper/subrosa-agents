@@ -45,6 +45,16 @@ contract AgentRegistry is Owned2Step {
     uint32 public pendingStockCloseEnd;
     uint64 public pendingStockSessionEta;
 
+    /// @notice Chainlink-style L2 sequencer uptime feed (answer 0 = up, 1 = down; startedAt = when that began).
+    ///         While it reports down, and for `sequencerGrace` seconds after it comes back, feed prices are refused:
+    ///         rounds written around an outage can be old or unfair. Zero address = no check (the default).
+    address public sequencerFeed;
+    uint32 public sequencerGrace;
+    uint32 public constant MAX_SEQUENCER_GRACE = 1 days;
+    address public pendingSequencerFeed;
+    uint32 public pendingSequencerGrace;
+    uint64 public pendingSequencerEta;
+
     error BadDelay();
     error NotQueued();
     error TooEarly();
@@ -56,6 +66,9 @@ contract AgentRegistry is Owned2Step {
     error Expired();
     error MarketClosed();
     error BadSession();
+    error BadSequencer();
+    error SequencerDown();
+    error SequencerGrace();
 
     event AssetQueued(address indexed token, uint64 eta);
     event AssetSet(address indexed token);
@@ -71,6 +84,9 @@ contract AgentRegistry is Owned2Step {
     event StockSessionQueued(uint32 closeStart, uint32 closeEnd, uint64 eta);
     event StockSessionSet(uint32 closeStart, uint32 closeEnd);
     event StockSessionCancelled(uint32 closeStart, uint32 closeEnd);
+    event SequencerFeedQueued(address feed, uint32 grace, uint64 eta);
+    event SequencerFeedSet(address feed, uint32 grace);
+    event SequencerFeedCancelled(address feed, uint32 grace);
     event AdapterQueueCancelled(address indexed adapter);
     event VenueQueueCancelled(address indexed venue);
 
@@ -177,6 +193,33 @@ contract AgentRegistry is Owned2Step {
         pendingStockSessionEta = 0;
     }
 
+    /// @notice Setting, changing or removing the sequencer uptime feed waits out the delay.
+    function queueSequencerFeed(address feed, uint32 grace) external onlyOwner {
+        if (grace > MAX_SEQUENCER_GRACE || (feed == address(0) && grace != 0)) revert BadSequencer();
+        pendingSequencerFeed = feed;
+        pendingSequencerGrace = grace;
+        pendingSequencerEta = uint64(block.timestamp) + delay;
+        emit SequencerFeedQueued(feed, grace, pendingSequencerEta);
+    }
+
+    function applySequencerFeed() external {
+        _due(pendingSequencerEta);
+        sequencerFeed = pendingSequencerFeed;
+        sequencerGrace = pendingSequencerGrace;
+        pendingSequencerFeed = address(0);
+        pendingSequencerGrace = 0;
+        pendingSequencerEta = 0;
+        emit SequencerFeedSet(sequencerFeed, sequencerGrace);
+    }
+
+    function cancelQueuedSequencerFeed() external onlyOwner {
+        if (pendingSequencerEta == 0) revert NotQueued();
+        emit SequencerFeedCancelled(pendingSequencerFeed, pendingSequencerGrace);
+        pendingSequencerFeed = address(0);
+        pendingSequencerGrace = 0;
+        pendingSequencerEta = 0;
+    }
+
     /// @notice True inside the weekly closed window for Stock Tokens.
     function stockMarketClosed() public view returns (bool) {
         (uint256 s, uint256 e) = (stockCloseStart, stockCloseEnd);
@@ -250,6 +293,12 @@ contract AgentRegistry is Owned2Step {
         if (!a.listed) revert NotListed();
         if (a.fixedUsd) return 1e18;
         if (a.isStock && stockMarketClosed()) revert MarketClosed();
+        address seq = sequencerFeed;
+        if (seq != address(0)) {
+            (, int256 status, uint256 since,,) = AggregatorV3Interface(seq).latestRoundData();
+            if (status != 0 || since > block.timestamp) revert SequencerDown();
+            if (block.timestamp - since <= sequencerGrace) revert SequencerGrace();
+        }
         (, int256 answer,, uint256 updatedAt,) = AggregatorV3Interface(a.feed).latestRoundData();
         if (answer <= 0) revert BadPrice();
         if (updatedAt > block.timestamp || block.timestamp - updatedAt > a.maxStale) revert Stale();
@@ -272,10 +321,13 @@ contract AgentRegistry is Owned2Step {
         return px;
     }
 
-    /// @notice USD value (6 decimals) of a raw token amount, rounded down.
+    /// @notice USD value (6 decimals) of a raw token amount, rounded up: any non-zero amount is worth at least one
+    ///         unit, so dust is never valued at nothing against a cap or a price floor.
     function valueUsd6(address token, uint256 amount) public view returns (uint256) {
         uint256 px = priceUsd18(token);
-        return (amount * px) / (10 ** _assets[token].decimals) / 1e12;
+        uint256 denom = (10 ** _assets[token].decimals) * 1e12;
+        uint256 n = amount * px;
+        return n == 0 ? 0 : (n - 1) / denom + 1;
     }
 
     /// @notice Raw token amount worth `usd6`, rounded down.
