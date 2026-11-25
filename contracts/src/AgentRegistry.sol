@@ -35,6 +35,16 @@ contract AgentRegistry is Owned2Step {
     uint64 public pendingDelay;
     uint64 public pendingDelayEta;
 
+    /// @notice Weekly window when Stock Token prices are refused, in seconds from Monday 00:00 UTC. Equity feeds
+    ///         stop when the market shuts for the weekend, so a Friday close must not price trades until the feed
+    ///         is running again, however fresh `maxStale` would call it. Equal values = no window (the default).
+    ///         With the window on, `maxStale` only has to cover a quiet stretch inside the session.
+    uint32 public stockCloseStart;
+    uint32 public stockCloseEnd;
+    uint32 public pendingStockCloseStart;
+    uint32 public pendingStockCloseEnd;
+    uint64 public pendingStockSessionEta;
+
     error BadDelay();
     error NotQueued();
     error TooEarly();
@@ -44,6 +54,8 @@ contract AgentRegistry is Owned2Step {
     error BadPrice();
     error CorporateAction();
     error Expired();
+    error MarketClosed();
+    error BadSession();
 
     event AssetQueued(address indexed token, uint64 eta);
     event AssetSet(address indexed token);
@@ -56,6 +68,9 @@ contract AgentRegistry is Owned2Step {
     event DelaySet(uint64 delay);
     event DelayCancelled(uint64 delay);
     event AssetQueueCancelled(address indexed token);
+    event StockSessionQueued(uint32 closeStart, uint32 closeEnd, uint64 eta);
+    event StockSessionSet(uint32 closeStart, uint32 closeEnd);
+    event StockSessionCancelled(uint32 closeStart, uint32 closeEnd);
     event AdapterQueueCancelled(address indexed adapter);
     event VenueQueueCancelled(address indexed venue);
 
@@ -134,6 +149,42 @@ contract AgentRegistry is Owned2Step {
         emit DelaySet(delay);
     }
 
+    /// @notice Changing the weekly closed window waits out the delay in both directions (a shorter window adds
+    ///         trading time, a longer one removes it; neither touches balances or withdrawals).
+    function queueStockSession(uint32 closeStart, uint32 closeEnd) external onlyOwner {
+        if (closeStart >= 7 days || closeEnd >= 7 days) revert BadSession();
+        pendingStockCloseStart = closeStart;
+        pendingStockCloseEnd = closeEnd;
+        pendingStockSessionEta = uint64(block.timestamp) + delay;
+        emit StockSessionQueued(closeStart, closeEnd, pendingStockSessionEta);
+    }
+
+    function applyStockSession() external {
+        _due(pendingStockSessionEta);
+        stockCloseStart = pendingStockCloseStart;
+        stockCloseEnd = pendingStockCloseEnd;
+        pendingStockCloseStart = 0;
+        pendingStockCloseEnd = 0;
+        pendingStockSessionEta = 0;
+        emit StockSessionSet(stockCloseStart, stockCloseEnd);
+    }
+
+    function cancelQueuedStockSession() external onlyOwner {
+        if (pendingStockSessionEta == 0) revert NotQueued();
+        emit StockSessionCancelled(pendingStockCloseStart, pendingStockCloseEnd);
+        pendingStockCloseStart = 0;
+        pendingStockCloseEnd = 0;
+        pendingStockSessionEta = 0;
+    }
+
+    /// @notice True inside the weekly closed window for Stock Tokens.
+    function stockMarketClosed() public view returns (bool) {
+        (uint256 s, uint256 e) = (stockCloseStart, stockCloseEnd);
+        if (s == e) return false;
+        uint256 t = (block.timestamp + 3 days) % 7 days; // 1970-01-01 was a Thursday: 0 = Monday 00:00 UTC
+        return s < e ? (t >= s && t < e) : (t >= s || t < e);
+    }
+
     // ───────────────────────────── removing power: instant ─────────────────────────────
 
     function delistAsset(address token) external onlyOwner {
@@ -191,12 +242,14 @@ contract AgentRegistry is Owned2Step {
         return _assets[token];
     }
 
-    /// @notice USD price of one whole token, 18 decimals. Reverts if unlisted, stale, non-positive, or inside a
-    ///         corporate-action guard window (scheduled ERC-8056 multiplier change).
+    /// @notice USD price of one whole token, 18 decimals. Reverts if unlisted, stale, non-positive, inside the weekly
+    ///         closed window (Stock Tokens), or inside a corporate-action guard window (scheduled ERC-8056
+    ///         multiplier change).
     function priceUsd18(address token) public view returns (uint256) {
         Asset memory a = _assets[token];
         if (!a.listed) revert NotListed();
         if (a.fixedUsd) return 1e18;
+        if (a.isStock && stockMarketClosed()) revert MarketClosed();
         (, int256 answer,, uint256 updatedAt,) = AggregatorV3Interface(a.feed).latestRoundData();
         if (answer <= 0) revert BadPrice();
         if (updatedAt > block.timestamp || block.timestamp - updatedAt > a.maxStale) revert Stale();

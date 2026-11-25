@@ -78,6 +78,16 @@ while [ "$i" -lt "$na" ]; do
   i=$((i + 1))
 done
 
+# ── weekly closed window for Stock Tokens (optional: .stockSession in the listings file) ──
+cs="$("$JQ" -r '.stockSession.closeStart // empty' "$L")"; ce="$("$JQ" -r '.stockSession.closeEnd // empty' "$L")"
+if [ -n "$cs" ] && [ -n "$ce" ]; then
+  curS="$(cnum "$REG" "stockCloseStart()(uint32)" --rpc-url "$RPC")"; curE="$(cnum "$REG" "stockCloseEnd()(uint32)" --rpc-url "$RPC")"
+  pendS="$(cnum "$REG" "pendingStockSessionEta()(uint64)" --rpc-url "$RPC")"
+  if [ "$curS" = "$cs" ] && [ "$curE" = "$ce" ]; then say "skip stock session: set, same window"; skipped=$((skipped + 1))
+  elif [ "$pendS" != "0" ]; then say "skip stock session: pending, eta $(utc "$pendS")"; skipped=$((skipped + 1))
+  else add "$REG" "$("$CAST" calldata "queueStockSession(uint32,uint32)" "$cs" "$ce")" "queueStockSession $cs $ce"; fi
+fi
+
 # ── adapters and venues ──
 queue_role() { # <kind adapters|venues> <isFn> <pendingFn> <queueFn>
   local kind="$1" isfn="$2" pfn="$3" qfn="$4" cnt j name addr proof on eta

@@ -1,5 +1,6 @@
 {
   "_note": "QCOM is not listed (D21: no Chainlink feed). ZeroExAdapter and ArcusGateway are deployed but not listed (D27, D29). Stocks need verifiedBy filled from each token's Chainlink feed page before queue-listings accepts them on 4663.",
+  "stockSession": { "_note": "weekly window when stock prices are refused, seconds from Monday 00:00 UTC: Saturday 00:00 to Monday 01:00 UTC covers Friday 20:00 ET to Sunday 20:00 ET in both summer and winter time", "closeStart": 432000, "closeEnd": 3600 },
   "assets": [
     {
       "symbol": "USDG",
@@ -21,7 +22,7 @@
       "multiplierEmbedded": true,
       "verifiedBy": "",
       "decimals": 18,
-      "maxStale": 93600,
+      "maxStale": 43200,
       "actionGuard": 86400,
       "feed": "0x4A1166a659A55625345e9515b32adECea5547C38"
     },
@@ -33,7 +34,7 @@
       "multiplierEmbedded": true,
       "verifiedBy": "",
       "decimals": 18,
-      "maxStale": 93600,
+      "maxStale": 43200,
       "actionGuard": 86400,
       "feed": "0x6B22A786bAa607d76728168703a39Ea9C99f2cD0"
     },
@@ -45,7 +46,7 @@
       "multiplierEmbedded": true,
       "verifiedBy": "",
       "decimals": 18,
-      "maxStale": 93600,
+      "maxStale": 43200,
       "actionGuard": 86400,
       "feed": "0x379EC4f7C378F34a1B47E4F3cbeBCbAC3E8E9F15"
     },
@@ -57,7 +58,7 @@
       "multiplierEmbedded": true,
       "verifiedBy": "",
       "decimals": 18,
-      "maxStale": 93600,
+      "maxStale": 43200,
       "actionGuard": 86400,
       "feed": "0xD5a1508ceD74c084eBf3cBe853e2C968fB2a651C"
     },
@@ -69,7 +70,7 @@
       "multiplierEmbedded": true,
       "verifiedBy": "",
       "decimals": 18,
-      "maxStale": 93600,
+      "maxStale": 43200,
       "actionGuard": 86400,
       "feed": "0x45C3C877C15E6BA2EBB19eA114Ea508d14C1Af2E"
     },
@@ -81,7 +82,7 @@
       "multiplierEmbedded": true,
       "verifiedBy": "",
       "decimals": 18,
-      "maxStale": 93600,
+      "maxStale": 43200,
       "actionGuard": 86400,
       "feed": "0xF6f373a037c30F0e5010d854385cA89185AE638b"
     },
@@ -93,7 +94,7 @@
       "multiplierEmbedded": true,
       "verifiedBy": "",
       "decimals": 18,
-      "maxStale": 93600,
+      "maxStale": 43200,
       "actionGuard": 86400,
       "feed": "0x7C38C00C30BEe9378381E7B6135d7283356D71b1"
     },
@@ -105,7 +106,7 @@
       "multiplierEmbedded": true,
       "verifiedBy": "",
       "decimals": 18,
-      "maxStale": 93600,
+      "maxStale": 43200,
       "actionGuard": 86400,
       "feed": "0x396118bdFB181e6240E74D243F266B061c0edc3D"
     },
@@ -117,7 +118,7 @@
       "multiplierEmbedded": true,
       "verifiedBy": "",
       "decimals": 18,
-      "maxStale": 93600,
+      "maxStale": 43200,
       "actionGuard": 86400,
       "feed": "0x319724394D3A0e3669269846abE664Cd621f9f6A"
     }

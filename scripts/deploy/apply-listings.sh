@@ -38,6 +38,15 @@ while [ "$i" -lt "$na" ]; do
   pick "asset $(jget "$L" ".assets[$i].symbol")" "$REG" pendingAsset applyAsset "$(resolve "$CHAIN" "$(jget "$L" ".assets[$i].token")")"
   i=$((i + 1))
 done
+seta="$(cnum "$REG" "pendingStockSessionEta()(uint64)" --rpc-url "$RPC")"
+if [ "$seta" = "0" ]; then say "skip stock session: nothing pending"
+elif [ "$NOW" -lt "$seta" ]; then say "wait stock session: eta $(utc "$seta")"; waiting=$((waiting + 1))
+else
+  T="$T${T:+,}\"$REG\""
+  D="$D${D:+,}\"$("$CAST" calldata "applyStockSession()")\""
+  n=$((n + 1))
+  say "apply stock session"
+fi
 for kind in adapters venues; do
   if [ "$kind" = "adapters" ]; then pf=pendingAdapter; af=applyAdapter; else pf=pendingVenue; af=applyVenue; fi
   cnt="$("$JQ" ".$kind | length" "$L")"; j=0
