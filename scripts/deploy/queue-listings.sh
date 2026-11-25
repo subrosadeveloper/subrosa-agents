@@ -5,7 +5,11 @@
 #   /bin/bash scripts/deploy/queue-listings.sh <chainId> <rpcUrl>
 # Sends nothing: the Safe signers sign and execute the batch (docs/runbooks/deploy.md). Safe to re-run.
 # Never queued by this script, whatever the listings file says: ArcusGateway (D29).
+# Any chain read that fails or comes back empty stops the run (an RPC error never reads as "pending"). A pending asset
+# whose queued config differs from the file is REFUSED (the run fails: cancel it through the Safe first, or
+# apply-listings would apply it); an open receipt book whose reporter, attestation or rotation delay differ is reported.
 set -eu
+set -o pipefail
 . "$(cd "$(dirname "$0")" && pwd -P)/lib.sh"
 
 [ $# -eq 2 ] || die "usage: queue-listings.sh <chainId> <rpcUrl>"
@@ -29,9 +33,14 @@ mkdir -p "$OUTD"
 CALLS="$OUTD/queue-calls.txt"
 TMP="$OUTD/.queue-calls.$$"
 : > "$TMP"
+rm -f "$OUTD/queue-batch.json" "$CALLS" # a run that stops never leaves an older batch behind to be signed
 n=0; differs=0; skipped=0
 add() { printf '%s %s %s\n' "$1" "$2" "$3" >> "$TMP"; n=$((n + 1)); say "queue $3"; }
 b() { [ "$1" = "true" ] && echo true || echo false; }
+refused=0
+# need <what> <value>: stop when a chain read came back empty
+need() { [ -n "$2" ] || die "$1: the chain read failed or returned nothing (RPC $RPC); nothing written"; }
+norm() { sed 's/ \[[^]]*\]//g' | tr -d ' ' | tr 'A-F' 'a-f'; }
 
 # ── assets ──
 na="$("$JQ" '.assets | length' "$L")"
@@ -65,14 +74,20 @@ while [ "$i" -lt "$na" ]; do
     [ "$fdec" = "8" ] || die "asset $sym: feed decimals $fdec, not 8"
   fi
   want="(true,$fixed,$stock,$mult,$dec,$stale,$guard,$(lower "$feed"))"
-  cur="$("$CAST" call "$REG" "asset(address)((bool,bool,bool,bool,uint8,uint32,uint32,address))" "$tok" --rpc-url "$RPC" | sed 's/ \[[^]]*\]//g' | tr -d ' ' | tr 'A-F' 'a-f')"
-  pend="$("$CAST" call "$REG" "pendingAsset(address)((bool,bool,bool,bool,uint8,uint32,uint32,address),uint64)" "$tok" --rpc-url "$RPC" | tail -1 | awk '{print $1}')"
+  cur="$("$CAST" call "$REG" "asset(address)((bool,bool,bool,bool,uint8,uint32,uint32,address))" "$tok" --rpc-url "$RPC" | norm)" || die "asset $sym: asset() read failed"
+  need "asset $sym: asset()" "$cur"
+  praw="$("$CAST" call "$REG" "pendingAsset(address)((bool,bool,bool,bool,uint8,uint32,uint32,address),uint64)" "$tok" --rpc-url "$RPC")" || die "asset $sym: pendingAsset() read failed"
+  pend="$(printf '%s\n' "$praw" | tail -1 | awk '{print $1}')"; pcfg="$(printf '%s\n' "$praw" | head -1 | norm)"
+  need "asset $sym: pendingAsset()" "$pend"
+  case "$pend" in *[!0-9]*) die "asset $sym: pendingAsset() eta is not a number: $pend" ;; esac
   case "$cur" in
     "(true,"*)
       if [ "$cur" = "$want" ]; then say "skip asset $sym: listed, same config"; skipped=$((skipped + 1))
       else say "DIFFERS asset $sym: listed as $cur, file says $want; not queued (change it through the Safe by hand if intended)"; differs=$((differs + 1)); fi ;;
     *)
-      if [ "$pend" != "0" ]; then say "skip asset $sym: pending, eta $(utc "$pend")"; skipped=$((skipped + 1))
+      if [ "$pend" != "0" ] && [ "$pcfg" != "$want" ]; then
+        say "REFUSED asset $sym: pending as $pcfg, file says $want; cancel it through the Safe before it applies"; refused=$((refused + 1))
+      elif [ "$pend" != "0" ]; then say "skip asset $sym: pending, eta $(utc "$pend") (same config as the file)"; skipped=$((skipped + 1))
       else add "$REG" "$("$CAST" calldata "queueAsset(address,(bool,bool,bool,bool,uint8,uint32,uint32,address))" "$tok" "$want")" "queueAsset $sym $tok"; fi ;;
   esac
   i=$((i + 1))
@@ -102,8 +117,10 @@ queue_role() { # <kind adapters|venues> <isFn> <pendingFn> <queueFn>
       proof="$(jget "$L" ".$kind[$j].forkProof")"
       [ -n "$proof" ] || die "adapter $name refused: forkProof is empty (no fork test on a real quote yet)"
     fi
-    on="$("$CAST" call "$REG" "$isfn(address)(bool)" "$addr" --rpc-url "$RPC")"
-    eta="$(cnum "$REG" "$pfn(address)(uint64)" "$addr" --rpc-url "$RPC")"
+    on="$("$CAST" call "$REG" "$isfn(address)(bool)" "$addr" --rpc-url "$RPC")" || die "$name: $isfn() read failed"
+    eta="$(cnum "$REG" "$pfn(address)(uint64)" "$addr" --rpc-url "$RPC")" || die "$name: $pfn() read failed"
+    case "$on" in true|false) ;; *) die "$name: $isfn() returned '$on'" ;; esac
+    case "$eta" in ""|*[!0-9]*) die "$name: $pfn() returned '$eta'" ;; esac
     if [ "$on" = "true" ]; then say "skip $name: listed"; skipped=$((skipped + 1))
     elif [ "$eta" != "0" ]; then say "skip $name: pending, eta $(utc "$eta")"; skipped=$((skipped + 1))
     else add "$REG" "$("$CAST" calldata "$qfn(address)" "$addr")" "$qfn $name $addr"; fi
@@ -123,10 +140,24 @@ else
   [ -n "$att" ] || die "book: attestation is empty"
   case "$att" in 0x*) ;; *) att="0x$att" ;; esac # stored without 0x: the public guard flags 0x + 64 hex
   rot="$(jget "$L" .book.rotationDelay)"
-  id="$("$CAST" call "$BOARD" "bookId(address,bytes32)(bytes32)" "$SAFE" "$salt" --rpc-url "$RPC")"
-  admin="$("$CAST" call "$BOARD" "books(bytes32)(address,address,bytes32,uint64,uint64)" "$id" --rpc-url "$RPC" | head -1)"
-  if [ "$(lower "$admin")" != "$ZERO" ]; then say "skip book: open"; skipped=$((skipped + 1))
+  id="$("$CAST" call "$BOARD" "bookId(address,bytes32)(bytes32)" "$SAFE" "$salt" --rpc-url "$RPC")" || die "book: bookId() read failed"
+  braw="$("$CAST" call "$BOARD" "books(bytes32)(address,address,bytes32,uint64,uint64)" "$id" --rpc-url "$RPC")" || die "book: books() read failed"
+  admin="$(printf '%s\n' "$braw" | sed -n 1p)"; brep="$(printf '%s\n' "$braw" | sed -n 2p)"
+  batt="$(printf '%s\n' "$braw" | sed -n 3p)"; brot="$(printf '%s\n' "$braw" | sed -n 5p | awk '{print $1}')"
+  need "book: books()" "$admin"
+  if [ "$(lower "$admin")" != "$ZERO" ]; then
+    bd=""
+    [ "$(lower "$brep")" = "$(lower "$rep")" ] || bd="$bd reporter $brep (file $rep);"
+    [ "$(lower "$batt")" = "$(lower "$att")" ] || bd="$bd attestation $batt (file $att);"
+    [ "$brot" = "$rot" ] || bd="$bd rotationDelay $brot (file $rot);"
+    if [ -z "$bd" ]; then say "skip book: open, same reporter, attestation and rotation delay"; skipped=$((skipped + 1))
+    else say "DIFFERS book:$bd change it with queueRotation through the Safe"; differs=$((differs + 1)); fi
   else add "$BOARD" "$("$CAST" calldata "openBook(bytes32,address,bytes32,uint64)" "$salt" "$rep" "$att" "$rot")" "openBook $(jget "$L" .book.salt)"; fi
+fi
+
+if [ "$refused" -gt 0 ]; then
+  rm -f "$TMP" "$OUTD/queue-batch.json" "$CALLS" # an older batch must not be signed by mistake
+  die "$refused pending item(s) differ from listings/$CHAIN.json; no batch written (cancel them through the Safe first)"
 fi
 
 # ── write the batch: Safe Transaction Builder JSON + one "to data # what" line per call ──
