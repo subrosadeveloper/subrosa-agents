@@ -67,7 +67,7 @@ setup() {
   "$JQ" --arg s "$SAFE" --arg o "$OPS" --arg t "$TREAS" --arg p "$PERKS" --arg b "$BURN" \
     '.safe=$s | .payees={ops:$o,treasury:$t,perks:$p,burn:$b}' "$CONTRACTS/script/config/4663.json" > "$CONFIG_DIR/31337.json"
   "$JQ" --arg r "$REPORTER" --arg a "$(openssl rand -hex 32)" \
-    '(.assets[] |= (.verifiedBy = "fork-run" | if .isStock then .maxStale = 604800 else . end)) | .book.reporter=$r | .book.attestation=$a' \
+    'del(.stockSession) | (.assets[] |= (.verifiedBy = "fork-run" | if .isStock then .maxStale = 604800 else . end)) | .book.reporter=$r | .book.attestation=$a' \
     "$CONTRACTS/script/listings/4663.json" > "$LISTINGS_DIR/31337.json"
 
   if SUBROSA_SENDER="$DEP" /bin/bash "$D_SCRIPTS/deploy.sh" 31337 "$RPC" > "$FORK_OUT/logs/deploy1.log" 2>&1; then

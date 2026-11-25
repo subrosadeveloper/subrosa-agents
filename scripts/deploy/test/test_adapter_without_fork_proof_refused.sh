@@ -14,6 +14,6 @@ grep -q 'STOP: adapter UniswapV3Adapter refused: forkProof is empty' "$WORK/q" |
 ok "UniswapV3Adapter with empty forkProof on 4663: refused, no batch"
 jedit "$LISTINGS_DIR/4663.json" '.adapters[1].forkProof = "contracts/test/adapters/AdaptersFork.t.sol:test_fork_v3_roundtrip"'
 /bin/bash "$D_DIR/queue-listings.sh" 4663 "$RPC" > "$WORK/q" 2>&1 || fail "with proofs: $(cat "$WORK/q")"
-grep -q 'summary: 0 skipped, 0 differ, 2 to queue' "$WORK/q" || fail "$(cat "$WORK/q")"
-ok "with a forkProof: both adapters queue"
+grep -q 'summary: 0 skipped, 0 differ, 3 to queue' "$WORK/q" || fail "$(cat "$WORK/q")"
+ok "with a forkProof: both adapters and the stock session queue"
 pass

@@ -213,10 +213,12 @@ contract AgentVault {
         if (cur != last) {
             uint64 from = cur - last >= SLOTS ? cur + 1 - SLOTS : last + 1;
             for (uint64 b = from; b <= cur; ++b) {
+                // slither-disable-next-line weak-prng (ring index, not randomness)
                 _spent[b % SLOTS] = 0;
             }
             lastBucket = cur;
         }
+        // slither-disable-next-line weak-prng (ring index, not randomness)
         _spent[cur % SLOTS] += uint64(usd6); // usd6 <= maxTradeUsd6, a uint64
     }
 
@@ -226,6 +228,7 @@ contract AgentVault {
         uint64 last = lastBucket;
         uint64 from = cur + 1 > SLOTS ? cur + 1 - SLOTS : 0;
         for (uint64 b = from; b <= last; ++b) {
+            // slither-disable-next-line weak-prng (ring index, not randomness)
             used += _spent[b % SLOTS];
         }
     }

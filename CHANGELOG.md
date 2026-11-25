@@ -5,6 +5,25 @@ Format: a section per milestone, newest first.
 
 ## Unreleased
 
+### Changed (contracts, before any deployment)
+- SubscriptionRouter: `pay` takes a fourth argument, the most the payer agrees to pay (`OverMax` above it). The
+  signed-payment nonce now also binds the plan's period length. The owner can send out tokens that reached the
+  router by mistake (`rescue`).
+- ReceiptBoard: the book admin can stop the reporter at once (`freeze`); posting resumes when a rotation lands. The
+  rotation delay is capped at 30 days and a queued rotation can be cancelled.
+- AgentRegistry: a queued change expires 14 days after its eta; queued assets, adapters and venues can be cancelled
+  on their own; contradictory listings are refused. Stock prices are refused inside a weekly closed window and
+  feed prices wait out a sequencer restart (both set through the timelock, both off until set). `valueUsd6` rounds
+  up.
+- AgentVault: the day cap counts a rolling 24 hours (3-hour buckets) instead of a UTC day; `dayIndex` is gone and
+  `dayUsedUsd6()` reports the rolling figure. The slippage bound an owner can set is capped at 5%. New named errors
+  `OverReturn` and `ApproveFailed`. The owner can take out ETH that reached the vault address (`withdrawEth`).
+- AgentVaultFactory: `setPolicyBySig`, `invalidateNonce`, ERC-1271 signatures for contract owners, ERC-5267
+  `eip712Domain()`.
+- Gateways: the constructor takes the vault factory, and only vaults that factory opened may deposit. Tokens sent
+  to a gateway by mistake can be moved to the registry owner by anyone (`rescue`).
+- Listings for chain 4663: stock `maxStale` 12 hours with the weekly closed window, instead of a flat 26 hours.
+
 ### Added
 - Enclave admission redesign, last part (seats on the wire). The web app and the SDK speak the seat contract: a
   master with a seat sends `x-subrosa-mac` over `subrosa-req-v2`, method, path, body hash, timestamp and epoch, with

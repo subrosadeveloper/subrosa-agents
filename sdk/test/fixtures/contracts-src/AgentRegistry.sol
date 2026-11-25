@@ -224,6 +224,7 @@ contract AgentRegistry is Owned2Step {
     function stockMarketClosed() public view returns (bool) {
         (uint256 s, uint256 e) = (stockCloseStart, stockCloseEnd);
         if (s == e) return false;
+        // slither-disable-next-line weak-prng (a position in the week, not randomness)
         uint256 t = (block.timestamp + 3 days) % 7 days; // 1970-01-01 was a Thursday: 0 = Monday 00:00 UTC
         return s < e ? (t >= s && t < e) : (t >= s || t < e);
     }
