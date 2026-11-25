@@ -120,7 +120,8 @@ const MASTERS_PREFIX = "/v1/masters/";
 const ROUTE_METHOD: Record<Route, "GET" | "POST"> = { agents: "POST", "agents/active": "POST", mandate: "POST", "reduce-only": "POST", "tg-link": "POST", status: "GET" };
 
 /** What the admission step hands a handler: the class, the seat (owners), and the parsed body. Never a raw field. */
-interface Admitted<R extends Route = Route> { cls: "owner" | "newcomer"; seat: Seat | null; master: `0x${string}`; route: R; path: string; raw: string; t: number; body: Bodies[R] }
+/** keyless: a seated master whose owner check failed, served on the stranger's path and refused at its end (ADM-2). */
+interface Admitted<R extends Route = Route> { cls: "owner" | "newcomer"; seat: Seat | null; keyless: boolean; master: `0x${string}`; route: R; path: string; raw: string; t: number; body: Bodies[R] }
 
 export function buildApi(d: ApiDeps): Hono {
   const now = d.now;
@@ -230,21 +231,18 @@ export function buildApi(d: ApiDeps): Hono {
     const t = now();
     const agentsRoute = route === "agents" || route === "agents/active";
     const units = route === "agents" ? NEWCOMER_UNITS.agents : NEWCOMER_UNITS.active;
+    let keyless = false;
     const seat = seats.get(master) ?? null; // the class: nothing in the body or the headers can change it
     if (seat) {
       const a = ownerAuth(seat, c, path, raw, t);
       if (a === "stale") return c.json({ error: "stale_ts", now: t, epoch: epochOf(seat), after: Math.max(startFloor, seat.floor) }, 401);
       if (a === "no") {
-        // not the key holder: on the agents routes it pays what a newcomer pays, so the answer and the bucket look
-        // the same whether or not this address has a seat
-        if (agentsRoute && !newcomer.take(units, t)) return refuseNewcomer(c, t, "newcomer_bucket", newcomer.waitMs(units, t));
-        // and its body is judged first, exactly as a newcomer's is: a body the schema refuses is the same 400 whether
-        // or not the address has a seat (ADM-2: a 401 here before the body was a free seat oracle)
-        if (agentsRoute) {
-          const q = parseBody(route, raw, { nowMs: t, network: d.network, allowedVenues: d.allowedVenues });
-          if (!q.ok) return c.json(q.detail ? { error: q.error, detail: q.detail } : { error: q.error }, 400);
-        }
-        return unauthorized(c);
+        // not the key holder. On the agents routes it takes the stranger's whole path (the same units, body parse,
+        // region gate, ticket checks and signature recovery) and is refused only where a stranger with a valid
+        // signature would go on, so nothing a keyless caller sees says whether this address has a seat (ADM-2)
+        if (!agentsRoute) return unauthorized(c);
+        if (!newcomer.take(units, t)) return refuseNewcomer(c, t, "newcomer_bucket", newcomer.waitMs(units, t));
+        keyless = true;
       }
     } else {
       if (!agentsRoute) return unauthorized(c);
@@ -252,7 +250,7 @@ export function buildApi(d: ApiDeps): Hono {
     }
     const p = parseBody(route, raw, { nowMs: t, network: d.network, allowedVenues: d.allowedVenues });
     if (!p.ok) return c.json(p.detail ? { error: p.error, detail: p.detail } : { error: p.error }, 400);
-    const adm: Admitted = { cls: seat ? "owner" : "newcomer", seat, master, route, path, raw, t, body: p.value };
+    const adm: Admitted = { cls: seat && !keyless ? "owner" : "newcomer", seat: keyless ? null : seat, keyless, master, route, path, raw, t, body: p.value };
     c.set("adm" as never, adm as never);
     await next();
   });
@@ -288,7 +286,7 @@ export function buildApi(d: ApiDeps): Hono {
       if (!a.seat.ask.take(1, a.t)) return limited(c, a.seat.ask.waitMs(1, a.t));
       const cur = a.seat.venues[venue];
       if (cur && cur.t >= t) t = cur.t + 1; // a renewal's agent is always newer than the one it replaces
-    } else if (!(await signedByMaster(c, a))) return unauthorized(c);
+    } else if (!(await signedByMaster(c, a)) || a.keyless) return unauthorized(c);
     const ap = approvalFor(a.master, venue, t, accountIndex);
     const ticket = seats.issueTicket({ master: a.master, venue, t, accountIndex });
     return c.json(json({ ...(venue === "arcus" ? { publicKeyHex: ap.id } : { agentAddress: ap.id }), typedData: ap.typedData, ticket, validUntilMs: ap.validUntilMs }));
@@ -306,7 +304,7 @@ export function buildApi(d: ApiDeps): Hono {
       if (cur && tk.t <= cur.t) return c.json({ error: "ticket_used" }, 409);
       if (seat.busy) return c.json({ error: "busy" }, 409);
       if (!seat.act.take(1, t)) return limited(c, seat.act.waitMs(1, t));
-    } else if (!(await signedByMaster(c, a))) return unauthorized(c);
+    } else if (!(await signedByMaster(c, a)) || a.keyless) return unauthorized(c);
     const ap = approvalFor(master, venue, tk.t, tk.accountIndex);
     if (ap.typedData) {
       const ok = await verifyTyped({ ...(ap.typedData as Parameters<typeof verifyTypedData>[0]), address: master, signature: a.body.signature }).catch(() => false);
