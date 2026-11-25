@@ -7,7 +7,12 @@ import {AdapterLib} from "./AdapterLib.sol";
 /// @notice Runs a LI.FI same-chain swap quote against the LI.FI Diamond. Only the selectors fixed at deploy may be
 ///         called (same-chain ERC-20 to ERC-20 swaps, e.g. GenericSwapFacetV3 0x4666fc80 / 0x5fd9ae2e); every bridge
 ///         selector reverts. The quote's receiver (4th head word of the GenericSwapFacetV3 calls) must be `to`.
-/// @dev    The selector set lives in one immutable word (up to 8 selectors), so it can never change after deploy.
+/// @dev    Accepted risk, bounded and stated: the quote's inner steps are not parsed, so a route may pay part of the
+///         output elsewhere (fees, positive slippage) or leave an intermediate token behind. What the vault gets is
+///         still re-measured by the vault against its oracle floor, so a compromised agent key can lose at most the
+///         owner's maxSlippageBps of a trade this way, inside the per-trade and per-day caps, and never the
+///         principal. "Holds nothing" is enforced here for tokenIn and tokenOut only.
+///         The selector set lives in one immutable word (up to 8 selectors), so it can never change after deploy.
 ///         The Diamond is approved for exactly `amountIn` of `tokenIn` and reset to 0; leftovers are returned.
 contract LifiAdapter is IAgentAdapter {
     address public immutable diamond;

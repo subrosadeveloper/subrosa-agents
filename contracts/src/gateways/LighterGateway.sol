@@ -3,7 +3,7 @@ pragma solidity 0.8.28;
 
 import {IVenueGateway} from "../libraries/AgentTypes.sol";
 import {AdapterLib} from "../adapters/AdapterLib.sol";
-import {ILighter, IVaultOwner} from "../adapters/interfaces/IVenues.sol";
+import {ILighter, IVaultFactory} from "../adapters/interfaces/IVenues.sol";
 
 /// @notice Deposits USDG from an AgentVault into the vault owner's Lighter (Robinhood Chain) account.
 ///         account = bytes32(bytes20(lighterL1Owner)), low 12 bytes zero; that owner must be the calling vault's
@@ -11,21 +11,27 @@ import {ILighter, IVaultOwner} from "../adapters/interfaces/IVenues.sol";
 /// @dev    USDG only, asset index 3 (`tokenToAssetIndex(USDG)` = 3 on 4663), route 0 (on-chain), minimum 1 USDG.
 contract LighterGateway is IVenueGateway {
     uint16 internal constant USDG_ASSET_INDEX = 3;
+    /// @dev Lighter's deposit takes a route type; 0 is the value its own on-chain deposits use (fork-verified by
+    ///      GatewaysFork). The name here is descriptive, not Lighter's enum member name.
     uint8 internal constant ROUTE_ONCHAIN = 0;
     uint256 internal constant MIN_DEPOSIT = 1e6; // 1 USDG, 6 decimals
 
     ILighter public immutable lighter;
     address public immutable usdg;
+    /// @notice Only vaults this factory opened may deposit; the owner is read from the factory, not from the caller.
+    IVaultFactory public immutable factory;
 
     error UsdgOnly();
     error BelowMinimum();
     error BadAccount();
     error OwnerMismatch();
+    error NotVault();
     error Leftover();
 
-    constructor(ILighter l, address usdg_) {
+    constructor(ILighter l, address usdg_, IVaultFactory f) {
         lighter = l;
         usdg = usdg_;
+        factory = f;
     }
 
     function deposit(address token, uint256 amount, bytes32 account) external {
@@ -34,7 +40,9 @@ contract LighterGateway is IVenueGateway {
         if (uint256(account) & type(uint96).max != 0) revert BadAccount();
         address owner = address(bytes20(account));
         if (owner == address(0)) revert BadAccount();
-        if (owner != IVaultOwner(msg.sender).owner()) revert OwnerMismatch();
+        address vaultOwner = factory.ownerOf(msg.sender);
+        if (vaultOwner == address(0)) revert NotVault();
+        if (owner != vaultOwner) revert OwnerMismatch();
 
         // Per-call delta, not the absolute balance: a stranger's donation must never block funding.
         uint256 pre = AdapterLib.balance(token);

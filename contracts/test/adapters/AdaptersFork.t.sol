@@ -154,6 +154,18 @@ contract AdaptersForkTest is ForkBase {
         fail("balance slot not found");
     }
 
+    /// The configured LI.FI Diamond is a live Diamond on 4663 and routes both allowed swap selectors to a facet.
+    function test_fork_lifi_diamond_has_code_and_selectors() public onFork {
+        assertTrue(LIFI_DIAMOND.code.length != 0, "LI.FI Diamond has no code");
+        bytes4[2] memory sels = [bytes4(0x4666fc80), bytes4(0x5fd9ae2e)];
+        for (uint256 i; i < 2; i++) {
+            // EIP-2535 loupe: facetAddress(bytes4)
+            (bool ok, bytes memory ret) = LIFI_DIAMOND.staticcall(abi.encodeWithSelector(0xcdffacc6, sels[i]));
+            assertTrue(ok && ret.length == 32, "loupe call failed");
+            assertTrue(abi.decode(ret, (address)) != address(0), "selector has no facet on the Diamond");
+        }
+    }
+
     function test_fork_lifi_recorded_quote() public onFork {
         bytes4[] memory sels = new bytes4[](2);
         sels[0] = 0x4666fc80; // swapTokensSingleV3ERC20ToERC20

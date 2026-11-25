@@ -4,7 +4,7 @@ pragma solidity 0.8.28;
 import {AgentFixture} from "../utils/AgentFixture.sol";
 import {ArcusGateway} from "../../src/gateways/ArcusGateway.sol";
 import {LighterGateway} from "../../src/gateways/LighterGateway.sol";
-import {IArcusBridgeVault, ILighter} from "../../src/adapters/interfaces/IVenues.sol";
+import {IArcusBridgeVault, ILighter, IVaultFactory} from "../../src/adapters/interfaces/IVenues.sol";
 import {MockArcusBridge, MockLighter} from "../adapters/utils/AdapterMocks.sol";
 
 /// @notice Rules R10 and R11 of todo 05, through the real AgentVault.fundVenue, on local venue doubles.
@@ -20,8 +20,8 @@ contract GatewaysTest is AgentFixture {
         bridge.setConfig(address(tsla), true, 5e15);
         bridge.setConfig(address(usdg), false, 0); // the live config: no on-chain USDG deposit
         lighterMock = new MockLighter(address(usdg));
-        arcus = new ArcusGateway(IArcusBridgeVault(address(bridge)), address(usdg));
-        lighter = new LighterGateway(ILighter(address(lighterMock)), address(usdg));
+        arcus = new ArcusGateway(IArcusBridgeVault(address(bridge)), address(usdg), IVaultFactory(address(factory)));
+        lighter = new LighterGateway(ILighter(address(lighterMock)), address(usdg), IVaultFactory(address(factory)));
         vm.startPrank(safe);
         registry.queueVenue(address(arcus));
         registry.queueVenue(address(lighter));
@@ -167,5 +167,34 @@ contract GatewaysTest is AgentFixture {
         assertEq(tsla.balanceOf(address(arcus)), 1, "the donated wei is not the vault's");
         _fund(address(arcus), address(tsla), 1e18);
         assertEq(bridge.pending(owner, 2, address(tsla)), 2e18, "second funding failed");
+    }
+
+    /// A contract that merely exposes owner() is not a vault: only vaults the factory opened may deposit.
+    function test_gateways_accept_only_factory_vaults() public {
+        FakeVault fake = new FakeVault(owner);
+        usdg.mint(address(fake), 10e6);
+        tsla.mint(address(fake), 1e18);
+        vm.startPrank(address(fake));
+        usdg.approve(address(lighter), 10e6);
+        tsla.approve(address(arcus), 1e18);
+        vm.expectRevert(LighterGateway.NotVault.selector);
+        lighter.deposit(address(usdg), 10e6, bytes32(bytes20(owner)));
+        bytes32 acct = arcus.encodeAccount(owner, 2);
+        vm.expectRevert(ArcusGateway.NotVault.selector);
+        arcus.deposit(address(tsla), 1e18, acct);
+        vm.stopPrank();
+        assertEq(address(lighter.factory()), address(factory), "lighter bound to the factory");
+        assertEq(address(arcus.factory()), address(factory), "arcus bound to the factory");
+        // the real vault still funds its owner's account
+        _fund(address(lighter), address(usdg), 10e6);
+        _fund(address(arcus), address(tsla), 1e18);
+    }
+}
+
+contract FakeVault {
+    address public owner;
+
+    constructor(address o) {
+        owner = o;
     }
 }

@@ -10,7 +10,8 @@ import {SubscriptionRouter} from "../src/SubscriptionRouter.sol";
 import {LighterGateway} from "../src/gateways/LighterGateway.sol";
 import {UniswapV4Adapter} from "../src/adapters/UniswapV4Adapter.sol";
 import {AdapterLib} from "../src/adapters/AdapterLib.sol";
-import {ILighter} from "../src/adapters/interfaces/IVenues.sol";
+import {ILighter, IVaultFactory} from "../src/adapters/interfaces/IVenues.sol";
+import {SelfFactory} from "./utils/SelfFactory.sol";
 import {IERC20} from "../src/interfaces/IERC20.sol";
 import {Asset} from "../src/libraries/AgentTypes.sol";
 import {MockUSDG} from "../src/mocks/MockUSDG.sol";
@@ -186,7 +187,7 @@ contract GatewayKillsTest is TestBase {
     function test_lighter_leftover_reverts() public {
         MockUSDG usdg = new MockUSDG();
         HalfLighter half = new HalfLighter(address(usdg));
-        LighterGateway gw = new LighterGateway(ILighter(address(half)), address(usdg));
+        LighterGateway gw = new LighterGateway(ILighter(address(half)), address(usdg), IVaultFactory(address(new SelfFactory())));
         usdg.mint(address(this), 10e6);
         usdg.approve(address(gw), 10e6);
         vm.expectRevert(LighterGateway.Leftover.selector);
@@ -196,7 +197,7 @@ contract GatewayKillsTest is TestBase {
     // LighterGateway: `if (owner == address(0)) revert BadAccount()`
     function test_lighter_zero_owner_is_bad_account() public {
         MockUSDG usdg = new MockUSDG();
-        LighterGateway gw = new LighterGateway(ILighter(address(new HalfLighter(address(usdg)))), address(usdg));
+        LighterGateway gw = new LighterGateway(ILighter(address(new HalfLighter(address(usdg)))), address(usdg), IVaultFactory(address(new SelfFactory())));
         vm.expectRevert(LighterGateway.BadAccount.selector);
         gw.deposit(address(usdg), 10e6, bytes32(0));
     }
@@ -205,7 +206,7 @@ contract GatewayKillsTest is TestBase {
     function test_approve_returning_false_reverts() public {
         FalseApproveToken t = new FalseApproveToken();
         HalfLighter half = new HalfLighter(address(t));
-        LighterGateway gw = new LighterGateway(ILighter(address(half)), address(t));
+        LighterGateway gw = new LighterGateway(ILighter(address(half)), address(t), IVaultFactory(address(new SelfFactory())));
         t.mint(address(this), 10e6);
         t.approve(address(gw), 10e6);
         vm.expectRevert(AdapterLib.ApproveFailed.selector);

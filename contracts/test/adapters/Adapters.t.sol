@@ -326,17 +326,18 @@ contract AdaptersTest is AdapterSetup {
         e = new string[](3);
         (e[0], e[1], e[2]) = (sw, "diamond()", "selectorAllowed(bytes4)");
         _assertAbi("LifiAdapter", e);
-        e = new string[](5);
-        (e[0], e[1], e[2], e[3], e[4]) = (
+        e = new string[](6);
+        (e[0], e[1], e[2], e[3], e[4], e[5]) = (
             "deposit(address,uint256,bytes32)",
             "bridge()",
             "usdg()",
+            "factory()",
             "encodeAccount(address,uint8)",
             "decodeAccount(bytes32)"
         );
         _assertAbi("ArcusGateway", e);
-        e = new string[](3);
-        (e[0], e[1], e[2]) = ("deposit(address,uint256,bytes32)", "lighter()", "usdg()");
+        e = new string[](4);
+        (e[0], e[1], e[2], e[3]) = ("deposit(address,uint256,bytes32)", "lighter()", "usdg()", "factory()");
         _assertAbi("LighterGateway", e);
     }
 }

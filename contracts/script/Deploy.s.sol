@@ -213,8 +213,8 @@ contract Deploy {
         _adapter("LifiAdapter", "lifiDiamond");
 
         // 6. venue gateways (ownerless). ArcusGateway is deployed but never queued (D29).
-        _gateway("LighterGateway", "lighter", usdg);
-        _gateway("ArcusGateway", "arcusBridgeVault", usdg);
+        _gateway("LighterGateway", "lighter", usdg, fac);
+        _gateway("ArcusGateway", "arcusBridgeVault", usdg, fac);
 
         vm.stopBroadcast();
 
@@ -259,12 +259,12 @@ contract Deploy {
         }
     }
 
-    function _gateway(string memory name, string memory dep, address usdg) internal {
+    function _gateway(string memory name, string memory dep, address usdg, address fac) internal {
         address target = _cfgAddr(dep);
         if (target == address(0)) return _na(name, string.concat("config.", dep, " not set"));
         bytes memory code = keccak256(bytes(name)) == keccak256("LighterGateway")
             ? type(LighterGateway).creationCode
             : type(ArcusGateway).creationCode;
-        _stage(name, abi.encodePacked(code, abi.encode(target, usdg)));
+        _stage(name, abi.encodePacked(code, abi.encode(target, usdg, fac)));
     }
 }

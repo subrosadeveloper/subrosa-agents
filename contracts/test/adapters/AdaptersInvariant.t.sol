@@ -12,7 +12,8 @@ import {ArcusGateway} from "../../src/gateways/ArcusGateway.sol";
 import {LighterGateway} from "../../src/gateways/LighterGateway.sol";
 import {IPoolManager, PoolKey} from "../../src/adapters/interfaces/IUniswapV4.sol";
 import {ISwapRouter02} from "../../src/adapters/interfaces/ISwapRouter02.sol";
-import {IArcusBridgeVault, ILighter} from "../../src/adapters/interfaces/IVenues.sol";
+import {IArcusBridgeVault, ILighter, IVaultFactory} from "../../src/adapters/interfaces/IVenues.sol";
+import {SelfFactory} from "../utils/SelfFactory.sol";
 import {
     Moded,
     MockPoolManager,
@@ -125,8 +126,8 @@ contract AdaptersInvariantTest is TestBase {
             address(new UniswapV3Adapter(ISwapRouter02(address(router)))),
             address(new ZeroExAdapter(address(ah))),
             address(new LifiAdapter(address(diamond), sels)),
-            address(new ArcusGateway(IArcusBridgeVault(address(bridge)), address(a))),
-            address(new LighterGateway(ILighter(address(lighter)), address(a)))
+            address(new ArcusGateway(IArcusBridgeVault(address(bridge)), address(a), IVaultFactory(address(new SelfFactory())))),
+            address(new LighterGateway(ILighter(address(lighter)), address(a), IVaultFactory(address(new SelfFactory()))))
         ];
         spenders = [address(pm), address(router), address(ah), address(diamond), address(bridge), address(lighter)];
         address[4] memory payers = [address(pm), address(router), address(settler), address(diamond)];

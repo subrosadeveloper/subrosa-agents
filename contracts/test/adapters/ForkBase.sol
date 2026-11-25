@@ -96,6 +96,17 @@ abstract contract ForkBase is TestBase {
         );
     }
 
+    /// @dev The factory address `_deployCore` will produce (CREATE2 from this test, registry first), so gateways
+    ///      can be built before the core exists, bound to the factory that will open the vault.
+    function _predictFactory() internal view returns (address) {
+        address reg = _create2(abi.encodePacked(type(AgentRegistry).creationCode, abi.encode(safe, uint64(1 days))));
+        return _create2(abi.encodePacked(type(AgentVaultFactory).creationCode, abi.encode(reg)));
+    }
+
+    function _create2(bytes memory init) private view returns (address) {
+        return address(uint160(uint256(keccak256(abi.encodePacked(bytes1(0xff), address(this), SALT, keccak256(init))))));
+    }
+
     function _dealUsdg(address to, uint256 amount) internal {
         avm.store(USDG, keccak256(abi.encode(to, USDG_BALANCE_SLOT)), bytes32(amount));
         assertEq(IERC20Min(USDG).balanceOf(to), amount, "USDG balance slot is not 1 any more");

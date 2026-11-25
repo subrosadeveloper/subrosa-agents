@@ -109,7 +109,10 @@ ArcusGateway bridge arcusBridgeVault
 EOF
 for g in LighterGateway ArcusGateway; do
   a="$(addr_of "$g")"
-  if [ -n "$a" ]; then item "link.$g.usdg" "$USDG" "$(call "$a" "usdg()(address)")"; fi
+  if [ -n "$a" ]; then
+    item "link.$g.usdg" "$USDG" "$(call "$a" "usdg()(address)")"
+    item "link.$g.factory" "$(addr_of AgentVaultFactory)" "$(call "$a" "factory()(address)")"
+  fi
 done
 LIFI="$(addr_of LifiAdapter)"
 if [ -n "$LIFI" ]; then

@@ -20,6 +20,11 @@ interface ILighter {
     function tokenToAssetIndex(address token) external view returns (uint16);
 }
 
+/// @notice The vault factory's record: the owner of a vault it opened, zero for anything else.
+interface IVaultFactory {
+    function ownerOf(address vault) external view returns (address);
+}
+
 interface IVaultOwner {
     function owner() external view returns (address);
 }

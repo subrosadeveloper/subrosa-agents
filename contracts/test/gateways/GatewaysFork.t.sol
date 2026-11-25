@@ -5,7 +5,7 @@ import {ForkBase} from "../adapters/ForkBase.sol";
 import {avm, AdapterVm, IERC20Min, ForkDeal} from "../adapters/utils/AdapterVm.sol";
 import {ArcusGateway} from "../../src/gateways/ArcusGateway.sol";
 import {LighterGateway} from "../../src/gateways/LighterGateway.sol";
-import {IArcusBridgeVault, ILighter} from "../../src/adapters/interfaces/IVenues.sol";
+import {IArcusBridgeVault, ILighter, IVaultFactory} from "../../src/adapters/interfaces/IVenues.sol";
 
 /// @notice R10 / R11 fork tests against the live Arcus BridgeVault and Lighter contracts on 4663, funded through the
 ///         real AgentVault.fundVenue. Also pins the verify-item-4 finding: an expired Arcus deposit made through the
@@ -19,11 +19,12 @@ contract GatewaysForkTest is ForkBase {
 
     function setUp() public {
         if (!_fork()) return;
-        arcus = new ArcusGateway{salt: SALT}(IArcusBridgeVault(ARCUS_BRIDGE), USDG);
-        lighter = new LighterGateway{salt: SALT}(ILighter(LIGHTER), USDG);
+        arcus = new ArcusGateway{salt: SALT}(IArcusBridgeVault(ARCUS_BRIDGE), USDG, IVaultFactory(_predictFactory()));
+        lighter = new LighterGateway{salt: SALT}(ILighter(LIGHTER), USDG, IVaultFactory(_predictFactory()));
         address[] memory venues = new address[](2);
         (venues[0], venues[1]) = (address(arcus), address(lighter));
         _deployCore(new address[](0), venues, 100);
+        assertEq(address(factory), _predictFactory(), "factory address prediction");
         avm.startPrank(owner);
         vault.setVenueAccount(address(arcus), arcus.encodeAccount(owner, INDEX));
         vault.setVenueAccount(address(lighter), bytes32(bytes20(owner)));

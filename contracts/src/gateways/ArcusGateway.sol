@@ -3,7 +3,7 @@ pragma solidity 0.8.28;
 
 import {IVenueGateway} from "../libraries/AgentTypes.sol";
 import {AdapterLib} from "../adapters/AdapterLib.sol";
-import {IArcusBridgeVault, IVaultOwner} from "../adapters/interfaces/IVenues.sol";
+import {IArcusBridgeVault, IVaultFactory} from "../adapters/interfaces/IVenues.sol";
 
 /// @notice Deposits WETH or a Stock Token from an AgentVault into the vault owner's own Arcus subaccount.
 ///         account = bytes32(bytes20(owner)) | bytes32(uint256(index) << 88), index 0-9; the low 11 bytes are zero.
@@ -21,24 +21,30 @@ contract ArcusGateway is IVenueGateway {
 
     IArcusBridgeVault public immutable bridge;
     address public immutable usdg;
+    /// @notice Only vaults this factory opened may deposit; the owner is read from the factory, not from the caller.
+    IVaultFactory public immutable factory;
 
     error UsdgNotOnChain();
     error TokenNotAllowed();
     error BelowMinimum();
     error BadAccount();
     error OwnerMismatch();
+    error NotVault();
     error DepositFailed(bytes reason);
     error Leftover();
 
-    constructor(IArcusBridgeVault b, address usdg_) {
+    constructor(IArcusBridgeVault b, address usdg_, IVaultFactory f) {
         bridge = b;
         usdg = usdg_;
+        factory = f;
     }
 
     function deposit(address token, uint256 amount, bytes32 account) external {
         if (token == usdg) revert UsdgNotOnChain();
         (address owner, uint8 index) = decodeAccount(account);
-        if (owner != IVaultOwner(msg.sender).owner()) revert OwnerMismatch();
+        address vaultOwner = factory.ownerOf(msg.sender);
+        if (vaultOwner == address(0)) revert NotVault();
+        if (owner != vaultOwner) revert OwnerMismatch();
         (bool allowed, uint256 minAmount) = bridge.depositConfig(token);
         if (!allowed) revert TokenNotAllowed();
         if (amount == 0 || amount < minAmount) revert BelowMinimum();
