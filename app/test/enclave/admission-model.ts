@@ -556,9 +556,11 @@ class Run {
     const master = o.master ?? a.master, auth = o.auth ?? "ok";
     const authentic = master === a.master && auth === "ok";
     const kind = authentic ? this.kindOf(a, route) : "new-other";
-    // the row of the work table: by the named master's class, whoever sent it (a forged request naming a seat costs
-    // nothing; one naming no seat is a newcomer's call and may cost what it paid units for)
-    const row: Kind = this.seats.has(master) ? kind : route === "agents" ? "new-agents" : route === "agents/active" ? "new-active" : "new-other";
+    // the row of the work table: by the named master's class, whoever sent it. A forged request naming a seat costs
+    // nothing, except on the two agents routes: there it takes the stranger's whole path (ADM-2) and may cost what a
+    // newcomer's call costs, paid from the same units. One naming no seat is a newcomer's call.
+    const agentsRoute = route === "agents" || route === "agents/active";
+    const row: Kind = this.seats.has(master) && (authentic || !agentsRoute) ? kind : route === "agents" ? "new-agents" : route === "agents/active" ? "new-active" : "new-other";
     for (let attempt = 0; ; attempt++) {
       const wire = await this.d.wire(a, master, method, route, raw, this.ts(a), auth);
       const sent: Sent = { wire, kind, restarts: this.w.restarts, by: a.name, master, route, ok: false };

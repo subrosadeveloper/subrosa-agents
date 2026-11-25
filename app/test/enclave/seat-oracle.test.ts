@@ -70,7 +70,8 @@ const AGENTS = JSON.stringify({ venue: "hl-tradexyz" });
 test("ADM-2 residual: schema-valid keyless requests get one answer and cost the same recoveries, from any region", async () => {
   const { w, seated, strangers } = await regionWorld();
   for (const country of ["DE", "US"]) for (const [route, body] of [["agents", AGENTS], ["agents/active", ACTIVE]] as const) {
-    for (const h of [{}, BAD_MAC, { "x-subrosa-ts": "", "x-subrosa-sig": `0x${"11".repeat(32)}${"22".repeat(32)}1b` }]) {
+    const HEADERS: Record<string, string>[] = [{}, BAD_MAC, { "x-subrosa-ts": "", "x-subrosa-sig": `0x${"11".repeat(32)}${"22".repeat(32)}1b` }];
+    for (const h of HEADERS) {
       w.country = country;
       const answers = new Set<string>(), costs = new Set<number>();
       for (const m of [...seated, ...strangers]) {
