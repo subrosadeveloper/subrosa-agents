@@ -3,7 +3,7 @@ pragma solidity 0.8.28;
 
 import {IVenueGateway} from "../libraries/AgentTypes.sol";
 import {AdapterLib} from "../adapters/AdapterLib.sol";
-import {IArcusBridgeVault, IVaultFactory} from "../adapters/interfaces/IVenues.sol";
+import {IArcusBridgeVault, IVaultFactory, IVaultOwner} from "../adapters/interfaces/IVenues.sol";
 
 /// @notice Deposits WETH or a Stock Token from an AgentVault into the vault owner's own Arcus subaccount.
 ///         account = bytes32(bytes20(owner)) | bytes32(uint256(index) << 88), index 0-9; the low 11 bytes are zero.
@@ -32,6 +32,8 @@ contract ArcusGateway is IVenueGateway {
     error NotVault();
     error DepositFailed(bytes reason);
     error Leftover();
+
+    event Rescued(address indexed token, uint256 amount);
 
     constructor(IArcusBridgeVault b, address usdg_, IVaultFactory f) {
         bridge = b;
@@ -71,5 +73,14 @@ contract ArcusGateway is IVenueGateway {
         owner = address(bytes20(account));
         index = uint8(uint256(account) >> 88);
         if (owner == address(0) || index > MAX_INDEX) revert BadAccount();
+    }
+
+    /// @notice Tokens that reached this gateway outside a deposit (a donation, a mistaken transfer) would sit here
+    ///         for good: a deposit only ever moves what it pulled. Anyone may send such a balance to the registry
+    ///         owner (the brand Safe). There is no admin and no choice of destination, and a deposit in flight
+    ///         cannot be touched: it reverts unless the gateway ends with exactly the balance it started with.
+    function rescue(address token) external returns (uint256 amount) {
+        amount = AdapterLib.sweep(token, IVaultOwner(factory.registry()).owner());
+        emit Rescued(token, amount);
     }
 }

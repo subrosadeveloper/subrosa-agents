@@ -3,7 +3,7 @@ pragma solidity 0.8.28;
 
 import {IVenueGateway} from "../libraries/AgentTypes.sol";
 import {AdapterLib} from "../adapters/AdapterLib.sol";
-import {ILighter, IVaultFactory} from "../adapters/interfaces/IVenues.sol";
+import {ILighter, IVaultFactory, IVaultOwner} from "../adapters/interfaces/IVenues.sol";
 
 /// @notice Deposits USDG from an AgentVault into the vault owner's Lighter (Robinhood Chain) account.
 ///         account = bytes32(bytes20(lighterL1Owner)), low 12 bytes zero; that owner must be the calling vault's
@@ -28,6 +28,8 @@ contract LighterGateway is IVenueGateway {
     error NotVault();
     error Leftover();
 
+    event Rescued(address indexed token, uint256 amount);
+
     constructor(ILighter l, address usdg_, IVaultFactory f) {
         lighter = l;
         usdg = usdg_;
@@ -51,5 +53,14 @@ contract LighterGateway is IVenueGateway {
         lighter.deposit(owner, USDG_ASSET_INDEX, ROUTE_ONCHAIN, amount);
         AdapterLib.approve(token, address(lighter), 0);
         if (AdapterLib.balance(token) != pre) revert Leftover();
+    }
+
+    /// @notice Tokens that reached this gateway outside a deposit (a donation, a mistaken transfer) would sit here
+    ///         for good: a deposit only ever moves what it pulled. Anyone may send such a balance to the registry
+    ///         owner (the brand Safe). There is no admin and no choice of destination, and a deposit in flight
+    ///         cannot be touched: it reverts unless the gateway ends with exactly the balance it started with.
+    function rescue(address token) external returns (uint256 amount) {
+        amount = AdapterLib.sweep(token, IVaultOwner(factory.registry()).owner());
+        emit Rescued(token, amount);
     }
 }

@@ -32,10 +32,14 @@ contract ReceiptBoard {
     }
 
     uint64 public constant MIN_ROTATION_DELAY = 1 days;
+    /// @notice Upper bound on a book's rotation delay: a longer one would make replacing the reporter impractical.
+    uint64 public constant MAX_ROTATION_DELAY = 30 days;
 
     mapping(bytes32 => Book) public books;
     mapping(bytes32 => Rotation) public pendingRotation;
     mapping(bytes32 => mapping(uint64 => Root)) public roots;
+    /// @notice True while the book's admin has stopped the reporter. Only a completed rotation clears it.
+    mapping(bytes32 => bool) public frozen;
 
     error Exists();
     error NotAdmin();
@@ -45,10 +49,13 @@ contract ReceiptBoard {
     error NotQueued();
     error TooEarly();
     error ZeroRoot();
+    error Frozen();
 
     event BookOpened(bytes32 indexed id, address admin, address reporter, bytes32 attestation, uint64 rotationDelay);
     event RotationQueued(bytes32 indexed id, address reporter, bytes32 attestation, uint64 eta);
+    event RotationCancelled(bytes32 indexed id, address reporter);
     event ReporterRotated(bytes32 indexed id, address reporter, bytes32 attestation);
+    event ReporterFrozen(bytes32 indexed id, address reporter);
     event RootPosted(bytes32 indexed id, uint64 indexed epoch, bytes32 root, bytes32 dataHash, uint32 leaves);
 
     function bookId(address admin, bytes32 salt) public pure returns (bytes32) {
@@ -59,7 +66,7 @@ contract ReceiptBoard {
         external
         returns (bytes32 id)
     {
-        if (rotationDelay < MIN_ROTATION_DELAY) revert BadDelay();
+        if (rotationDelay < MIN_ROTATION_DELAY || rotationDelay > MAX_ROTATION_DELAY) revert BadDelay();
         id = bookId(msg.sender, salt);
         if (books[id].admin != address(0)) revert Exists();
         books[id] = Book(msg.sender, reporter, attestation, 0, rotationDelay);
@@ -75,12 +82,32 @@ contract ReceiptBoard {
         emit RotationQueued(id, reporter, attestation, eta);
     }
 
+    /// @notice The admin drops a queued rotation before it lands; the current reporter stays.
+    function cancelRotation(bytes32 id) external {
+        if (msg.sender != books[id].admin) revert NotAdmin();
+        Rotation memory r = pendingRotation[id];
+        if (r.eta == 0) revert NotQueued();
+        delete pendingRotation[id];
+        emit RotationCancelled(id, r.reporter);
+    }
+
+    /// @notice The admin stops the reporter at once if its key is ever in doubt (removing power is instant). Nothing
+    ///         already posted changes. Posting resumes only when a rotation lands, after the public delay; to keep
+    ///         the same key after a false alarm, queue a rotation to it and wait the delay out.
+    function freeze(bytes32 id) external {
+        Book storage b = books[id];
+        if (msg.sender != b.admin) revert NotAdmin();
+        frozen[id] = true;
+        emit ReporterFrozen(id, b.reporter);
+    }
+
     function applyRotation(bytes32 id) external {
         Rotation memory r = pendingRotation[id];
         if (r.eta == 0) revert NotQueued();
         if (block.timestamp < r.eta) revert TooEarly();
         books[id].reporter = r.reporter;
         books[id].attestation = r.attestation;
+        frozen[id] = false;
         delete pendingRotation[id];
         emit ReporterRotated(id, r.reporter, r.attestation);
     }
@@ -89,6 +116,7 @@ contract ReceiptBoard {
     function post(bytes32 id, uint64 epoch, bytes32 root, bytes32 dataHash, uint32 leaves) external {
         Book storage b = books[id];
         if (msg.sender != b.reporter || b.reporter == address(0)) revert NotReporter();
+        if (frozen[id]) revert Frozen();
         if (epoch != b.lastEpoch + 1) revert BadEpoch();
         if (root == bytes32(0)) revert ZeroRoot();
         b.lastEpoch = epoch;

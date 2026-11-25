@@ -23,6 +23,7 @@ interface ILighter {
 /// @notice The vault factory's record: the owner of a vault it opened, zero for anything else.
 interface IVaultFactory {
     function ownerOf(address vault) external view returns (address);
+    function registry() external view returns (address);
 }
 
 interface IVaultOwner {

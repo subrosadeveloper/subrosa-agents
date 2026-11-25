@@ -21,8 +21,15 @@ contract AgentVault {
     address public factory;
     AgentRegistry public registry;
     Policy public policy;
-    uint64 public dayIndex;
-    uint64 public dayUsedUsd6;
+    /// @notice The day cap is a rolling one: what the agent moved is kept in 3-hour buckets, and the cap applies to
+    ///         the sum of the current bucket and the 8 before it (the last 24 to 27 hours). Any 24-hour stretch is
+    ///         therefore inside the cap; there is no midnight at which the count starts again.
+    uint64 public constant BUCKET = 3 hours;
+    uint64 internal constant SLOTS = 9;
+    /// @notice The most slippage an owner can allow (5%). The agent picks the route, so the bound stays tight.
+    uint16 public constant MAX_SLIPPAGE_BPS = 500;
+    uint64 public lastBucket;
+    uint64[9] internal _spent; // ring: bucket b lives in slot b % SLOTS
     uint8 private _lock; // 0 = not initialised, 1 = idle, 2 = entered
     mapping(address venue => bytes32 account) public venueAccount;
 
@@ -41,6 +48,9 @@ contract AgentVault {
     error Reentered();
     error ZeroAmount();
     error BadPolicy();
+    error OverReturn();
+    error ApproveFailed();
+    error EthTransferFailed();
 
     event PolicySet(address indexed agent, uint64 agentUntil, uint64 dayCapUsd6, uint64 maxTradeUsd6, uint16 slipBps);
     event AgentRevoked();
@@ -48,6 +58,7 @@ contract AgentVault {
     event Swapped(address indexed tokenIn, address indexed tokenOut, uint256 amountIn, uint256 amountOut);
     event VenueFunded(address indexed venue, address indexed token, uint256 amount);
     event Withdrawn(address indexed token, address indexed to, uint256 amount);
+    event EthWithdrawn(address indexed to, uint256 amount);
 
     modifier nonReentrant() {
         if (_lock != 1) revert Reentered();
@@ -102,6 +113,16 @@ contract AgentVault {
         emit Withdrawn(token, to, amount);
     }
 
+    /// @notice Native ETH that reached this address (sent before the vault was opened, or forced in) goes out to
+    ///         where the owner says. The vault never uses ETH and has no way to receive it once opened; this only
+    ///         makes sure such ETH is not stuck. Owner only, like `withdraw`: the agent has no path to it.
+    function withdrawEth(address to, uint256 amount) external onlyOwnerOrFactory nonReentrant {
+        if (amount == type(uint256).max) amount = address(this).balance;
+        (bool ok,) = to.call{value: amount}("");
+        if (!ok) revert EthTransferFailed();
+        emit EthWithdrawn(to, amount);
+    }
+
     // ───────────────────────────── agent ─────────────────────────────
 
     /// @notice Swap `amountIn` of `tokenIn` for `tokenOut` through a listed adapter. The vault values the input
@@ -129,8 +150,12 @@ contract AgentVault {
         _approve(tokenIn, adapter, 0);
 
         uint256 inAfter = IERC20(tokenIn).balanceOf(address(this));
+        // An adapter that hands back more of the input than it took is not a swap: refuse it by name.
+        if (inAfter > inBefore) revert OverReturn();
+        // slither-disable-next-line reentrancy-balance (both balances re-read under nonReentrant; approval reset to 0)
         if (inBefore - inAfter > amountIn) revert OverPull();
         got = IERC20(tokenOut).balanceOf(address(this)) - outBefore;
+        // slither-disable-next-line reentrancy-balance (both balances re-read under nonReentrant; approval reset to 0)
         if (got < minOut) revert Slippage();
         emit Swapped(tokenIn, tokenOut, inBefore - inAfter, got);
     }
@@ -148,7 +173,10 @@ contract AgentVault {
         _approve(token, venue, amount);
         IVenueGateway(venue).deposit(token, amount, account);
         _approve(token, venue, 0);
-        if (before - IERC20(token).balanceOf(address(this)) > amount) revert OverPull();
+        uint256 left = IERC20(token).balanceOf(address(this));
+        if (left > before) revert OverReturn();
+        // slither-disable-next-line reentrancy-balance (both balances re-read under nonReentrant; approval reset to 0)
+        if (before - left > amount) revert OverPull();
         emit VenueFunded(venue, token, amount);
     }
 
@@ -158,11 +186,15 @@ contract AgentVault {
         return policy.agent != address(0) && block.timestamp <= policy.agentUntil;
     }
 
-    /// @notice USD the agent can still move today.
+    /// @notice USD the agent can still move now, under the rolling day cap.
     function headroomUsd6() external view returns (uint256) {
-        uint64 today = uint64(block.timestamp / 1 days);
-        uint256 used = today == dayIndex ? dayUsedUsd6 : 0;
+        (uint256 used,) = _windowUsed();
         return used >= policy.dayCapUsd6 ? 0 : policy.dayCapUsd6 - used;
+    }
+
+    /// @notice USD the agent moved inside the rolling window that the day cap counts.
+    function dayUsedUsd6() external view returns (uint256 used) {
+        (used,) = _windowUsed();
     }
 
     // ───────────────────────────── internals ─────────────────────────────
@@ -174,21 +206,38 @@ contract AgentVault {
 
     function _spend(uint256 usd6) internal {
         if (usd6 > policy.maxTradeUsd6) revert TradeTooLarge();
-        uint64 today = uint64(block.timestamp / 1 days);
-        uint256 used = today == dayIndex ? dayUsedUsd6 : 0;
+        (uint256 used, uint64 cur) = _windowUsed();
         if (used + usd6 > policy.dayCapUsd6) revert DayCapHit();
-        dayIndex = today;
-        dayUsedUsd6 = uint64(used + usd6);
+        // buckets skipped since the last action hold figures from an older turn of the ring: clear them
+        uint64 last = lastBucket;
+        if (cur != last) {
+            uint64 from = cur - last >= SLOTS ? cur + 1 - SLOTS : last + 1;
+            for (uint64 b = from; b <= cur; ++b) {
+                _spent[b % SLOTS] = 0;
+            }
+            lastBucket = cur;
+        }
+        _spent[cur % SLOTS] += uint64(usd6); // usd6 <= maxTradeUsd6, a uint64
+    }
+
+    /// @dev Sum of the buckets still inside the window: (cur - SLOTS, cur], only those written (<= lastBucket).
+    function _windowUsed() internal view returns (uint256 used, uint64 cur) {
+        cur = uint64(block.timestamp / BUCKET);
+        uint64 last = lastBucket;
+        uint64 from = cur + 1 > SLOTS ? cur + 1 - SLOTS : 0;
+        for (uint64 b = from; b <= last; ++b) {
+            used += _spent[b % SLOTS];
+        }
     }
 
     function _setPolicy(Policy calldata p) internal {
-        if (p.maxSlippageBps > 2_000 || p.maxTradeUsd6 > p.dayCapUsd6) revert BadPolicy();
+        if (p.maxSlippageBps > MAX_SLIPPAGE_BPS || p.maxTradeUsd6 > p.dayCapUsd6) revert BadPolicy();
         policy = p;
         emit PolicySet(p.agent, p.agentUntil, p.dayCapUsd6, p.maxTradeUsd6, p.maxSlippageBps);
     }
 
     function _approve(address token, address spender, uint256 amount) internal {
         (bool ok, bytes memory ret) = token.call(abi.encodeWithSelector(0x095ea7b3, spender, amount));
-        if (!ok || (ret.length != 0 && !abi.decode(ret, (bool)))) revert OverPull();
+        if (!ok || (ret.length != 0 && !abi.decode(ret, (bool)))) revert ApproveFailed();
     }
 }

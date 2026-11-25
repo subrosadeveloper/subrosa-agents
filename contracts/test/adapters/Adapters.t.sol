@@ -326,7 +326,8 @@ contract AdaptersTest is AdapterSetup {
         e = new string[](3);
         (e[0], e[1], e[2]) = (sw, "diamond()", "selectorAllowed(bytes4)");
         _assertAbi("LifiAdapter", e);
-        e = new string[](6);
+        e = new string[](7);
+        e[6] = "rescue(address)"; // no admin: anyone calls it, the destination is fixed
         (e[0], e[1], e[2], e[3], e[4], e[5]) = (
             "deposit(address,uint256,bytes32)",
             "bridge()",
@@ -336,7 +337,8 @@ contract AdaptersTest is AdapterSetup {
             "decodeAccount(bytes32)"
         );
         _assertAbi("ArcusGateway", e);
-        e = new string[](4);
+        e = new string[](5);
+        e[4] = "rescue(address)";
         (e[0], e[1], e[2], e[3]) = ("deposit(address,uint256,bytes32)", "lighter()", "usdg()", "factory()");
         _assertAbi("LighterGateway", e);
     }

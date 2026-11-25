@@ -169,6 +169,27 @@ contract GatewaysTest is AgentFixture {
         assertEq(bridge.pending(owner, 2, address(tsla)), 2e18, "second funding failed");
     }
 
+    /// Donated tokens never block funding and are not stuck: anyone can send them to the registry owner.
+    function test_gateway_donations_go_to_the_registry_owner() public {
+        usdg.mint(address(lighter), 7e6);
+        tsla.mint(address(arcus), 3e18);
+        _fund(address(lighter), address(usdg), 10e6); // a deposit is exact with a donation sitting there
+        assertEq(usdg.balanceOf(address(lighter)), 7e6, "deposit leaves the donation alone");
+        uint256 vaultUsdg = usdg.balanceOf(address(vault));
+
+        vm.prank(attacker); // anyone may call; the destination is not theirs to pick
+        assertEq(lighter.rescue(address(usdg)), 7e6, "amount");
+        vm.prank(attacker);
+        arcus.rescue(address(tsla));
+        assertEq(usdg.balanceOf(safe), 7e6, "USDG to the registry owner");
+        assertEq(tsla.balanceOf(safe), 3e18, "stock to the registry owner");
+        assertEq(usdg.balanceOf(attacker) + tsla.balanceOf(attacker), 0, "caller gets nothing");
+        assertEq(usdg.balanceOf(address(lighter)) + tsla.balanceOf(address(arcus)), 0, "gateways empty");
+        assertEq(usdg.balanceOf(address(vault)), vaultUsdg, "vault untouched");
+        assertEq(lighter.rescue(address(usdg)), 0, "nothing left to move");
+        _fund(address(lighter), address(usdg), 10e6); // funding still works
+    }
+
     /// A contract that merely exposes owner() is not a vault: only vaults the factory opened may deposit.
     function test_gateways_accept_only_factory_vaults() public {
         FakeVault fake = new FakeVault(owner);
