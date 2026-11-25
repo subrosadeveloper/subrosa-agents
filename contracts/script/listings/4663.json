@@ -1,5 +1,5 @@
 {
-  "_note": "QCOM is not listed (D21: no Chainlink feed). ZeroExAdapter and ArcusGateway are deployed but not listed (D27, D29). Stocks need verifiedBy filled from each token's Chainlink feed page before queue-listings accepts them on 4663.",
+  "_note": "QCOM is not listed (D21: no Chainlink feed). ZeroExAdapter and ArcusGateway are deployed but not listed (D27, D29). Stocks need verifiedBy filled from each token's Chainlink feed page before queue-listings accepts them on 4663, in the form: <who> <YYYY-MM-DD> <https link to the feed page checked>. queue-listings also checks each token's symbol(), the exact feed description, the stock bounds (maxStale 3600 to 93600 s, actionGuard at least 86400 s) and runs each adapter's forkProof test against the chain.",
   "stockSession": { "_note": "weekly window when stock prices are refused, seconds from Monday 00:00 UTC: Saturday 00:00 to Monday 01:00 UTC covers Friday 20:00 ET to Sunday 20:00 ET in both summer and winter time", "closeStart": 432000, "closeEnd": 3600 },
   "assets": [
     {

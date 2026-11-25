@@ -8,6 +8,15 @@
 # Any chain read that fails or comes back empty stops the run (an RPC error never reads as "pending"). A pending asset
 # whose queued config differs from the file is REFUSED (the run fails: cancel it through the Safe first, or
 # apply-listings would apply it); an open receipt book whose reporter, attestation or rotation delay differ is reported.
+# Gates that are checked, not taken on trust:
+#   - the token's symbol() equals the listing's symbol, and a feed's description() is exactly "RH<SYM> / USD" or
+#     "Robinhood <SYM> / USD" (a substring such as "XTSLA / USD" is refused);
+#   - off 31337 a Stock Token keeps 3600 <= maxStale <= 93600 and actionGuard >= 86400; a fixed-price asset has no
+#     feed and maxStale 0;
+#   - on 4663 a Stock Token's verifiedBy reads "<who> <YYYY-MM-DD> <https link to the feed page checked>" (the date
+#     not in the future), and an adapter's forkProof names a forge test, "<file under contracts/test>:<test name>",
+#     that exists and is run here against the chain; it must pass (a skipped test is not a pass). Against a local
+#     anvil the run happens only with SUBROSA_FORK_PROOF=run (a plain local chain has no pools to trade on).
 set -eu
 set -o pipefail
 . "$(cd "$(dirname "$0")" && pwd -P)/lib.sh"
@@ -42,6 +51,33 @@ refused=0
 need() { [ -n "$2" ] || die "$1: the chain read failed or returned nothing (RPC $RPC); nothing written"; }
 norm() { sed 's/ \[[^]]*\]//g' | tr -d ' ' | tr 'A-F' 'a-f'; }
 
+unq() { sed 's/^"//; s/"$//'; }
+TODAY="$(date -u +%Y-%m-%d)"
+# verified_by_ok <value>: "<who> <YYYY-MM-DD> <https url>", date not after today (UTC)
+verified_by_ok() {
+  local d
+  printf '%s\n' "$1" | grep -Eq '^[A-Za-z0-9._-]+ 20[0-9]{2}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01]) https://[^ ]+$' || return 1
+  d="$(printf '%s' "$1" | awk '{print $2}')"
+  [ ! "$d" \> "$TODAY" ]
+}
+# fork_proof <adapter> <proof>: the proof names an existing forge test; when run, it must pass against this chain
+fork_proof() {
+  local name="$1" proof="$2" path fn log
+  case "$proof" in
+    contracts/test/*.t.sol:test*) ;;
+    *) die "adapter $name refused: forkProof '$proof' is not <file under contracts/test>:<test name>" ;;
+  esac
+  path="${proof%%:*}"; fn="${proof#*:}"
+  case "$path$fn" in *..*|*[!A-Za-z0-9_./-]*) die "adapter $name refused: forkProof '$proof' has characters outside a path and a test name" ;; esac
+  [ -f "$ROOT/$path" ] || die "adapter $name refused: forkProof file $path does not exist"
+  grep -Eq "function $fn\(" "$ROOT/$path" || die "adapter $name refused: $path has no test named $fn"
+  if is_local_rpc "$RPC" && [ "${SUBROSA_FORK_PROOF:-}" != "run" ]; then say "fork proof $name: $fn exists (not run against a local chain)"; return 0; fi
+  log="$OUTD/fork-proof-$name.log"
+  ( cd "$CONTRACTS" && RHC_RPC_URL="$RPC" "$FORGE" test --match-path "${path#contracts/}" --match-test "^$fn\\(" ) > "$log" 2>&1 || true
+  grep -q "^\[PASS\] $fn(" "$log" || die "adapter $name refused: fork proof $fn did not pass against this chain (log: $log)"
+  say "fork proof $name: $fn passed against this chain"
+}
+
 # ── assets ──
 na="$("$JQ" '.assets | length' "$L")"
 i=0
@@ -59,17 +95,28 @@ while [ "$i" -lt "$na" ]; do
   [ -n "$feed" ] || feed="$ZERO"
   vby="$(jget "$L" "$A.verifiedBy")"
   [ "$(lower "$tok")" != "$ZERO" ] || die "asset $sym: token is zero"
-  if [ "$CHAIN" = "4663" ] && [ "$stock" = "true" ] && [ -z "$vby" ]; then
-    die "asset $sym: verifiedBy is empty; confirm multiplierEmbedded on the token's Chainlink feed page first"
+  if [ "$CHAIN" = "4663" ] && [ "$stock" = "true" ]; then
+    [ -n "$vby" ] || die "asset $sym: verifiedBy is empty; confirm multiplierEmbedded on the token's Chainlink feed page first"
+    verified_by_ok "$vby" || die "asset $sym: verifiedBy must read '<who> <YYYY-MM-DD> <https link to the feed page>' with a date up to today, not '$vby'"
+  fi
+  tsym="$("$CAST" call "$tok" "symbol()(string)" --rpc-url "$RPC" | unq)" || die "asset $sym: symbol() failed at $tok"
+  [ "$tsym" = "$sym" ] || die "asset $sym: the token at $tok calls itself '$tsym'"
+  if [ "$fixed" = "true" ]; then
+    [ "$stock" = "false" ] && [ "$stale" = "0" ] && [ "$(lower "$feed")" = "$ZERO" ] || die "asset $sym: a fixed-price asset is not a stock, has no feed and maxStale 0"
+  fi
+  if [ "$CHAIN" != "31337" ] && [ "$stock" = "true" ]; then
+    case "$stale$guard" in *[!0-9]*|"") die "asset $sym: maxStale or actionGuard is not a number" ;; esac
+    [ "$stale" -ge 3600 ] && [ "$stale" -le 93600 ] || die "asset $sym: maxStale $stale is outside 3600 to 93600 s"
+    [ "$guard" -ge 86400 ] || die "asset $sym: actionGuard $guard is below 86400 s"
   fi
   got="$(cnum "$tok" "decimals()(uint8)" --rpc-url "$RPC")" || die "asset $sym: decimals() failed at $tok"
   [ "$got" = "$dec" ] || die "asset $sym: decimals on chain $got, file says $dec"
   if [ "$fixed" = "false" ]; then
-    desc="$("$CAST" call "$feed" "description()(string)" --rpc-url "$RPC")" || die "asset $sym: feed $feed has no description()"
+    desc="$("$CAST" call "$feed" "description()(string)" --rpc-url "$RPC" | unq)" || die "asset $sym: feed $feed has no description()"
     fdec="$(cnum "$feed" "decimals()(uint8)" --rpc-url "$RPC")"
     case "$desc" in
-      *"$sym / USD"*) ;;
-      *) die "asset $sym: feed $feed describes $desc, not $sym / USD" ;;
+      "RH$sym / USD"|"Robinhood $sym / USD") ;;
+      *) die "asset $sym: feed $feed describes '$desc', not 'RH$sym / USD' or 'Robinhood $sym / USD'" ;;
     esac
     [ "$fdec" = "8" ] || die "asset $sym: feed decimals $fdec, not 8"
   fi
@@ -116,6 +163,7 @@ queue_role() { # <kind adapters|venues> <isFn> <pendingFn> <queueFn>
     if [ "$kind" = "adapters" ] && [ "$CHAIN" = "4663" ]; then
       proof="$(jget "$L" ".$kind[$j].forkProof")"
       [ -n "$proof" ] || die "adapter $name refused: forkProof is empty (no fork test on a real quote yet)"
+      fork_proof "$name" "$proof"
     fi
     on="$("$CAST" call "$REG" "$isfn(address)(bool)" "$addr" --rpc-url "$RPC")" || die "$name: $isfn() read failed"
     eta="$(cnum "$REG" "$pfn(address)(uint64)" "$addr" --rpc-url "$RPC")" || die "$name: $pfn() read failed"

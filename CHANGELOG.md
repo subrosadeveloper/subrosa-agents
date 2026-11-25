@@ -29,6 +29,10 @@ Format: a section per milestone, newest first.
   `deployments/<chain>.partial.json` and the next run sends only the rest. Each config file names its chain
   (`chainId`) and the deploy stops on any other. Chain 4663 is deployed only from a clean tree. `blocks` holds the
   block of each creation receipt. After a broadcast to chain 4663 the sources are published to Sourcify.
+- `queue-listings.sh` checks its gates instead of trusting text: the token's `symbol()` must equal the listing's, a
+  feed description must be exactly `RH<SYM> / USD` or `Robinhood <SYM> / USD`, stock `maxStale` stays between 1 and
+  26 hours with `actionGuard` of a day or more, a stock's `verifiedBy` on 4663 reads `<who> <date> <link>`, and an
+  adapter's `forkProof` names a forge test that is run against the chain and must pass.
 
 ### Added
 - Enclave admission redesign, last part (seats on the wire). The web app and the SDK speak the seat contract: a

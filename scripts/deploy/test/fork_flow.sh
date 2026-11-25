@@ -38,7 +38,7 @@ fork_rehearse() {
   # covered by contracts/test/StaleHours.t.sol and queued in test_adapter_without_fork_proof_refused.sh)
   jedit "$LISTINGS_DIR/4663.json" 'del(.stockSession)'
   jedit "$LISTINGS_DIR/4663.json" "(.assets |= map(select(.symbol == \"USDG\" or .symbol == \"TSLA\" or .symbol == \"SPY\")))
-    | (.assets[] |= (if .symbol == \"TSLA\" then .feed = \"$MOCK_FEED\" | .verifiedBy = \"rehearsal\" elif .symbol == \"SPY\" then .verifiedBy = \"rehearsal\" else . end))
+    | (.assets[] |= (if .symbol == \"TSLA\" then .feed = \"$MOCK_FEED\" | .verifiedBy = \"rehearsal 2026-11-25 https://example.invalid/feed\" elif .symbol == \"SPY\" then .verifiedBy = \"rehearsal 2026-11-25 https://example.invalid/feed\" else . end))
     | .book.reporter = \"$REPORTER\" | .book.attestation = \"0x$(printf 'ab%.0s' $(seq 1 32))\""
   /bin/bash "$D_DIR/queue-listings.sh" 4663 "$RPC" > "$WORK/q1" 2>&1 || fail "queue 1: $(cat "$WORK/q1")"
   cp "$OUT_DIR/4663/queue-calls.txt" "$WORK/calls1"
