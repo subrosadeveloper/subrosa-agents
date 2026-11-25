@@ -11,6 +11,7 @@ import {ECDSA} from "./libraries/ECDSA.sol";
 /// @notice Deterministic vault per (owner, salt): the address is known before the owner ever touches the chain,
 ///         so a fresh owner can be funded counterfactually. Every owner action also has a signed form that any
 ///         relayer can submit, so a fresh owner address never needs gas of its own (gas funding is a linkage leak).
+///         A contract owner (a multisig) signs through ERC-1271.
 ///         The factory has no admin and no path to vault funds; it only forwards calls the owner signed.
 contract AgentVaultFactory is EIP712 {
     AgentRegistry public immutable registry;
@@ -33,6 +34,9 @@ contract AgentVaultFactory is EIP712 {
     bytes32 public constant SET_POLICY_TYPEHASH = keccak256(
         "SetPolicy(address vault,Policy policy,uint256 nonce,uint256 deadline)Policy(address agent,uint64 agentUntil,uint64 dayCapUsd6,uint64 maxTradeUsd6,uint16 maxSlippageBps)"
     );
+
+    /// @dev ERC-1271: isValidSignature(bytes32,bytes) selector, which is also the value it returns for "valid".
+    bytes4 internal constant ERC1271_MAGIC = 0x1626ba7e;
 
     error Expired();
     error BadSigner();
@@ -158,7 +162,17 @@ contract AgentVaultFactory is EIP712 {
 
     function _check(address owner, bytes32 structHash, uint256 deadline, bytes calldata sig) internal view {
         if (block.timestamp > deadline) revert Expired();
-        if (ECDSA.recover(_hashTypedData(structHash), sig) != owner) revert BadSigner();
+        bytes32 d = _hashTypedData(structHash);
+        if (owner.code.length == 0) {
+            if (ECDSA.recover(d, sig) != owner) revert BadSigner();
+            return;
+        }
+        // The owner has code: a contract wallet (a Safe), or a key that carries delegated code. The key's own
+        // signature is still accepted first, so delegated code can never take a key owner's signed exit away;
+        // otherwise the wallet is asked (ERC-1271).
+        if (ECDSA.tryRecover(d, sig) == owner) return;
+        (bool ok, bytes memory ret) = owner.staticcall(abi.encodeWithSelector(ERC1271_MAGIC, d, sig));
+        if (!ok || ret.length != 32 || abi.decode(ret, (bytes32)) != bytes32(ERC1271_MAGIC)) revert BadSigner();
     }
 
     /// @dev EIP-1167 minimal proxy init code for `implementation`.

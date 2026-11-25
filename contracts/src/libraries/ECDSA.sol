@@ -33,12 +33,19 @@ library ECDSA {
         if (signer == address(0)) revert InvalidSigner();
     }
 
-    function split(bytes memory sig) internal pure returns (uint8 v, bytes32 r, bytes32 s) {
-        if (sig.length != 65) revert InvalidSignatureLength();
+    /// @notice Same checks as `recover`, but returns address(0) instead of reverting when the signature is not a
+    ///         well-formed 65-byte ECDSA signature (used before falling back to ERC-1271).
+    function tryRecover(bytes32 digest, bytes memory sig) internal pure returns (address signer) {
+        if (sig.length != 65) return address(0);
+        bytes32 r;
+        bytes32 s;
+        uint8 v;
         assembly ("memory-safe") {
             r := mload(add(sig, 0x20))
             s := mload(add(sig, 0x40))
             v := byte(0, mload(add(sig, 0x60)))
         }
+        if (uint256(s) > HALF_N || (v != 27 && v != 28)) return address(0);
+        return ecrecover(digest, v, r, s);
     }
 }
