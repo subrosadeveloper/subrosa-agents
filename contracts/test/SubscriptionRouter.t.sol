@@ -80,7 +80,7 @@ contract RouterHandler {
         usdg.mint(payer, amount);
         vmx.startPrank(payer);
         usdg.approve(address(router), amount);
-        router.pay(tag, planId, periods);
+        router.pay(tag, planId, periods, type(uint256).max);
         vmx.stopPrank();
         paidTotal += amount;
     }
@@ -160,7 +160,7 @@ contract SubscriptionRouterTest is RouterBase {
         uint256 amount = uint256(price) * periods;
         usdg.mint(payer, amount);
         vmx.prank(payer);
-        router.pay(TAG, 7, periods);
+        router.pay(TAG, 7, periods, type(uint256).max);
 
         uint256 t = amount * 10 / 100;
         uint256 p = amount * 5 / 100;
@@ -176,21 +176,21 @@ contract SubscriptionRouterTest is RouterBase {
     // R2
     function test_extends_from_now_when_lapsed() public {
         vmx.prank(payer);
-        router.pay(TAG, SOLO, 1);
+        router.pay(TAG, SOLO, 1, type(uint256).max);
         assertEq(router.paidUntil(TAG), block.timestamp + 30 days, "first payment from now");
         vmx.warp(block.timestamp + 45 days); // lapsed 15 days ago
         vmx.prank(payer);
-        router.pay(TAG, SOLO, 2);
+        router.pay(TAG, SOLO, 2, type(uint256).max);
         assertEq(router.paidUntil(TAG), block.timestamp + 60 days, "lapsed: extends from now, not the old date");
     }
 
     function test_stacks_when_active() public {
         vmx.prank(payer);
-        router.pay(TAG, PLUS, 1);
+        router.pay(TAG, PLUS, 1, type(uint256).max);
         uint64 first = router.paidUntil(TAG);
         vmx.warp(block.timestamp + 10 days);
         vmx.prank(payer);
-        router.pay(TAG, PLUS, 3);
+        router.pay(TAG, PLUS, 3, type(uint256).max);
         assertEq(router.paidUntil(TAG), first + 90 days, "active: stacks on paidUntil");
     }
 
@@ -198,20 +198,20 @@ contract SubscriptionRouterTest is RouterBase {
     function test_bad_plan_or_periods() public {
         vmx.prank(payer);
         vmx.expectRevert(SubscriptionRouter.BadPlan.selector);
-        router.pay(TAG, 9, 1); // never set
+        router.pay(TAG, 9, 1, type(uint256).max); // never set
         vmx.prank(safe);
         router.deactivatePlan(SOLO);
         vmx.prank(payer);
         vmx.expectRevert(SubscriptionRouter.BadPlan.selector);
-        router.pay(TAG, SOLO, 1); // deactivated
+        router.pay(TAG, SOLO, 1, type(uint256).max); // deactivated
         vmx.prank(payer);
         vmx.expectRevert(SubscriptionRouter.BadPeriods.selector);
-        router.pay(TAG, PLUS, 0);
+        router.pay(TAG, PLUS, 0, type(uint256).max);
         vmx.prank(payer);
         vmx.expectRevert(SubscriptionRouter.BadPeriods.selector);
-        router.pay(TAG, PLUS, 13);
+        router.pay(TAG, PLUS, 13, type(uint256).max);
         vmx.prank(payer);
-        router.pay(TAG, PLUS, 12); // 12 is the limit
+        router.pay(TAG, PLUS, 12, type(uint256).max); // 12 is the limit
         vmx.prank(safe);
         vmx.expectRevert(SubscriptionRouter.BadPlan.selector);
         router.queuePlan(3, SubscriptionRouter.Plan(0, 30 days, true)); // active plans need a price and a period
@@ -242,12 +242,11 @@ contract SubscriptionRouterTest is RouterBase {
         uint256 before = usdg.balanceOf(payer);
         vmx.prank(safe);
         vmx.expectRevert(SafeTransferLib.TransferFromFailed.selector);
-        router.pay(TAG, SOLO, 1);
-        assertEq(usdg.balanceOf(payer), before, "payer untouched");
+        router.pay(TAG, SOLO, 1, type(uint256).max);
 
         // A past payment cannot be changed: repricing, retiming or new payees leave paidUntil and payouts as they were.
         vmx.prank(payer);
-        router.pay(TAG, SOLO, 1);
+        router.pay(TAG, SOLO, 1, type(uint256).max);
         uint64 until = router.paidUntil(TAG);
         uint256 opsGot = usdg.balanceOf(ops);
         vmx.startPrank(safe);
@@ -261,9 +260,56 @@ contract SubscriptionRouterTest is RouterBase {
         assertEq(usdg.balanceOf(ops), opsGot, "old payee keeps what it got");
         // and the new price applies to the next payment only
         vmx.prank(payer);
-        router.pay(TAG, SOLO, 1);
+        router.pay(TAG, SOLO, 1, type(uint256).max);
         assertEq(router.paidUntil(TAG), until + 1 days, "next payment uses the new period");
         assertEq(usdg.balanceOf(address(0xBB)), 100e6, "next payment uses the new price");
+    }
+
+    function test_pay_above_signed_max_reverts() public {
+        vmx.prank(payer);
+        router.pay(TAG, SOLO, 1, 19e6); // the quoted total is accepted
+        // a queued price rise lands between the payer's quote and the payment
+        _setPlan(SOLO, SubscriptionRouter.Plan(25e6, 30 days, true));
+        uint256 before = usdg.balanceOf(payer);
+        vmx.prank(payer);
+        vmx.expectRevert(SubscriptionRouter.OverMax.selector);
+        router.pay(TAG, SOLO, 1, 19e6);
+        assertEq(usdg.balanceOf(payer), before, "nothing taken");
+        vmx.prank(payer);
+        router.pay(TAG, SOLO, 1, 25e6);
+        assertEq(before - usdg.balanceOf(payer), 25e6, "pays the price the payer agreed to");
+    }
+
+    function test_changed_period_invalidates_signed_nonce() public {
+        bytes32 salt = keccak256("s-period");
+        uint256 deadline = block.timestamp + 30 days;
+        (uint8 v, bytes32 r, bytes32 s) =
+            _authSig(usdg.DOMAIN_SEPARATOR(), payerPk, 49e6, 0, deadline, router.authNonce(TAG, PLUS, 1, salt));
+        // same price, a much shorter period: the signature was for 30 days of service
+        _setPlan(PLUS, SubscriptionRouter.Plan(49e6, 1 days, true));
+        uint256 before = usdg.balanceOf(payer);
+        vmx.expectRevert(MockUSDG.InvalidSignature.selector);
+        router.payWithAuthorization(TAG, PLUS, 1, payer, 0, deadline, salt, v, r, s);
+        assertEq(usdg.balanceOf(payer), before, "nothing taken");
+        assertEq(router.paidUntil(TAG), 0, "nothing credited");
+    }
+
+    function test_rescue_moves_only_stray_funds() public {
+        vmx.prank(payer);
+        router.pay(TAG, SOLO, 1, 19e6);
+        assertEq(usdg.balanceOf(address(router)), 0, "router holds nothing after a payment");
+        uint256 paidOut = _payees();
+        usdg.mint(address(router), 7e6); // a donation or a mistaken transfer
+        vmx.expectRevert(Owned2Step.NotOwner.selector);
+        router.rescue(address(usdg), address(0xD0));
+        vmx.prank(safe);
+        vmx.expectRevert(SubscriptionRouter.ZeroPayee.selector);
+        router.rescue(address(usdg), address(0));
+        vmx.prank(safe);
+        assertEq(router.rescue(address(usdg), address(0xD0)), 7e6, "rescued amount");
+        assertEq(usdg.balanceOf(address(0xD0)), 7e6, "stray funds reach the named address");
+        assertEq(usdg.balanceOf(address(router)), 0, "router is empty again");
+        assertEq(_payees(), paidOut, "payees untouched");
     }
 
     // R6 (mock with the real USDG domain)

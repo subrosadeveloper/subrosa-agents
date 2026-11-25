@@ -76,6 +76,7 @@ contract SubscriptionRouter is Owned2Step {
     error ZeroPayee();
     error NotQueued();
     error TooEarly();
+    error OverMax();
 
     event PlanSet(uint8 indexed id, uint96 priceUsd6, uint32 periodSecs, bool active);
     event PayeesSet(address ops, address treasury, address perks, address burn);
@@ -83,6 +84,7 @@ contract SubscriptionRouter is Owned2Step {
     event PlanCancelled(uint8 indexed id);
     event PayeesQueued(address ops, address treasury, address perks, address burn, uint64 eta);
     event PayeesCancelled();
+    event Rescued(address indexed token, address indexed to, uint256 amount);
     event Paid(bytes32 indexed accountTag, uint8 planId, uint8 periods, uint64 paidUntil, uint256 amount);
 
     constructor(address owner_, IERC20 usdg_, address ops_, address treasury_, address perks_, address burn_)
@@ -150,20 +152,36 @@ contract SubscriptionRouter is Owned2Step {
         emit PayeesCancelled();
     }
 
+    /// @notice Send tokens that reached this contract by mistake (a donation, a direct transfer) to `to`. Every
+    ///         payment is split out in the call that takes it, so nothing a payer paid ever rests here: whatever
+    ///         balance exists between calls is stray, and this is the only way out for it.
+    function rescue(address token, address to) external onlyOwner returns (uint256 amount) {
+        if (to == address(0)) revert ZeroPayee();
+        amount = IERC20(token).balanceOf(address(this));
+        token.safeTransfer(to, amount);
+        emit Rescued(token, to, amount);
+    }
+
     // ───────────────────────────── pay ─────────────────────────────
 
     /// @notice msg.sender pays for `periods` periods of `planId` on `accountTag`. Needs a USDG allowance.
-    function pay(bytes32 accountTag, uint8 planId, uint8 periods) external {
+    ///         `maxAmount` is the most the payer agrees to pay: if a queued price change lands between the quote
+    ///         and this call and the total is higher, the call reverts instead of charging more.
+    /// @dev    `accountTag` is published next to the payer wallet in `Paid`. It must be a subscription-only
+    ///         commitment: never reuse the tag a statement leaf carries on the ReceiptBoard.
+    function pay(bytes32 accountTag, uint8 planId, uint8 periods, uint256 maxAmount) external {
         (uint256 amount, uint64 until) = _quote(accountTag, planId, periods);
+        if (amount > maxAmount) revert OverMax();
         _paidUntil[accountTag] = until;
         _split(msg.sender, amount, true);
         emit Paid(accountTag, planId, periods, until, amount);
     }
 
     /// @notice Gasless payment: anyone submits the payer's EIP-3009 ReceiveWithAuthorization to this router.
-    ///         The authorization nonce must equal keccak256(abi.encode(accountTag, planId, periods, salt)), so a
-    ///         relayer cannot re-point the payer's signature at another tag, plan or period count. The signed
-    ///         value must equal the current price x periods.
+    ///         The authorization nonce must equal authNonce(accountTag, planId, periods, salt), which also takes in
+    ///         the plan's period length as it stands, so a relayer cannot re-point the payer's signature at another
+    ///         tag, plan or period count, and a plan retimed after signing no longer matches. The signed value must
+    ///         equal the current price x periods, so this path can never take more than the payer signed.
     function payWithAuthorization(
         bytes32 accountTag,
         uint8 planId,
@@ -191,8 +209,10 @@ contract SubscriptionRouter is Owned2Step {
         return _paidUntil[accountTag];
     }
 
-    function authNonce(bytes32 accountTag, uint8 planId, uint8 periods, bytes32 salt) public pure returns (bytes32) {
-        return keccak256(abi.encode(accountTag, planId, periods, salt));
+    /// @notice The EIP-3009 nonce a payer signs. It binds the plan's current period length: read it right before
+    ///         signing.
+    function authNonce(bytes32 accountTag, uint8 planId, uint8 periods, bytes32 salt) public view returns (bytes32) {
+        return keccak256(abi.encode(accountTag, planId, periods, plans[planId].periodSecs, salt));
     }
 
     /// @notice How `amount` is split: ops gets the remainder so the parts always sum to `amount`.

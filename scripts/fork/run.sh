@@ -316,11 +316,11 @@ exercise() {
   step_tx "subscriber approves the router (USDG)" 'echo ok' -- "$OWNER_C" "$USDG" 'approve(address,uint256)' "$ROUTER" 60000000
   o0="$(bal $USDG $NEWOPS)"; t0s="$(bal $USDG $TREAS)"; p0="$(bal $USDG $PERKS)"; b0s="$(bal $USDG $BURN)"; now="$(now_ts)"
   step_tx "subscribe: pay plan 1 x 2 periods (40 USDG)" 'eq "$(bal $USDG $NEWOPS)" $((o0 + 32000000)) && eq "$(bal $USDG $TREAS)" $((t0s + 4000000)) && eq "$(bal $USDG $PERKS)" $((p0 + 2000000)) && eq "$(bal $USDG $BURN)" $((b0s + 2000000)) && [ "$(rd $ROUTER "paidUntil(bytes32)(uint64)" $TAG)" -ge $((now + 5184000)) ] && echo "split 32 / 4 / 2 / 2 USDG; paid 60 days"' \
-    -- "$OWNER_C" "$ROUTER" 'pay(bytes32,uint8,uint8)' "$TAG" 1 2
+    -- "$OWNER_C" "$ROUTER" 'pay(bytes32,uint8,uint8,uint256)' "$TAG" 1 2 40000000
   pay_by_auth
-  expect_revert "pay 13 periods" 'BadPeriods()' "$OWNER_C" "$ROUTER" 'pay(bytes32,uint8,uint8)' "$TAG" 1 13
+  expect_revert "pay 13 periods" 'BadPeriods()' "$OWNER_C" "$ROUTER" 'pay(bytes32,uint8,uint8,uint256)' "$TAG" 1 13 1000000000
   step_tx "Safe deactivates plan 1 (subscription closed for new payments)" 'echo ok' -- "$SAFE" "$ROUTER" 'deactivatePlan(uint8)' 1
-  expect_revert "pay a deactivated plan" 'BadPlan()' "$OWNER_C" "$ROUTER" 'pay(bytes32,uint8,uint8)' "$TAG" 1 1
+  expect_revert "pay a deactivated plan" 'BadPlan()' "$OWNER_C" "$ROUTER" 'pay(bytes32,uint8,uint8,uint256)' "$TAG" 1 1 20000000
 
   area "Receipts"
   warp 604800

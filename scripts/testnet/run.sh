@@ -340,7 +340,7 @@ listings_and_admin() {
   step_safe "Safe cancels queued plan 2" 'echo cancelled' "$ROUTER" 'cancelQueuedPlan(uint8)' 2
   expect_revert "apply cancelled plan 2" 'NotQueued()' "$STRANGER" "$ROUTER" 'applyPlan(uint8)' 2
   expect_revert "stranger queues a plan" 'NotOwner()' "$STRANGER" "$ROUTER" 'queuePlan(uint8,(uint96,uint32,bool))' 3 "$P1"
-  expect_revert "pay before any plan is live" 'BadPlan()' "$A_test_user" "$ROUTER" 'pay(bytes32,uint8,uint8)' "$("$CAST" keccak sub-acct-1)" 1 1
+  expect_revert "pay before any plan is live" 'BadPlan()' "$A_test_user" "$ROUTER" 'pay(bytes32,uint8,uint8,uint256)' "$("$CAST" keccak sub-acct-1)" 1 1 20000000
   step_safe "Safe queues new payees" 'echo queued' "$ROUTER" 'queuePayees(address,address,address,address)' "$A_relayer" "$A_treasury" "$A_perks" "$DEAD"
   expect_revert "apply payees before 2 days" 'TooEarly()' "$STRANGER" "$ROUTER" 'applyPayees()'
   step_safe "Safe cancels the queued payees" 'eq "$(rd $ROUTER "ops()(address)")" $A_ops && echo "payees unchanged"' "$ROUTER" 'cancelQueuedPayees()'
