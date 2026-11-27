@@ -7,9 +7,11 @@ const API: Readonly<Record<HlNet, string>> = Object.freeze({
   testnet: "https://api.hyperliquid-testnet.xyz",
 });
 
-/** Deployer of the dex we trade per network (D26: testnet `xyz` is a stand-in with a different deployer). */
+/** Deployers of the dexes we trade, per network, read from perpDexs on 2026-11-27 (docs/research/elysium-facts.md
+ *  section 10). For checks and the record only: dexes are always selected by NAME, never by deployer. Testnet `xyz`
+ *  is a stand-in with a different deployer (D26); testnet has no `mkts`. */
 export const HL_DEX_DEPLOYER: Readonly<Record<HlNet, Readonly<Record<string, string>>>> = Object.freeze({
-  mainnet: Object.freeze({ xyz: "0x88806a71d74ad0a510b350545c9ae490912f0888" }),
+  mainnet: Object.freeze({ xyz: "0x88806a71d74ad0a510b350545c9ae490912f0888", mkts: "0x71f0019cc7fa79e4f42587fb7b9a817d8d2429ec" }),
   testnet: Object.freeze({ xyz: "0x7770132f86dd4002d018edd7d348f4a0e4340777" }),
 });
 

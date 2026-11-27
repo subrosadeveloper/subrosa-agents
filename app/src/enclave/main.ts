@@ -38,8 +38,8 @@ export async function start(env: Record<string, string | undefined> = process.en
   const kill: KillSwitch = { global: false, masters: new Set() };
   if (await sealer.has("config/kill")) { const k = JSON.parse(fromUtf8(await sealer.unseal("config/kill"))); kill.global = !!k.global; kill.masters = new Set(k.masters); }
   const adapters: AdapterFactory = (masterId, venue, signer, rec) => {
-    // ENCLAVE_HL_DEX names the trade.xyz dex (D26: the testnet stand-in); core and Kinetiq use their fixed dexes
-    if (venue === "hl-tradexyz") return new HyperliquidAdapter({ net, dex: c.ENCLAVE_HL_DEX, master: masterId as `0x${string}`, agent: signer as VenueSigner });
+    // each venue's dex is fixed by name (HL_VENUE_DEX); the config allow-list is checked again here
+    if (venue in HL_VENUE_DEX && !c.ENCLAVE_HL_DEXES.includes(HL_VENUE_DEX[venue])) throw new Error(`dex for ${venue} not allowed`);
     if (venue in HL_VENUE_DEX) return new HyperliquidAdapter({ net, dex: HL_VENUE_DEX[venue], master: masterId as `0x${string}`, agent: signer as VenueSigner }, venue);
     throw new Error(`no adapter for ${venue}`);
   };

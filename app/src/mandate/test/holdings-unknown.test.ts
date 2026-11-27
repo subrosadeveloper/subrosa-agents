@@ -39,7 +39,7 @@ describe("holdings on an unread venue are unknown", () => {
 
   test("protect: hedges the read part; a hedge is not taken off as 'nothing left' while a venue is unread", () => {
     const t0 = et("2026-11-17", 10);
-    const [r] = compile(parseMandate("protect", { dropPct: 10, coverRatio: 1, stocks: ["NVDA"] }, t0 - 1000), "hl-tradexyz");
+    const [r] = compile(parseMandate("protect", { dropPct: 10, coverRatio: 1, stocks: ["NVDA"] }, t0 - 1000));
     const s0 = r!.evaluate(view(t0, { prices: { NVDA: 100 }, stockExposureUsd: { NVDA: 500 } }), r!.initial()).next;
     const open = r!.evaluate(view(t0 + 60_000, { prices: { NVDA: 89 }, stockExposureUsd: { NVDA: 500 }, stale: ["hl-kinetiq"] }), s0);
     expect(open.intents[0]).toMatchObject({ market: "NVDA", side: "short", notionalUsd: 500 });

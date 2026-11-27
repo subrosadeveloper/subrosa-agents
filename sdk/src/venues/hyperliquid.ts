@@ -16,11 +16,19 @@ export interface ApproveAgentArgs {
   signatureChainId?: Hex; //   the chain id the wallet signs under; SDKs commonly use 0x66eee
 }
 
+/** The name part of an agent name (before " valid_until <ms>") is at most 16 chars. */
+export const HL_AGENT_NAME_MAX = 16;
+
 /** Builds the approveAgent action plus the EIP-712 payload the master wallet signs.
- *  (U) Expiry is encoded as a " valid_until <ms>" suffix on agentName; confirm against the live API before mainnet. */
+ *  Expiry is encoded as a " valid_until <unix ms>" suffix on agentName (official SDKs; at most 180 days ahead). */
 export function approveAgent(a: ApproveAgentArgs, nowMs = Date.now()) {
   if (a.validUntilMs !== undefined && a.validUntilMs > nowMs + HL_MAX_AGENT_DAYS * 86_400_000) throw new Error("valid_until beyond 180 days");
   if (a.validUntilMs !== undefined && a.validUntilMs <= nowMs) throw new Error("valid_until in the past");
+  // the venue reads "<name> valid_until <unix ms>": an integer in MILLISECONDS (a seconds value is about 1.8e9, which
+  // would already be in the past) and a name part of at most 16 chars
+  if (a.validUntilMs !== undefined && (!Number.isSafeInteger(a.validUntilMs) || a.validUntilMs < 1e12)) throw new Error("valid_until must be integer unix milliseconds");
+  if ((a.agentName ?? "").length > HL_AGENT_NAME_MAX) throw new Error(`agent name over ${HL_AGENT_NAME_MAX} chars`);
+  if (/valid_until/.test(a.agentName ?? "")) throw new Error("agent name must not carry its own valid_until");
   const sigChain = a.signatureChainId ?? "0x66eee";
   const base = a.agentName ?? "";
   const agentName = a.validUntilMs !== undefined ? `${base} valid_until ${a.validUntilMs}`.trim() : base;

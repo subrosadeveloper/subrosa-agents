@@ -7,16 +7,30 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import { AGENT_VENUES, type AgentVenue } from "./vault";
+import { HL_VENUE_DEX, type HlVenue } from "../../../sdk/src/policy";
 
 export const JOBS = ["api", "runner"] as const;
 export type Job = (typeof JOBS)[number];
 
 const KNOWN = [
   "ENCLAVE_PORT", "ENCLAVE_HOST", "ENCLAVE_DATA_DIR", "ENCLAVE_SEALER", "ENCLAVE_VENUES", "ENCLAVE_JOBS", "ENCLAVE_MAINNET_PROOFS",
-  "ENCLAVE_OPERATOR_TOKEN_SHA256", "ENCLAVE_BOT_TOKEN_SHA256", "ENCLAVE_TICK_MS", "ENCLAVE_SEATS_MAX", "ENCLAVE_VERSION", "ENCLAVE_HL_DEX", "ENCLAVE_CORS_ORIGINS",
+  "ENCLAVE_OPERATOR_TOKEN_SHA256", "ENCLAVE_BOT_TOKEN_SHA256", "ENCLAVE_TICK_MS", "ENCLAVE_SEATS_MAX", "ENCLAVE_VERSION", "ENCLAVE_HL_DEXES", "ENCLAVE_CORS_ORIGINS",
 ] as const;
 
 export class ConfigError extends Error {}
+
+const W1_DEXES: readonly string[] = Object.values(HL_VENUE_DEX);
+/** "core,xyz,mkts" -> ["", "xyz", "mkts"]. Refuses an unknown, malformed, empty or repeated name. */
+export function parseHlDexes(s: string): string[] {
+  const names = s.split(",").map((x) => x.trim());
+  if (!names.length || names.some((x) => !x)) throw new Error("empty dex name (the main dex is written core)");
+  const out = names.map((x) => (x === "core" ? "" : x));
+  for (const [i, d] of out.entries()) {
+    if (!/^[a-z0-9]{0,8}$/.test(d) || !W1_DEXES.includes(d)) throw new Error(`unknown Hyperliquid dex "${names[i]}"`);
+  }
+  if (new Set(out).size !== out.length) throw new Error("a dex is named twice");
+  return out;
+}
 
 const hash = z.string().regex(/^[0-9a-f]{64}$/, "must be 64 lowercase hex chars (sha256 of the token)");
 const list = <T extends string>(allowed: readonly T[], what: string) => z.string().transform((s, ctx) => {
@@ -41,7 +55,11 @@ const Schema = z.object({
   // D37: seat capacity N_MAX, an operator setting (no new image to change it); alert lines at 80% and on refusals
   ENCLAVE_SEATS_MAX: z.coerce.number().int().min(1).max(1_000_000).default(10_000),
   ENCLAVE_VERSION: z.string().default("0.1.0"),
-  ENCLAVE_HL_DEX: z.string().default("xyz"),
+  // the Hyperliquid dexes the enclave may trade on, by NAME (never by deployer): `core` is the main dex ""; every
+  // other name must be one a W1 venue uses (HL_VENUE_DEX). A venue whose dex is not listed is refused at boot.
+  ENCLAVE_HL_DEXES: z.string().default("core,xyz,mkts").transform((s, ctx) => {
+    try { return parseHlDexes(s); } catch (e) { ctx.addIssue({ code: "custom", message: (e as Error).message }); return z.NEVER; }
+  }),
   // todo 29 gap 6: exact web origins allowed to call the API from a browser (comma list; never *)
   ENCLAVE_CORS_ORIGINS: z.string().optional().transform((s, ctx) => { try { return parseCorsOrigins(s); } catch (e) { ctx.addIssue({ code: "custom", message: (e as Error).message }); return z.NEVER; } }),
   NODE_ENV: z.string().optional(),
@@ -67,6 +85,10 @@ export function loadConfig(raw: Record<string, string | undefined>): EnclaveConf
   }
   const c = r.data;
   if (c.NODE_ENV === "production" && c.ENCLAVE_SEALER === "dev") throw new ConfigError("ENCLAVE_SEALER=dev refused with NODE_ENV=production");
+  for (const v of c.ENCLAVE_VENUES) {
+    const d = HL_VENUE_DEX[v as HlVenue];
+    if (d !== undefined && !c.ENCLAVE_HL_DEXES.includes(d)) throw new ConfigError(`venue ${v} trades on dex "${d || "core"}", which ENCLAVE_HL_DEXES does not allow`);
+  }
   if (c.NET === "mainnet") mainnetGuard(c.ENCLAVE_VENUES, c.ENCLAVE_MAINNET_PROOFS);
   return c;
 }
