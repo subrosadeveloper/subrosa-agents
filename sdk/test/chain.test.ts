@@ -49,16 +49,9 @@ const now = async () => (await pub.getBlock()).timestamp;
 
 const regAbi = art("AgentRegistry").abi, facAbi = art("AgentVaultFactory").abi, vAbi = art("AgentVault").abi;
 const erc = art("MockERC20").abi, boardAbi = art("ReceiptBoard").abi;
-// The USDC mock: MockUSDC once the contracts lane renames it, MockUSDG until then (same 6-decimal ERC-20).
-const USDC_MOCK = fs.existsSync(new URL("./fixtures/contracts-src/mocks/MockUSDC.sol", import.meta.url)) || fs.existsSync(new URL("MockUSDC.sol", forgeOut)) ? "MockUSDC" : "MockUSDG";
-/** A fixed-$1, 6-decimal listing built from the registry ABI's own asset struct, so it survives field changes. */
-function usdcListing(): Record<string, unknown> {
-  const fn = regAbi.find((x: any) => x.type === "function" && x.name === "queueAsset");
-  const comps: { name: string; type: string }[] = fn.inputs[1].components;
-  const v: Record<string, unknown> = {};
-  for (const c of comps) v[c.name] = c.type === "bool" ? false : c.type === "address" ? "0x0000000000000000000000000000000000000000" : c.type.startsWith("bytes") ? "0x" + "00".repeat(Number(c.type.slice(5)) || 32) : 0;
-  return { ...v, listed: true, fixedUsd: true, decimals: 6 };
-}
+const USDC_MOCK = "MockUSDC";
+/** The Elysium registry Asset (listed, fixedUsd, decimals, source): USDC is fixed $1 with 6 decimals and no source. */
+const usdcListing = () => ({ listed: true, fixedUsd: true, decimals: 6, source: "0x0000000000000000000000000000000000000000" });
 let registry: Address, factory: Address, impl: Address, usdc: Address, board: Address;
 
 // the user's wallet derives a fresh master; the agent is a separate (enclave) key
