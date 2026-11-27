@@ -1,8 +1,8 @@
 #!/bin/bash
-# Applies queued listings whose eta has passed (applyAsset / applyAdapter / applyVenue are permissionless).
+# Applies queued listings whose eta has passed (applyAsset / applyAdapter are permissionless).
 #   /bin/bash scripts/deploy/apply-listings.sh <chainId> <rpcUrl>
 # Reads each eta on chain; an item still waiting prints its eta in UTC and is left alone. Safe to re-run.
-# Off 31337 nothing is broadcast unless SUBROSA_ARM=<chainId> (and, on 4663, the chain id typed again).
+# Off 31337 nothing is broadcast unless SUBROSA_ARM=<chainId> (and, on 99901, the chain id typed again).
 set -eu
 . "$(cd "$(dirname "$0")" && pwd -P)/lib.sh"
 
@@ -21,10 +21,11 @@ T=""; D=""; n=0; waiting=0
 pick() { # <label> <target> <etaFn> <applyFn> <arg>
   local eta
   if [ "$3" = "pendingAsset" ]; then
-    eta="$("$CAST" call "$2" "pendingAsset(address)((bool,bool,bool,bool,uint8,uint32,uint32,address),uint64)" "$5" --rpc-url "$RPC" | tail -1 | awk '{print $1}')"
+    eta="$("$CAST" call "$2" "pendingAsset(address)((bool,bool,uint8,address),uint64)" "$5" --rpc-url "$RPC" | tail -1 | awk '{print $1}')"
   else
     eta="$(cnum "$2" "$3(address)(uint64)" "$5" --rpc-url "$RPC")"
   fi
+  case "$eta" in ""|*[!0-9]*) die "$1: $3() read failed or returned '$eta'" ;; esac
   if [ "$eta" = "0" ]; then say "skip $1: nothing pending"; return 0; fi
   if [ "$NOW" -lt "$eta" ]; then say "wait $1: eta $(utc "$eta")"; waiting=$((waiting + 1)); return 0; fi
   T="$T${T:+,}\"$2\""
@@ -38,17 +39,8 @@ while [ "$i" -lt "$na" ]; do
   pick "asset $(jget "$L" ".assets[$i].symbol")" "$REG" pendingAsset applyAsset "$(resolve "$CHAIN" "$(jget "$L" ".assets[$i].token")")"
   i=$((i + 1))
 done
-seta="$(cnum "$REG" "pendingStockSessionEta()(uint64)" --rpc-url "$RPC")"
-if [ "$seta" = "0" ]; then say "skip stock session: nothing pending"
-elif [ "$NOW" -lt "$seta" ]; then say "wait stock session: eta $(utc "$seta")"; waiting=$((waiting + 1))
-else
-  T="$T${T:+,}\"$REG\""
-  D="$D${D:+,}\"$("$CAST" calldata "applyStockSession()")\""
-  n=$((n + 1))
-  say "apply stock session"
-fi
-for kind in adapters venues; do
-  if [ "$kind" = "adapters" ]; then pf=pendingAdapter; af=applyAdapter; else pf=pendingVenue; af=applyVenue; fi
+for kind in adapters; do
+  pf=pendingAdapter; af=applyAdapter
   cnt="$("$JQ" ".$kind | length" "$L")"; j=0
   while [ "$j" -lt "$cnt" ]; do
     name="$(jget "$L" ".$kind[$j].name")"

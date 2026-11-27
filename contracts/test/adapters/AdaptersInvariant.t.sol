@@ -3,17 +3,13 @@ pragma solidity 0.8.28;
 
 import {TestBase} from "../utils/TestBase.sol";
 import {MockERC20} from "../../src/mocks/MockERC20.sol";
-import {IAgentAdapter, IVenueGateway} from "../../src/libraries/AgentTypes.sol";
+import {IAgentAdapter} from "../../src/libraries/AgentTypes.sol";
 import {UniswapV4Adapter} from "../../src/adapters/UniswapV4Adapter.sol";
 import {UniswapV3Adapter} from "../../src/adapters/UniswapV3Adapter.sol";
 import {ZeroExAdapter} from "../../src/adapters/ZeroExAdapter.sol";
 import {LifiAdapter} from "../../src/adapters/LifiAdapter.sol";
-import {ArcusGateway} from "../../src/gateways/ArcusGateway.sol";
-import {LighterGateway} from "../../src/gateways/LighterGateway.sol";
 import {IPoolManager, PoolKey} from "../../src/adapters/interfaces/IUniswapV4.sol";
 import {ISwapRouter02} from "../../src/adapters/interfaces/ISwapRouter02.sol";
-import {IArcusBridgeVault, ILighter, IVaultFactory} from "../../src/adapters/interfaces/IVenues.sol";
-import {SelfFactory} from "../utils/SelfFactory.sol";
 import {
     Moded,
     MockPoolManager,
@@ -21,22 +17,20 @@ import {
     MockSettler,
     MockAllowanceHolder,
     MockDiamond,
-    MockArcusBridge,
-    MockLighter,
     LifiSwapData
 } from "./utils/AdapterMocks.sol";
 
-/// @notice Plays the vault (it is its own owner) against every adapter and gateway with random amounts, directions
+/// @notice Plays the vault (it is its own owner) against every swap adapter with random amounts, directions
 ///         and venue behaviour (honest, partial fill, stolen output, revert).
 contract AdapterHandler {
     MockERC20 public immutable a;
     MockERC20 public immutable b;
-    address[6] public targets;
-    address[6] public venues; // the spender each target approves
+    address[4] public targets;
+    address[4] public venues; // the spender each target approves
     uint256 public calls;
     uint256 public reverts;
 
-    constructor(MockERC20 a_, MockERC20 b_, address[6] memory t, address[6] memory v) {
+    constructor(MockERC20 a_, MockERC20 b_, address[4] memory t, address[4] memory v) {
         (a, b, targets, venues) = (a_, b_, t, v);
     }
 
@@ -60,19 +54,6 @@ contract AdapterHandler {
         calls++;
         try IAgentAdapter(targets[which]).swap(tin, tout, amt, 0, address(this), data) {} catch { reverts++; }
         MockERC20(tin).approve(targets[which], 0);
-    }
-
-    function fund(uint256 which, uint256 amt, bool dirtyAccount) external {
-        which = 4 + (which % 2);
-        amt = 1e6 + (amt % 1e24);
-        address token = which == 4 ? address(b) : address(a);
-        bytes32 acct = bytes32(bytes20(address(this)));
-        if (dirtyAccount) acct |= bytes32(uint256(1));
-        MockERC20(token).mint(address(this), amt);
-        MockERC20(token).approve(targets[which], amt);
-        calls++;
-        try IVenueGateway(targets[which]).deposit(token, amt, acct) {} catch { reverts++; }
-        MockERC20(token).approve(targets[which], 0);
     }
 
     address public settlerAddr;
@@ -103,8 +84,8 @@ contract AdaptersInvariantTest is TestBase {
     MockERC20 internal a;
     MockERC20 internal b;
     AdapterHandler internal handler;
-    address[6] internal targets;
-    address[6] internal spenders;
+    address[4] internal targets;
+    address[4] internal spenders;
 
     function setUp() public {
         a = new MockERC20("USD", "USD", 6);
@@ -114,9 +95,6 @@ contract AdaptersInvariantTest is TestBase {
         MockAllowanceHolder ah = new MockAllowanceHolder();
         MockSettler settler = new MockSettler();
         MockDiamond diamond = new MockDiamond();
-        MockArcusBridge bridge = new MockArcusBridge();
-        MockLighter lighter = new MockLighter(address(a));
-        bridge.setConfig(address(b), true, 1);
 
         bytes4[] memory sels = new bytes4[](2);
         sels[0] = 0x4666fc80;
@@ -125,11 +103,9 @@ contract AdaptersInvariantTest is TestBase {
             address(new UniswapV4Adapter(IPoolManager(address(pm)))),
             address(new UniswapV3Adapter(ISwapRouter02(address(router)))),
             address(new ZeroExAdapter(address(ah))),
-            address(new LifiAdapter(address(diamond), sels)),
-            address(new ArcusGateway(IArcusBridgeVault(address(bridge)), address(a), IVaultFactory(address(new SelfFactory())))),
-            address(new LighterGateway(ILighter(address(lighter)), address(a), IVaultFactory(address(new SelfFactory()))))
+            address(new LifiAdapter(address(diamond), sels))
         ];
-        spenders = [address(pm), address(router), address(ah), address(diamond), address(bridge), address(lighter)];
+        spenders = [address(pm), address(router), address(ah), address(diamond)];
         address[4] memory payers = [address(pm), address(router), address(settler), address(diamond)];
         for (uint256 i; i < 4; i++) {
             a.mint(payers[i], 1e30);
@@ -148,9 +124,9 @@ contract AdaptersInvariantTest is TestBase {
         t[0] = address(handler);
     }
 
-    /// R1: no adapter or gateway ever keeps a token or an allowance after a call, whatever the venue did.
+    /// R1: no adapter ever keeps a token or an allowance after a call, whatever the venue did.
     function invariant_adapters_hold_nothing() public view {
-        for (uint256 i; i < 6; i++) {
+        for (uint256 i; i < 4; i++) {
             assertEq(a.balanceOf(targets[i]), 0, "target holds token a");
             assertEq(b.balanceOf(targets[i]), 0, "target holds token b");
             assertEq(a.allowance(targets[i], spenders[i]), 0, "allowance a left");
@@ -160,16 +136,14 @@ contract AdaptersInvariantTest is TestBase {
         }
     }
 
-    /// The handler's honest paths really swap and deposit (so the invariant is not vacuous).
+    /// The handler's honest paths really swap (so the invariant is not vacuous).
     function test_handler_honest_paths_succeed() public {
         for (uint256 w; w < 4; w++) {
             handler.swap(w, 1_000e6, 0, true);
             handler.swap(w, 1e18, 0, false);
         }
-        handler.fund(0, 1e18, false);
-        handler.fund(1, 5e6, false);
         assertEq(handler.reverts(), 0, "an honest path reverted");
-        assertEq(handler.calls(), 10, "calls");
+        assertEq(handler.calls(), 8, "calls");
         invariant_adapters_hold_nothing();
     }
 }

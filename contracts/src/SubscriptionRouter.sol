@@ -5,23 +5,8 @@ import {Owned2Step} from "./utils/Owned2Step.sol";
 import {IERC20} from "./interfaces/IERC20.sol";
 import {SafeTransferLib} from "./libraries/SafeTransferLib.sol";
 
-/// @notice EIP-3009 receive form (USDG supports it with a v, r, s signature).
-interface IERC3009 {
-    function receiveWithAuthorization(
-        address from,
-        address to,
-        uint256 value,
-        uint256 validAfter,
-        uint256 validBefore,
-        bytes32 nonce,
-        uint8 v,
-        bytes32 r,
-        bytes32 s
-    ) external;
-}
-
 /// @title  SubscriptionRouter
-/// @notice Flat subscription plans paid in USDG from a separate account. Every payment is split in the same call:
+/// @notice Flat subscription plans paid in USDC from a separate account. Every payment is split in the same call:
 ///         treasury 10%, holder-perks budget 5%, buy-and-burn 5% (each rounded down) and operations the rest, so
 ///         the router never holds a balance. The payer is identified only by an opaque `accountTag` (a commitment
 ///         the app derives); the router knows nothing of strategy accounts, vaults or venues.
@@ -32,7 +17,7 @@ contract SubscriptionRouter is Owned2Step {
     using SafeTransferLib for address;
 
     struct Plan {
-        uint96 priceUsd6; // per period, USDG units (6 decimals)
+        uint96 priceUsd6; // per period, USDC units (6 decimals)
         uint32 periodSecs;
         bool active;
     }
@@ -60,7 +45,7 @@ contract SubscriptionRouter is Owned2Step {
         uint64 eta;
     }
 
-    IERC20 public immutable usdg;
+    IERC20 public immutable usdc;
     address public ops;
     address public treasury;
     address public perks;
@@ -87,11 +72,11 @@ contract SubscriptionRouter is Owned2Step {
     event Rescued(address indexed token, address indexed to, uint256 amount);
     event Paid(bytes32 indexed accountTag, uint8 planId, uint8 periods, uint64 paidUntil, uint256 amount);
 
-    constructor(address owner_, IERC20 usdg_, address ops_, address treasury_, address perks_, address burn_)
+    constructor(address owner_, IERC20 usdc_, address ops_, address treasury_, address perks_, address burn_)
         Owned2Step(owner_)
     {
-        if (address(usdg_) == address(0)) revert ZeroPayee();
-        usdg = usdg_;
+        if (address(usdc_) == address(0)) revert ZeroPayee();
+        usdc = usdc_;
         _setPayees(ops_, treasury_, perks_, burn_);
     }
 
@@ -164,7 +149,7 @@ contract SubscriptionRouter is Owned2Step {
 
     // ───────────────────────────── pay ─────────────────────────────
 
-    /// @notice msg.sender pays for `periods` periods of `planId` on `accountTag`. Needs a USDG allowance.
+    /// @notice msg.sender pays for `periods` periods of `planId` on `accountTag`. Needs a USDC allowance.
     ///         `maxAmount` is the most the payer agrees to pay: if a queued price change lands between the quote
     ///         and this call and the total is higher, the call reverts instead of charging more.
     /// @dev    `accountTag` is published next to the payer wallet in `Paid`. It must be a subscription-only
@@ -173,33 +158,7 @@ contract SubscriptionRouter is Owned2Step {
         (uint256 amount, uint64 until) = _quote(accountTag, planId, periods);
         if (amount > maxAmount) revert OverMax();
         _paidUntil[accountTag] = until;
-        _split(msg.sender, amount, true);
-        emit Paid(accountTag, planId, periods, until, amount);
-    }
-
-    /// @notice Gasless payment: anyone submits the payer's EIP-3009 ReceiveWithAuthorization to this router.
-    ///         The authorization nonce must equal authNonce(accountTag, planId, periods, salt), which also takes in
-    ///         the plan's period length as it stands, so a relayer cannot re-point the payer's signature at another
-    ///         tag, plan or period count, and a plan retimed after signing no longer matches. The signed value must
-    ///         equal the current price x periods, so this path can never take more than the payer signed.
-    function payWithAuthorization(
-        bytes32 accountTag,
-        uint8 planId,
-        uint8 periods,
-        address from,
-        uint256 validAfter,
-        uint256 validBefore,
-        bytes32 salt,
-        uint8 v,
-        bytes32 r,
-        bytes32 s
-    ) external {
-        (uint256 amount, uint64 until) = _quote(accountTag, planId, periods);
-        _paidUntil[accountTag] = until;
-        bytes32 nonce = authNonce(accountTag, planId, periods, salt);
-        IERC3009(address(usdg))
-            .receiveWithAuthorization(from, address(this), amount, validAfter, validBefore, nonce, v, r, s);
-        _split(address(this), amount, false);
+        _split(msg.sender, amount);
         emit Paid(accountTag, planId, periods, until, amount);
     }
 
@@ -207,12 +166,6 @@ contract SubscriptionRouter is Owned2Step {
 
     function paidUntil(bytes32 accountTag) external view returns (uint64) {
         return _paidUntil[accountTag];
-    }
-
-    /// @notice The EIP-3009 nonce a payer signs. It binds the plan's current period length: read it right before
-    ///         signing.
-    function authNonce(bytes32 accountTag, uint8 planId, uint8 periods, bytes32 salt) public view returns (bytes32) {
-        return keccak256(abi.encode(accountTag, planId, periods, plans[planId].periodSecs, salt));
     }
 
     /// @notice How `amount` is split: ops gets the remainder so the parts always sum to `amount`.
@@ -239,18 +192,17 @@ contract SubscriptionRouter is Owned2Step {
         until = start + uint64(p.periodSecs) * periods;
     }
 
-    function _split(address from, uint256 amount, bool pull) internal {
+    function _split(address from, uint256 amount) internal {
         (uint256 o, uint256 t, uint256 p, uint256 b) = splitOf(amount);
-        _move(from, ops, o, pull);
-        _move(from, treasury, t, pull);
-        _move(from, perks, p, pull);
-        _move(from, burn, b, pull);
+        _move(from, ops, o);
+        _move(from, treasury, t);
+        _move(from, perks, p);
+        _move(from, burn, b);
     }
 
-    function _move(address from, address to, uint256 amount, bool pull) internal {
+    function _move(address from, address to, uint256 amount) internal {
         if (amount == 0) return;
-        if (pull) address(usdg).safeTransferFrom(from, to, amount);
-        else address(usdg).safeTransfer(to, amount);
+        address(usdc).safeTransferFrom(from, to, amount);
     }
 
     function _checkPayees(address ops_, address treasury_, address perks_, address burn_) internal pure {

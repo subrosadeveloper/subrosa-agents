@@ -1,6 +1,6 @@
 #!/bin/bash
 # safe-batch.sh on a fresh local deploy (chain 31337): writes a Safe Transaction Builder JSON whose single call matches
-# the .txt line and is signed by the on-chain owner; sends nothing; refuses ArcusGateway, a call the Safe could not
+# the .txt line and is signed by the on-chain owner; sends nothing; refuses a venue action (D48), a call the Safe could not
 # make (price above MAX_PRICE_USD6), a cancel that would remove a live item, and an unknown action.
 set -eu
 TL="$(cd "$(dirname "$0")/.." && pwd -P)"
@@ -39,14 +39,13 @@ SAFE="$("$CAST" call "$REG" 'owner()(address)' --rpc-url "$RPC")"
 grep -q '^ready:  no earlier than 20' "$WORK/o" || fail "no ready time printed"
 [ "$("$CAST" block-number --rpc-url "$RPC")" = "$blk" ] || fail "a transaction was sent"
 ok "queue-adapter: Transaction Builder JSON (Safe, to, value 0, calldata) matches the .txt line; ready time printed; 0 blocks mined"
-SB queue-venue ArcusGateway && fail "ArcusGateway queued"
-grep -q 'never queued' "$WORK/o" || fail "Arcus reason: $(cat "$WORK/o")"
+SB queue-venue UniswapV4Adapter && fail "a venue action was accepted (the registry has no venue list, D48)"
 SB queue-plan 1 20000000000 2592000 && fail "plan above MAX_PRICE_USD6 accepted"
 grep -q "the Safe's call would revert" "$WORK/o" || fail "revert reason: $(cat "$WORK/o")"
 SB nonsense && fail "unknown action accepted"
 SB queue-delay 3600 && fail "delay below MIN_DELAY accepted"
 n="$(ls "$WORK/tl/31337" | wc -l | tr -d ' ')"; [ "$n" = "2" ] || fail "refused actions wrote files ($n)"
-ok "ArcusGateway, a reverting plan, a too-short delay and an unknown action are refused and write no batch"
+ok "a venue action, a reverting plan, a too-short delay and an unknown action are refused and write no batch"
 "$CAST" rpc anvil_impersonateAccount "$SAFE" --rpc-url "$RPC" >/dev/null
 "$CAST" rpc anvil_setBalance "$SAFE" 0x56BC75E2D63100000 --rpc-url "$RPC" >/dev/null
 "$CAST" send --unlocked --from "$SAFE" --rpc-url "$RPC" "$REG" "$(awk '{print $2}' "$X")" >/dev/null

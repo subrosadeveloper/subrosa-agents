@@ -1,11 +1,11 @@
 #!/bin/bash
-# R1: deploy order registry -> factory -> ReceiptBoard -> router -> adapters -> gateways; registry and router are owned
+# R1: deploy order registry -> factory -> ReceiptBoard -> router -> adapters (no gateways: D48); registry and router are owned
 # by the Safe with delay 172800; no contract is owned (or pending-owned) by the deployer key.
 . "$(cd "$(dirname "$0")" && pwd -P)/helpers.sh"
 start_anvil 31337
 out="$(/bin/bash "$D_DIR/deploy.sh" 31337 "$RPC")" || fail "deploy failed"
 order="$(printf '%s\n' "$out" | sed -n 's/^stage \([A-Za-z0-9]*\): deploy.*/\1/p' | grep -v '^Mock' | tr '\n' ' ')"
-[ "$order" = "AgentRegistry AgentVaultFactory AgentVaultImplementation ReceiptBoard SubscriptionRouter UniswapV4Adapter UniswapV3Adapter ZeroExAdapter LighterGateway ArcusGateway " ] || fail "order was: $order"
+[ "$order" = "AgentRegistry AgentVaultFactory AgentVaultImplementation ReceiptBoard SubscriptionRouter UniswapV4Adapter UniswapV3Adapter ZeroExAdapter " ] || fail "order was: $order"
 ok "deploy order"
 for n in AgentRegistry SubscriptionRouter; do
   a="$(deployed_addr 31337 $n)"

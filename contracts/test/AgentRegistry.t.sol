@@ -4,8 +4,16 @@ pragma solidity 0.8.28;
 import {AgentFixture} from "./utils/AgentFixture.sol";
 import {AgentRegistry} from "../src/AgentRegistry.sol";
 import {Asset} from "../src/libraries/AgentTypes.sol";
-import {MockAggregator} from "../src/mocks/MockAggregator.sol";
-import {MockStock} from "../src/mocks/MockStock.sol";
+import {MockPriceSource} from "../src/mocks/MockPriceSource.sol";
+import {IPriceSource} from "../src/interfaces/IPriceSource.sol";
+import {DecToken} from "./utils/DecToken.sol";
+
+/// @dev A source that answers zero instead of reverting: the registry must still refuse it.
+contract ZeroSource is IPriceSource {
+    function priceUsd18(address) external pure returns (uint256) {
+        return 0;
+    }
+}
 
 contract AgentRegistryTest is AgentFixture {
     function test_adding_power_waits() public {
@@ -39,10 +47,10 @@ contract AgentRegistryTest is AgentFixture {
         registry.applyAdapter(a2);
     }
 
-    function test_asset_needs_feed_unless_fixed() public {
+    function test_asset_needs_source_unless_fixed() public {
         vm.prank(safe);
         vm.expectRevert(AgentRegistry.BadAsset.selector);
-        registry.queueAsset(address(0xA55E7), Asset(true, false, true, true, 18, 0, 0, address(0)));
+        registry.queueAsset(address(0xA55E7), Asset(true, false, 18, address(0)));
     }
 
     function test_delay_change_is_timelocked() public {
@@ -58,85 +66,37 @@ contract AgentRegistryTest is AgentFixture {
         registry.queueDelay(1 hours);
     }
 
-    function test_prices_and_multiplier_handling() public {
-        assertEq(registry.priceUsd18(address(usdg)), 1e18, "USDG fixed");
-        assertEq(registry.valueUsd6(address(usdg), 123e6), 123e6, "USDG value");
+    function test_prices_from_fixed_and_source() public view {
+        assertEq(registry.priceUsd18(address(usdc)), 1e18, "USDC fixed");
+        assertEq(registry.valueUsd6(address(usdc), 123e6), 123e6, "USDC value");
         assertEq(registry.priceUsd18(address(nvda)), 200e18, "NVDA");
         assertEq(registry.valueUsd6(address(nvda), 5e18), 1_000e6, "5 NVDA");
-        // embedded feed: multiplier on the token changes nothing
-        nvda.setMultiplier(2e18);
-        assertEq(registry.priceUsd18(address(nvda)), 200e18, "embedded feed ignores token multiplier");
-        // non-embedded feed: price per raw token scales with the multiplier
-        tsla.setMultiplier(15e17);
-        assertEq(registry.priceUsd18(address(tsla)), 600e18, "TSLA x1.5");
-        assertEq(registry.amountForUsd6(address(tsla), 600e6), 1e18, "inverse");
+        assertEq(registry.amountForUsd6(address(tsla), 400e6), 1e18, "inverse");
     }
 
-    function test_bad_and_future_prices() public {
+    function test_source_refusals_pass_through() public {
         nvdaFeed.pushNow(0);
-        vm.expectRevert(AgentRegistry.BadPrice.selector);
+        vm.expectRevert(MockPriceSource.BadPrice.selector);
         registry.priceUsd18(address(nvda));
         nvdaFeed.push(200e8, block.timestamp + 10);
-        vm.expectRevert(AgentRegistry.Stale.selector);
+        vm.expectRevert(MockPriceSource.Stale.selector);
         registry.priceUsd18(address(nvda));
+        nvdaFeed.push(200e8, block.timestamp - 26 hours - 1);
+        vm.expectRevert(MockPriceSource.Stale.selector);
+        registry.valueUsd6(address(nvda), 1e18);
+        nvdaFeed.push(200e8, block.timestamp - 26 hours);
+        assertEq(registry.priceUsd18(address(nvda)), 200e18, "the last fresh second");
     }
 
-    function test_corporate_action_window_edges() public {
-        uint256 at = block.timestamp + 3 days;
-        nvda.schedule(2e18, at);
-        registry.priceUsd18(address(nvda)); // 3 days out: fine (guard is 1 day)
-        vm.warp(at - 1 days - 1);
-        nvdaFeed.pushNow(200e8);
-        registry.priceUsd18(address(nvda));
-        vm.warp(at - 1 days);
-        nvdaFeed.pushNow(200e8);
-        vm.expectRevert(AgentRegistry.CorporateAction.selector);
-        registry.priceUsd18(address(nvda));
-        vm.warp(at + 1 days + 1);
-        nvdaFeed.pushNow(200e8);
-        registry.priceUsd18(address(nvda)); // past the window
-    }
-
-    /// RC2 (r1-registry-01): the real token reports uiMultiplier == newUIMultiplier once effectiveAt has passed;
-    /// the guard must still hold for the whole [at, at + actionGuard] half of the window.
-    function test_corporate_action_guard_holds_after_effective_time() public {
-        uint256 at = block.timestamp + 3 days;
-        nvda.schedule(2e18, at);
-        vm.warp(at + 1 hours);
-        nvdaFeed.pushNow(200e8); // a round published after the change, so only the window can refuse
-        assertEq(nvda.uiMultiplier(), nvda.newUIMultiplier(), "double is not time-aware");
-        vm.expectRevert(AgentRegistry.CorporateAction.selector);
-        registry.priceUsd18(address(nvda));
-        vm.warp(at + 1 days);
-        nvdaFeed.pushNow(200e8);
-        vm.expectRevert(AgentRegistry.CorporateAction.selector);
-        registry.priceUsd18(address(nvda)); // the last second of the window
-        vm.warp(at + 1 days + 1);
-        nvdaFeed.pushNow(200e8);
-        assertEq(registry.priceUsd18(address(nvda)), 200e18, "past the window");
-    }
-
-    /// RC2: after the change, a feed round published before it still carries the old multiplier. Refuse it.
-    function test_corporate_action_refuses_feed_round_from_before_the_change() public {
-        uint256 at = block.timestamp + 3 days;
-        nvda.schedule(2e18, at);
-        vm.warp(at + 1 days + 10);
-        nvdaFeed.push(200e8, at - 1); // last round predates the change (inside maxStale of 26 h)
-        vm.expectRevert(AgentRegistry.CorporateAction.selector);
-        registry.priceUsd18(address(nvda));
-        nvdaFeed.pushNow(400e8); // first round after the change: priced again
-        assertEq(registry.priceUsd18(address(nvda)), 400e18, "fresh post-change round");
-    }
-
-    /// RC2: a stock listing without a guard window would price straight through a split.
-    function test_stock_listing_requires_action_guard() public {
-        MockStock s = new MockStock("X");
-        MockAggregator f = new MockAggregator("X / USD");
+    function test_zero_from_a_source_is_refused() public {
+        address tok = address(new DecToken(18));
+        ZeroSource z = new ZeroSource();
         vm.prank(safe);
-        vm.expectRevert(AgentRegistry.BadAsset.selector);
-        registry.queueAsset(address(s), Asset(true, false, true, true, 18, 26 hours, 0, address(f)));
-        vm.prank(safe);
-        registry.queueAsset(address(s), Asset(true, false, true, true, 18, 26 hours, 1 hours, address(f)));
+        registry.queueAsset(tok, Asset(true, false, 18, address(z)));
+        vm.warp(block.timestamp + 1 days);
+        registry.applyAsset(tok);
+        vm.expectRevert(AgentRegistry.BadPrice.selector);
+        registry.priceUsd18(tok);
     }
 
     function test_delist_is_instant() public {
@@ -157,20 +117,16 @@ contract AgentRegistryTest is AgentFixture {
 
     function test_queued_changes_expire() public {
         address a2 = address(0xADA);
-        address v2 = address(0x7E9);
-        address tok = address(0xA55E7);
+        address tok = address(new DecToken(6));
         vm.startPrank(safe);
         registry.queueAdapter(a2);
-        registry.queueVenue(v2);
-        registry.queueAsset(tok, Asset(true, true, false, false, 6, 0, 0, address(0)));
+        registry.queueAsset(tok, Asset(true, true, 6, address(0)));
         registry.queueDelay(2 days);
         vm.stopPrank();
         uint256 eta = block.timestamp + 1 days;
         vm.warp(eta + registry.GRACE() + 1);
         vm.expectRevert(AgentRegistry.Expired.selector);
         registry.applyAdapter(a2);
-        vm.expectRevert(AgentRegistry.Expired.selector);
-        registry.applyVenue(v2);
         vm.expectRevert(AgentRegistry.Expired.selector);
         registry.applyAsset(tok);
         vm.expectRevert(AgentRegistry.Expired.selector);
@@ -187,7 +143,7 @@ contract AgentRegistryTest is AgentFixture {
     function test_cancel_queued_asset_keeps_live_listing() public {
         Asset memory live = registry.asset(address(nvda));
         vm.prank(safe);
-        registry.queueAsset(address(nvda), Asset(true, false, true, true, 18, 1 hours, 2 days, address(tslaFeed)));
+        registry.queueAsset(address(nvda), Asset(true, false, 18, address(tslaFeed)));
         vm.prank(attacker);
         vm.expectRevert();
         registry.cancelQueuedAsset(address(nvda));
@@ -199,48 +155,54 @@ contract AgentRegistryTest is AgentFixture {
         registry.applyAsset(address(nvda));
         Asset memory now_ = registry.asset(address(nvda));
         assertTrue(now_.listed, "still listed");
-        assertEq(now_.feed, live.feed, "feed unchanged");
-        assertEq(uint256(now_.maxStale), uint256(live.maxStale), "maxStale unchanged");
+        assertEq(now_.source, live.source, "source unchanged");
         assertEq(registry.priceUsd18(address(nvda)), 200e18, "still priced");
         vm.prank(safe);
         vm.expectRevert(AgentRegistry.NotQueued.selector);
         registry.cancelQueuedAsset(address(nvda));
     }
 
-    function test_cancel_queued_adapter_and_venue() public {
+    function test_cancel_queued_adapter() public {
         vm.startPrank(safe);
         registry.queueAdapter(address(adapter)); // re-queue of a live adapter
         registry.cancelQueuedAdapter(address(adapter));
-        registry.queueVenue(address(0x7E9));
-        registry.cancelQueuedVenue(address(0x7E9));
+        registry.queueAdapter(address(0x7E9));
+        registry.cancelQueuedAdapter(address(0x7E9));
         vm.expectRevert(AgentRegistry.NotQueued.selector);
-        registry.cancelQueuedVenue(address(0x7E9));
+        registry.cancelQueuedAdapter(address(0x7E9));
         vm.stopPrank();
         assertTrue(registry.isAdapter(address(adapter)), "live adapter untouched");
         vm.warp(block.timestamp + 1 days);
         vm.expectRevert(AgentRegistry.NotQueued.selector);
-        registry.applyVenue(address(0x7E9));
+        registry.applyAdapter(address(0x7E9));
+        assertFalse(registry.isAdapter(address(0x7E9)), "cancelled adapter never goes live");
     }
 
     function test_contradictory_asset_config_reverts() public {
-        address tok = address(0xA55E7);
+        DecToken d = new DecToken(18);
+        address tok = address(d);
         vm.startPrank(safe);
-        // fixed 1 USD and a stock: would skip the corporate-action guard
+        // fixed 1 USD with a source
         vm.expectRevert(AgentRegistry.BadAsset.selector);
-        registry.queueAsset(tok, Asset(true, true, true, false, 18, 0, 1 days, address(0)));
-        // fixed 1 USD with a feed or a staleness bound
+        registry.queueAsset(tok, Asset(true, true, 6, address(nvdaFeed)));
+        // priced without a source
         vm.expectRevert(AgentRegistry.BadAsset.selector);
-        registry.queueAsset(tok, Asset(true, true, false, false, 6, 0, 0, address(nvdaFeed)));
-        vm.expectRevert(AgentRegistry.BadAsset.selector);
-        registry.queueAsset(tok, Asset(true, true, false, false, 6, 1 hours, 0, address(0)));
-        // multiplier or guard fields on something that is not a stock
-        vm.expectRevert(AgentRegistry.BadAsset.selector);
-        registry.queueAsset(tok, Asset(true, false, false, true, 18, 1 hours, 0, address(nvdaFeed)));
-        vm.expectRevert(AgentRegistry.BadAsset.selector);
-        registry.queueAsset(tok, Asset(true, false, false, false, 18, 1 hours, 1 days, address(nvdaFeed)));
+        registry.queueAsset(tok, Asset(true, false, 18, address(0)));
         // the plain forms still pass
-        registry.queueAsset(tok, Asset(true, false, false, false, 18, 1 hours, 0, address(nvdaFeed)));
-        registry.queueAsset(tok, Asset(true, true, false, false, 6, 0, 0, address(0)));
+        registry.queueAsset(tok, Asset(true, false, 18, address(nvdaFeed)));
+        d.setDecimals(6);
+        registry.queueAsset(tok, Asset(true, true, 6, address(0)));
+        vm.stopPrank();
+    }
+
+    function test_listed_decimals_must_be_the_tokens() public {
+        DecToken d = new DecToken(6);
+        vm.startPrank(safe);
+        vm.expectRevert(AgentRegistry.BadDecimals.selector);
+        registry.queueAsset(address(d), Asset(true, true, 18, address(0))); // 6-decimal token listed as 18
+        vm.expectRevert(AgentRegistry.BadDecimals.selector);
+        registry.queueAsset(address(0xA55E7), Asset(true, true, 6, address(0))); // no code, no decimals()
+        registry.queueAsset(address(d), Asset(true, true, 6, address(0)));
         vm.stopPrank();
     }
 }

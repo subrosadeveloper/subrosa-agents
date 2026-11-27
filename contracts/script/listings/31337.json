@@ -1,40 +1,27 @@
 {
-  "_note": "local anvil: tokens and feeds named @<Contract> resolve from deployments/31337.json",
+  "_note": "local anvil: tokens and sources named @<Contract> resolve from deployments/31337.json",
   "assets": [
     {
-      "symbol": "USDG",
-      "token": "@MockUSDG",
+      "symbol": "USDC",
+      "token": "@MockUSDC",
       "fixedUsd": true,
-      "isStock": false,
-      "multiplierEmbedded": false,
-      "verifiedBy": "",
       "decimals": 6,
-      "maxStale": 0,
-      "actionGuard": 0,
-      "feed": "0x0000000000000000000000000000000000000000"
+      "source": "0x0000000000000000000000000000000000000000",
+      "verifiedBy": ""
     },
     {
-      "symbol": "TSLA",
-      "token": "@MockTSLA",
+      "symbol": "WHYPE",
+      "token": "@MockWHYPE",
       "fixedUsd": false,
-      "isStock": true,
-      "multiplierEmbedded": true,
-      "verifiedBy": "local mock",
       "decimals": 18,
-      "maxStale": 93600,
-      "actionGuard": 86400,
-      "feed": "@MockTSLAFeed"
+      "source": "@MockWHYPESource",
+      "verifiedBy": "local mock"
     }
   ],
   "adapters": [
     {
       "name": "UniswapV4Adapter",
       "forkProof": "local stand-in"
-    }
-  ],
-  "venues": [
-    {
-      "name": "LighterGateway"
     }
   ],
   "book": {

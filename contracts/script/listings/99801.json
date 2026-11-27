@@ -1,0 +1,14 @@
+{
+  "_note": "W1 on Elysium testnet: the stand-in MockUSDC (config testnetUsdc) at a fixed 1 USD only, as on mainnet (D45, D48): no priced asset, no adapter, no venue.",
+  "assets": [
+    {
+      "symbol": "USDC",
+      "token": "@MockUSDC",
+      "fixedUsd": true,
+      "decimals": 6,
+      "source": "0x0000000000000000000000000000000000000000",
+      "verifiedBy": ""
+    }
+  ],
+  "adapters": []
+}

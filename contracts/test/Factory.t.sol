@@ -41,9 +41,9 @@ contract FactoryTest is AgentFixture {
         // the old key is dead, the new one trades
         vm.prank(agent);
         vm.expectRevert(AgentVault.NotAgent.selector);
-        vault.swap(address(adapter), address(usdg), address(nvda), 1_000e6, "");
+        vault.swap(address(adapter), address(usdc), address(nvda), 1_000e6, "");
         vm.prank(newAgent);
-        vault.swap(address(adapter), address(usdg), address(nvda), 1_000e6, "");
+        vault.swap(address(adapter), address(usdc), address(nvda), 1_000e6, "");
 
         // no replay, and nobody but the owner can sign one
         vm.expectRevert(AgentVaultFactory.BadSigner.selector);
@@ -78,7 +78,7 @@ contract FactoryTest is AgentFixture {
             abi.encode(
                 factory.WITHDRAW_TYPEHASH(),
                 address(vault),
-                address(usdg),
+                address(usdc),
                 owner,
                 type(uint256).max,
                 factory.nonces(owner),
@@ -87,8 +87,8 @@ contract FactoryTest is AgentFixture {
         );
         vm.prank(relayer);
         factory.withdrawBySig(
-            address(vault), address(usdg), owner, type(uint256).max, deadline, _sig(ownerPk, factory.digest(sh))
+            address(vault), address(usdc), owner, type(uint256).max, deadline, _sig(ownerPk, factory.digest(sh))
         );
-        assertEq(usdg.balanceOf(address(vault)), 0, "owner withdraws everything");
+        assertEq(usdc.balanceOf(address(vault)), 0, "owner withdraws everything");
     }
 }

@@ -88,7 +88,7 @@ if [ "$MODE" = "harness" ]; then
   export SUBROSA_CONFIG_DIR="$FORK_OUT/config" SUBROSA_LISTINGS_DIR="$FORK_OUT/listings" SUBROSA_DEPLOYMENTS_DIR="$FORK_OUT/deployments"
   CONFIG_DIR="$SUBROSA_CONFIG_DIR"; LISTINGS_DIR="$SUBROSA_LISTINGS_DIR"; DEPLOY_DIR="$SUBROSA_DEPLOYMENTS_DIR"
   SNAP="$("$CAST" rpc evm_snapshot --rpc-url "$RPC" | tr -d '"')"
-  ok "fork harness $RPC (chain 31337, 4663 state), snapshot $SNAP taken; it is reverted at the end"
+  ok "fork harness $RPC (chain 31337, Elysium state), snapshot $SNAP taken; it is reverted at the end"
 else
   export SUBROSA_DEPLOYMENTS_DIR="$WORK/deployments" SUBROSA_OUT_DIR="$WORK/deploy-out"
   DEPLOY_DIR="$SUBROSA_DEPLOYMENTS_DIR"; OUT_DIR="$SUBROSA_OUT_DIR"
@@ -117,22 +117,21 @@ else
 fi
 CHAIN=31337
 REG="$(need_live AgentRegistry)"; ROUTER="$(need_live SubscriptionRouter)"; BOARD="$(need_live ReceiptBoard)"
-V4="$(deployed_addr 31337 UniswapV4Adapter)"; LGW="$(deployed_addr 31337 LighterGateway)"
+V4="$(deployed_addr 31337 UniswapV4Adapter)"; WHYPE="$(deployed_addr 31337 MockWHYPE)"
 SENDER="$(new_actor)"
 BOOK_SAFE="$SAFE"                                  # the receipt book's admin is fixed at openBook
 SAFE="$(rd "$REG" 'owner()(address)')"            # the harness hands ownership on; sign as whoever owns it now
 RSAFE="$(rd "$ROUTER" 'owner()(address)')"
 DELAY="$(rd "$REG" 'delay()(uint64)')"
-ensure_live() { # ensure_live <adapter|venue> <Name>: the rehearsal starts from a live item (queue, warp, apply if not)
+ensure_live() { # ensure_live adapter <Name>: the rehearsal starts from a live item (queue, warp, apply if not)
   local a; a="$(deployed_addr 31337 "$2")"
   [ "$(reg_live "$1" "$a")" = "true" ] && return 0
   if [ "$(reg_eta "$1" "$a")" = "0" ]; then batch "pre-$2" "queue-$1" "$2"; safe_exec "$SAFE"; fi
   warp "$DELAY"; apply_expect "pre-apply-$2" applied "$1" "$2"
 }
 ensure_live adapter UniswapV4Adapter
-ensure_live venue LighterGateway
 D2=$((DELAY + 86400)); [ "$D2" -le 2592000 ] || D2=86400
-ok "start state: registry owner $SAFE, router owner $RSAFE, V4 adapter and LighterGateway live, registry delay $DELAY s"
+ok "start state: registry owner $SAFE, router owner $RSAFE, V4 adapter and WHYPE live, registry delay $DELAY s"
 
 # ───────────── 1. registry adapter: pause (instant), queue reopen, early apply refused, warp, apply, verify ─────────────
 batch a1 remove-adapter UniswapV4Adapter; safe_exec "$SAFE"
@@ -157,25 +156,23 @@ apply_expect a6 nothing adapter UniswapV4Adapter
 batch a7 queue-adapter UniswapV4Adapter; grep -q '^nothing to do: adapter UniswapV4Adapter is already live' "$LOGD/a7.log" || fail "re-queue not a no-op"
 ok "RE-RUN: apply says 'nothing pending', safe-batch says 'already live' and writes no batch"
 
-# ───────────── 2. registry venue: pause, queue, cancel, queue again, apply ─────────────
-batch v1 remove-venue LighterGateway; safe_exec "$SAFE"
-eq "$(rd "$REG" 'isVenue(address)(bool)' "$LGW")" false "after remove-venue"
-ledger when="$(when_now)" contract=AgentRegistry lever=venue target="$LGW" action=pause tx="$TXH" by=safe why="rehearsal: venue paused"
-batch v2 queue-venue LighterGateway; safe_exec "$SAFE"
-ledger when="$(when_now)" contract=AgentRegistry lever=venue target="$LGW" action=unpause-queued tx="$TXH" ready="$(iso "$(rd "$REG" 'pendingVenue(address)(uint64)' "$LGW")")" by=safe why="rehearsal: venue reopen queued"
-batch v3 cancel-venue LighterGateway; safe_exec "$SAFE"
-eq "$(rd "$REG" 'pendingVenue(address)(uint64)' "$LGW")" 0 "after cancel-venue"
-ledger when="$(when_now)" contract=AgentRegistry lever=venue target="$LGW" action=unpause-cancelled tx="$TXH" by=safe why="rehearsal: reopen cancelled"
-warp "$DELAY"; apply_expect v4 nothing venue LighterGateway
-ok "CANCEL a queued venue: pendingVenue 0, apply after the delay finds nothing, venue stays off"
-batch v5 queue-venue LighterGateway; safe_exec "$SAFE"
-ledger when="$(when_now)" contract=AgentRegistry lever=venue target="$LGW" action=unpause-queued tx="$TXH" ready="$(iso "$(rd "$REG" 'pendingVenue(address)(uint64)' "$LGW")")" by=safe why="rehearsal: venue reopen queued again"
-warp "$DELAY"; apply_expect v6 applied venue LighterGateway
-eq "$(rd "$REG" 'isVenue(address)(bool)' "$LGW")" true "venue after apply"
-ledger when="$(when_now)" contract=AgentRegistry lever=venue target="$LGW" action=unpause tx="$(grep '^applied:' "$LOGD/v6.log" | sed 's/.* in tx \(0x[0-9a-f]*\).*/\1/')" by=anyone why="rehearsal: venue reopened"
-ok "QUEUE again, warp, APPLY: isVenue true; ledger rows pause, queued, cancelled, queued, unpause"
-batch v7 cancel-adapter UniswapV4Adapter; grep -q 'nothing to do' "$LOGD/v7.log" || fail "cancel on a live adapter with nothing pending must be a no-op"
-ok "cancel-adapter on a live adapter with nothing pending: refused as 'nothing to do' (it would remove the live adapter)"
+# ───────────── 2. registry asset: pause (instant delist); no venue lever since D48 ─────────────
+eq "$(reg_live asset "$WHYPE")" true "WHYPE listed before the pause"
+batch v1 delist-asset MockWHYPE; safe_exec "$SAFE"
+eq "$(reg_live asset "$WHYPE")" false "after delist-asset"
+ledger when="$(when_now)" contract=AgentRegistry lever=asset target="$WHYPE" action=pause tx="$TXH" by=safe why="rehearsal: asset paused"
+ok "PAUSE delistAsset(WHYPE) by the Safe: unlisted at once; ledger row 'pause'"
+WSRC="$(deployed_addr 31337 MockWHYPESource)"
+impersonate "$SAFE"
+out="$("$CAST" send --unlocked --from "$SAFE" --rpc-url "$RPC" --json "$REG" 'queueAsset(address,(bool,bool,uint8,address))' "$WHYPE" "(true,false,18,$WSRC)" 2>&1)" || fail "re-queue WHYPE"
+TXH="$(printf '%s' "$out" | "$JQ" -r .transactionHash)"
+ledger when="$(when_now)" contract=AgentRegistry lever=asset target="$WHYPE" action=unpause-queued tx="$TXH" ready="$(iso "$(reg_eta asset "$WHYPE")")" by=safe why="rehearsal: asset relist queued"
+apply_expect v2 wait asset MockWHYPE
+warp "$DELAY"; "$CAST" send --unlocked --from "$SAFE" --rpc-url "$RPC" "$WSRC" 'pushNow(int256)' 2500000000 >/dev/null || fail "fresh WHYPE price"
+apply_expect v3 applied asset MockWHYPE
+eq "$(reg_live asset "$WHYPE")" true "WHYPE after apply"
+ledger when="$(when_now)" contract=AgentRegistry lever=asset target="$WHYPE" action=unpause tx="$(grep '^applied:' "$LOGD/v3.log" | sed 's/.* in tx \(0x[0-9a-f]*\).*/\1/')" by=anyone why="rehearsal: asset relisted"
+ok "RELIST: queueAsset by the Safe, apply.sh waits, then applies after the delay; ledger rows queued, unpause"
 
 # ───────────── 3. registry delay: queue a change, apply; queue back, cancel; queue back, apply ─────────────
 batch d1 queue-delay "$D2"; safe_exec "$SAFE"
@@ -205,7 +202,7 @@ batch p6 cancel-plan 7; safe_exec "$RSAFE"
 eq "$(plan_eta 7)" 0 "plan 7 after cancel"
 ledger when="$(when_now)" contract=SubscriptionRouter lever=plan target=7 action=unpause-cancelled tx="$TXH" by=safe why="rehearsal: plan reopen cancelled"
 batch p7 queue-plan 7 6000000 2592000; safe_exec "$RSAFE"
-ledger when="$(when_now)" contract=SubscriptionRouter lever=plan target=7 action=unpause-queued tx="$TXH" ready="$(iso "$(plan_eta 7)")" by=safe why="rehearsal: plan reopen at 6 USDG"
+ledger when="$(when_now)" contract=SubscriptionRouter lever=plan target=7 action=unpause-queued tx="$TXH" ready="$(iso "$(plan_eta 7)")" by=safe why="rehearsal: plan reopen at 6 USDC"
 warp 172800; apply_expect p8 applied plan 7
 eq "$("$CAST" call "$ROUTER" 'plans(uint8)(uint96,uint32,bool)' 7 --rpc-url "$RPC" | sed -n 1p | awk '{print $1}')" 6000000 "plan 7 price"
 ledger when="$(when_now)" contract=SubscriptionRouter lever=plan target=7 action=unpause tx="$(grep '^applied:' "$LOGD/p8.log" | sed 's/.* in tx \(0x[0-9a-f]*\).*/\1/')" by=anyone why="rehearsal: plan back on sale"

@@ -1,0 +1,14 @@
+{
+  "_note": "W1 on Elysium mainnet: USDC at a fixed 1 USD only (D45: no oracle on the chain, so no priced asset, no adapter and no venue is listed).",
+  "assets": [
+    {
+      "symbol": "USDC",
+      "token": "0xb47c4C8F73F009CC0C0d3f92B388d13E293F0B65",
+      "fixedUsd": true,
+      "decimals": 6,
+      "source": "0x0000000000000000000000000000000000000000",
+      "verifiedBy": ""
+    }
+  ],
+  "adapters": []
+}

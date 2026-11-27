@@ -14,70 +14,9 @@ import {IERC20} from "../src/interfaces/IERC20.sol";
 ///         Owned2Step on both owned contracts.
 contract NegativeExternalsTest is AgentFixture {
     uint256 internal constant N = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141; // not-a-key: secp256k1 order
-    address internal constant LIGHTER = address(0x7E9);
-
-    function _venueDigest(address v, address ven, bytes32 acct, uint256 nonce, uint256 deadline)
-        internal
-        view
-        returns (bytes32)
-    {
-        return factory.digest(keccak256(abi.encode(factory.VENUE_TYPEHASH(), v, ven, acct, nonce, deadline)));
-    }
 
     function _revokeDigest(uint256 nonce, uint256 deadline) internal view returns (bytes32) {
         return factory.digest(keccak256(abi.encode(factory.REVOKE_TYPEHASH(), address(vault), nonce, deadline)));
-    }
-
-    // ───────────────────────────── setVenueAccountBySig ─────────────────────────────
-
-    function test_setVenueAccountBySig_sets_and_cannot_replay() public {
-        uint256 deadline = block.timestamp + 1 hours;
-        bytes32 acct = bytes32(bytes20(owner));
-        bytes memory sig = _sig(ownerPk, _venueDigest(address(vault), LIGHTER, acct, factory.nonces(owner), deadline));
-        vm.prank(relayer);
-        factory.setVenueAccountBySig(address(vault), LIGHTER, acct, deadline, sig);
-        assertEq(vault.venueAccount(LIGHTER), acct, "account set by relay");
-        assertEq(factory.nonces(owner), 1, "nonce used");
-        vm.prank(relayer);
-        vm.expectRevert(AgentVaultFactory.BadSigner.selector);
-        factory.setVenueAccountBySig(address(vault), LIGHTER, acct, deadline, sig); // replay
-    }
-
-    function test_setVenueAccountBySig_rejects_redirected_account() public {
-        uint256 deadline = block.timestamp + 1 hours;
-        bytes32 acct = bytes32(bytes20(owner));
-        bytes memory sig = _sig(ownerPk, _venueDigest(address(vault), LIGHTER, acct, 0, deadline));
-        vm.expectRevert(AgentVaultFactory.BadSigner.selector);
-        factory.setVenueAccountBySig(address(vault), LIGHTER, bytes32(bytes20(attacker)), deadline, sig);
-        vm.expectRevert(AgentVaultFactory.BadSigner.selector);
-        factory.setVenueAccountBySig(address(vault), address(0xBEEF), acct, deadline, sig); // other venue
-        assertEq(vault.venueAccount(LIGHTER), bytes32(0), "nothing set");
-    }
-
-    function test_setVenueAccountBySig_rejects_expired_stranger_and_non_vault() public {
-        uint256 deadline = block.timestamp + 1 hours;
-        bytes32 acct = bytes32(bytes20(owner));
-        bytes memory sig = _sig(ownerPk, _venueDigest(address(vault), LIGHTER, acct, 0, deadline));
-        vm.warp(deadline + 1);
-        vm.expectRevert(AgentVaultFactory.Expired.selector);
-        factory.setVenueAccountBySig(address(vault), LIGHTER, acct, deadline, sig);
-
-        deadline = block.timestamp + 1 hours;
-        bytes memory strangerSig = _sig(0xBADBAD, _venueDigest(address(vault), LIGHTER, acct, 0, deadline));
-        vm.expectRevert(AgentVaultFactory.BadSigner.selector);
-        factory.setVenueAccountBySig(address(vault), LIGHTER, acct, deadline, strangerSig);
-
-        vm.expectRevert(AgentVaultFactory.NotVault.selector);
-        factory.setVenueAccountBySig(address(0xDEAD), LIGHTER, acct, deadline, strangerSig);
-    }
-
-    function test_setVenueAccount_direct_is_owner_only() public {
-        vm.prank(attacker);
-        vm.expectRevert();
-        vault.setVenueAccount(LIGHTER, bytes32(bytes20(attacker)));
-        vm.prank(agent);
-        vm.expectRevert();
-        vault.setVenueAccount(LIGHTER, bytes32(bytes20(agent)));
     }
 
     // ───────────────────────────── ECDSA through revokeBySig ─────────────────────────────
@@ -128,14 +67,14 @@ contract NegativeExternalsTest is AgentFixture {
 
         deadline = block.timestamp + 1 hours;
         bytes32 sh = keccak256(
-            abi.encode(factory.WITHDRAW_TYPEHASH(), address(vault), address(usdg), owner, 1e6, uint256(0), deadline)
+            abi.encode(factory.WITHDRAW_TYPEHASH(), address(vault), address(usdc), owner, 1e6, uint256(0), deadline)
         );
         sig = _sig(ownerPk, factory.digest(sh));
         vm.warp(deadline + 1);
         vm.expectRevert(AgentVaultFactory.Expired.selector);
-        factory.withdrawBySig(address(vault), address(usdg), owner, 1e6, deadline, sig);
+        factory.withdrawBySig(address(vault), address(usdc), owner, 1e6, deadline, sig);
         vm.expectRevert(AgentVaultFactory.NotVault.selector);
-        factory.withdrawBySig(address(0xDEAD), address(usdg), owner, 1e6, deadline, sig);
+        factory.withdrawBySig(address(0xDEAD), address(usdc), owner, 1e6, deadline, sig);
     }
 
     // ───────────────────────────── Owned2Step (registry and router) ─────────────────────────────
@@ -179,7 +118,7 @@ contract NegativeExternalsTest is AgentFixture {
 
     function test_owned2step_router() public {
         SubscriptionRouter r =
-            new SubscriptionRouter(safe, IERC20(address(usdg)), address(1), address(2), address(3), address(4));
+            new SubscriptionRouter(safe, IERC20(address(usdc)), address(1), address(2), address(3), address(4));
         _twoStep(Owned2Step(address(r)));
         vm.prank(safe);
         vm.expectRevert(Owned2Step.NotOwner.selector);
@@ -197,7 +136,7 @@ contract NegativeExternalsTest is AgentFixture {
         vm.expectRevert(Owned2Step.ZeroAddress.selector);
         new AgentRegistry(address(0), 2 days);
         vm.expectRevert(Owned2Step.ZeroAddress.selector);
-        new SubscriptionRouter(address(0), IERC20(address(usdg)), address(1), address(2), address(3), address(4));
+        new SubscriptionRouter(address(0), IERC20(address(usdc)), address(1), address(2), address(3), address(4));
     }
 
     // ───────────────────────────── registry: owner-only and timing on every setter ─────────────────────────────
@@ -205,7 +144,7 @@ contract NegativeExternalsTest is AgentFixture {
     function test_registry_owner_only_setters() public {
         vm.startPrank(attacker);
         vm.expectRevert(Owned2Step.NotOwner.selector);
-        registry.queueVenue(attacker);
+        registry.queueAdapter(attacker);
         vm.expectRevert(Owned2Step.NotOwner.selector);
         registry.queueDelay(2 days);
         vm.expectRevert(Owned2Step.NotOwner.selector);
@@ -213,20 +152,17 @@ contract NegativeExternalsTest is AgentFixture {
         vm.expectRevert(Owned2Step.NotOwner.selector);
         registry.removeAdapter(address(adapter));
         vm.expectRevert(Owned2Step.NotOwner.selector);
-        registry.removeVenue(address(venue));
+        registry.cancelQueuedAdapter(address(adapter));
         vm.stopPrank();
     }
 
     function test_registry_apply_too_early() public {
         vm.startPrank(safe);
         registry.queueAdapter(address(0xADA));
-        registry.queueVenue(address(0x7E9));
         registry.queueDelay(3 days);
         vm.stopPrank();
         vm.expectRevert(AgentRegistry.TooEarly.selector);
         registry.applyAdapter(address(0xADA));
-        vm.expectRevert(AgentRegistry.TooEarly.selector);
-        registry.applyVenue(address(0x7E9));
         vm.expectRevert(AgentRegistry.TooEarly.selector);
         registry.applyDelay();
         vm.prank(safe);
@@ -237,9 +173,9 @@ contract NegativeExternalsTest is AgentFixture {
     // The owner exit stays open through every one of these refusals.
     function test_owner_exit_open_after_refusals() public {
         test_ecdsa_rejects_bad_v();
-        uint256 before = usdg.balanceOf(owner);
+        uint256 before = usdc.balanceOf(owner);
         vm.prank(owner);
-        vault.withdraw(address(usdg), owner, 1e6);
-        assertEq(usdg.balanceOf(owner), before + 1e6, "withdraw works");
+        vault.withdraw(address(usdc), owner, 1e6);
+        assertEq(usdc.balanceOf(owner), before + 1e6, "withdraw works");
     }
 }

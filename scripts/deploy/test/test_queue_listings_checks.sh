@@ -19,15 +19,21 @@ grep -q "^STOP: asset .*pendingAsset() read failed" "$WORK/e" || fail "wrong sto
 [ ! -f "$OUT_DIR/31337/queue-batch.json" ] || fail "a batch was written"
 ok "RPC error on pendingAsset(): $(grep STOP "$WORK/e")"
 
-# 2. queue and execute, then change the file: the pending TSLA config differs -> refused, no batch
+# 2. queue and execute, then change the file: the pending WHYPE config names another (working) price source ->
+#    refused, no batch
 /bin/bash "$D_DIR/queue-listings.sh" 31337 "$RPC" > /dev/null || fail "queue"
 exec_batch 31337 "$LOCAL_SAFE"
-jedit "$LISTINGS_DIR/31337.json" '.assets[1].maxStale = 3600'
+ART="$CONTRACTS/out/MockPriceSource.sol/MockPriceSource.json"
+INIT="$("$JQ" -r '.bytecode.object' "$ART")$("$CAST" abi-encode 'f(string,uint32)' 'WHYPE / USD 2' 86400 | sed 's/^0x//')"
+impersonate "$ANVIL_ACCOUNT0"
+SRC2="$("$CAST" send --unlocked --from "$ANVIL_ACCOUNT0" --rpc-url "$RPC" --create "$INIT" --json | "$JQ" -r .contractAddress)"
+send_as "$ANVIL_ACCOUNT0" "$SRC2" 'pushNow(int256)' 2500000000 || fail "second source price"
+jedit "$LISTINGS_DIR/31337.json" ".assets[1].source = \"$SRC2\""
 if /bin/bash "$D_DIR/queue-listings.sh" 31337 "$RPC" > "$WORK/p" 2>&1; then fail "a differing pending config was not refused"; fi
-grep -q "^REFUSED asset TSLA: pending as" "$WORK/p" && grep -q "^STOP: 1 pending item(s) differ" "$WORK/p" || fail "refusal: $(cat "$WORK/p")"
+grep -q "^REFUSED asset WHYPE: pending as" "$WORK/p" && grep -q "^STOP: 1 pending item(s) differ" "$WORK/p" || fail "refusal: $(cat "$WORK/p")"
 [ ! -f "$OUT_DIR/31337/queue-batch.json" ] || fail "a batch was written"
 ok "pending config differs from the file: refused"
-jedit "$LISTINGS_DIR/31337.json" '.assets[1].maxStale = 93600'
+jedit "$LISTINGS_DIR/31337.json" '.assets[1].source = "@MockWHYPESource"'
 
 # 3. the open book has a different reporter than the file -> DIFFERS
 jedit "$LISTINGS_DIR/31337.json" '.book.reporter = "0x00000000000000000000000000000000000c0ffe"'

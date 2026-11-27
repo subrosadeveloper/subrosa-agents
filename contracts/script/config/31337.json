@@ -1,7 +1,7 @@
 {
   "chainId": 31337,
   "safe": "0x00000000000000000000000000000000005AFE01",
-  "usdg": "0x0000000000000000000000000000000000000000",
+  "usdc": "0x0000000000000000000000000000000000000000",
   "mocks": true,
   "payees": {
     "ops": "0x0000000000000000000000000000000000000001",
@@ -15,7 +15,5 @@
   "allowanceHolder": "0x000000000000000000000000000000000000C0D3",
   "lifiDiamond": "0x0000000000000000000000000000000000000000",
   "lifiSelectors": [],
-  "arcusBridgeVault": "0x000000000000000000000000000000000000C0D5",
-  "lighter": "0x000000000000000000000000000000000000C0D4",
-  "_note": "local anvil only: venue/router fields are inert stand-in addresses (never called); mocks=true deploys MockUSDG, MockTSLA and its feed"
+  "_note": "local anvil only: router fields are inert stand-in addresses (never called); mocks=true deploys MockUSDC, a WHYPE stand-in and its mock price source"
 }

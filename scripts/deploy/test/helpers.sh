@@ -16,7 +16,7 @@ DEPLOY_DIR="$SUBROSA_DEPLOYMENTS_DIR"
 OUT_DIR="$SUBROSA_OUT_DIR"
 ANVIL_PID=""
 RPC=""
-FORK_URL="${RHC_RPC_URL:-https://rpc.mainnet.chain.robinhood.com}"
+FORK_URL="${ELYSIUM_RPC_URL:-https://rpc.elysium.kinetiq.xyz}"
 
 cleanup() {
   if [ -n "$ANVIL_PID" ]; then kill "$ANVIL_PID" 2>/dev/null || true; wait "$ANVIL_PID" 2>/dev/null || true; fi
@@ -41,7 +41,7 @@ free_port() {
 }
 
 # start_anvil <chainId>            plain local chain
-# start_anvil fork                 Robinhood Chain mainnet fork (FORK_URL)
+# start_anvil fork                 Elysium mainnet fork (FORK_URL)
 start_anvil() {
   local port i
   port="$(free_port)"
@@ -67,7 +67,7 @@ start_anvil() {
 nonce() { "$CAST" nonce "$1" --rpc-url "$RPC"; }
 blocknum() { "$CAST" block-number --rpc-url "$RPC"; }
 
-# a fresh funded, impersonated address (never one of anvil's default keys: those are swept on 4663)
+# a fresh funded, impersonated address (never one of anvil's default keys: public keys get swept on real chains)
 new_actor() {
   local a
   a="$("$CAST" to-check-sum-address "0x$(openssl rand -hex 20)")"

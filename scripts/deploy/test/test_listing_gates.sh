@@ -1,60 +1,64 @@
 #!/bin/bash
-# queue-listings.sh checks its gates instead of trusting free text. On a local anvil answering chain 4663, with a
-# stand-in Stock Token and feeds: a verifiedBy that is not "<who> <date> <https link>", a token whose symbol() is not
-# the listing's, a feed whose description only contains the symbol, stock values outside the bounds, and a forkProof
-# that is not an existing test (or does not pass when run) are each refused with no batch.
+# queue-listings.sh checks its gates instead of trusting free text. On a local anvil answering chain 99901 with a
+# stand-in USDC: USDC at a fixed 1 USD and 6 decimals is the one listing W1 accepts (D45); a priced asset is refused
+# for a bad verifiedBy ("<who> <date> <https link>"), a token whose symbol() is not the listing's, and, with all of
+# that right, by the W1 rule itself; USDC at other decimals or priced is refused; a file naming venues is refused
+# (D48). On a plain local chain (31337, no W1 rule) the price-source gates refuse a priced asset with no source, a
+# source with no code and a fixed asset that names a source. Every refusal writes no batch.
 . "$(cd "$(dirname "$0")" && pwd -P)/helpers.sh"
-start_anvil 4663
+start_anvil 99901
 use_test_config
 SAFE="$(new_actor)"; DEP="$(new_actor)"
-fill_owner_fields 4663 "$SAFE"
-echo 4663 | SUBROSA_ARM=4663 SUBROSA_SENDER="$DEP" /bin/bash "$D_DIR/deploy.sh" 4663 "$RPC" > "$WORK/d" 2>&1 || fail "deploy: $(tail -3 "$WORK/d")"
-mk() { ( cd "$CONTRACTS" && "$FORGE" create "$1" --unlocked --from "$DEP" --rpc-url "$RPC" --broadcast --constructor-args "$2" 2>/dev/null | sed -n 's/^Deployed to: //p' ); }
-TSLA="$(mk src/mocks/MockStock.sol:MockStock TSLA)"; XTSLA="$(mk src/mocks/MockStock.sol:MockStock XTSLA)"
-FEED="$(mk src/mocks/MockAggregator.sol:MockAggregator "RHTSLA / USD")"; FEED2="$(mk src/mocks/MockAggregator.sol:MockAggregator "Robinhood TSLA / USD")"
-XFEED="$(mk src/mocks/MockAggregator.sol:MockAggregator "RHXTSLA / USD")"
-[ -n "$TSLA" ] && [ -n "$XTSLA" ] && [ -n "$FEED" ] && [ -n "$FEED2" ] && [ -n "$XFEED" ] || fail "stand-ins not deployed"
-GOOD="ops-desk 2026-11-20 https://data.chain.link/feeds/robinhood/mainnet/tsla-usd"
-V3="contracts/test/adapters/AdaptersFork.t.sol:test_fork_v3_roundtrip"
-cp "$LISTINGS_DIR/4663.json" "$WORK/base.json"
-# listing <jq edits>: one TSLA stock on the stand-ins, one adapter, then the edits under test
+fill_owner_fields 99901 "$SAFE"
+# mk <contract> [constructor args...] (--constructor-args takes every word after it, so it goes last)
+mk() { local c="$1"; shift; ( cd "$CONTRACTS" && "$FORGE" create "$c" --unlocked --from "$DEP" --rpc-url "$RPC" --broadcast ${1:+--constructor-args "$@"} 2>/dev/null | sed -n 's/^Deployed to: //p' ); }
+USDC="$(mk src/mocks/MockUSDC.sol:MockUSDC)"
+WHYPE="$(mk src/mocks/MockERC20.sol:MockERC20 "Wrapped HYPE" WHYPE 18)"
+SRC="$(mk src/mocks/MockPriceSource.sol:MockPriceSource "WHYPE / USD" 86400)"
+[ -n "$USDC" ] && [ -n "$WHYPE" ] && [ -n "$SRC" ] || fail "stand-ins not deployed"
+send_as "$DEP" "$SRC" 'pushNow(int256)' 2500000000 || fail "price"
+jedit "$CONFIG_DIR/99901.json" ".usdc = \"$USDC\""
+echo 99901 | SUBROSA_ARM=99901 SUBROSA_SENDER="$DEP" /bin/bash "$D_DIR/deploy.sh" 99901 "$RPC" > "$WORK/d" 2>&1 || fail "deploy: $(tail -3 "$WORK/d")"
+GOOD="ops-desk 2026-11-20 https://example.org/feeds/whype-usd"
+cp "$LISTINGS_DIR/99901.json" "$WORK/base.json"
+# listing <chain> <jq edits>: the committed W1 file (USDC on the stand-in), then the edits under test
 listing() {
-  "$JQ" --arg t "$TSLA" --arg f "$FEED" --arg v "$GOOD" --arg p "$V3" 'del(.stockSession) | .venues = [] | .book.reporter = ""
-    | .adapters = [{name:"UniswapV3Adapter", forkProof:$p}]
-    | .assets = [.assets[] | select(.symbol == "TSLA") | .token = $t | .feed = $f | .verifiedBy = $v]' "$WORK/base.json" > "$LISTINGS_DIR/4663.json"
-  [ -z "${1:-}" ] || jedit "$LISTINGS_DIR/4663.json" "$1"
+  "$JQ" --arg u "$USDC" '.assets[0].token = $u' "$WORK/base.json" > "$LISTINGS_DIR/$1.json"
+  [ -z "${2:-}" ] || jedit "$LISTINGS_DIR/$1.json" "$2"
 }
-refused() { # <label> <jq edits> <pattern>
-  listing "$2"
-  if /bin/bash "$D_DIR/queue-listings.sh" 4663 "$RPC" > "$WORK/q" 2>&1; then fail "$1: accepted ($(grep summary "$WORK/q"))"; fi
-  grep -q "$3" "$WORK/q" || fail "$1: wrong reason: $(grep STOP "$WORK/q" | head -1)"
-  [ ! -f "$OUT_DIR/4663/queue-batch.json" ] || fail "$1: a batch was written"
-  ok "$1: $(grep STOP "$WORK/q" | head -1 | cut -c1-110)"
-}
-accepted() { # <label> <jq edits>
-  listing "$2"
-  /bin/bash "$D_DIR/queue-listings.sh" 4663 "$RPC" > "$WORK/q" 2>&1 || fail "$1: $(grep STOP "$WORK/q" | head -1)"
-  grep -q 'summary: 0 skipped, 0 differ, 2 to queue' "$WORK/q" || fail "$1: $(grep summary "$WORK/q")"
-  ok "$1: accepted"
+PRICED="{symbol:\"WHYPE\", token:\"$WHYPE\", fixedUsd:false, decimals:18, source:\"$SRC\", verifiedBy:\"$GOOD\"}"
+refused() { # <chain> <label> <jq edits> <pattern>
+  listing "$1" "$3"
+  if /bin/bash "$D_DIR/queue-listings.sh" "$1" "$RPC" > "$WORK/q" 2>&1; then fail "$2: accepted ($(grep summary "$WORK/q"))"; fi
+  grep -q "$4" "$WORK/q" || fail "$2: wrong reason: $(grep STOP "$WORK/q" | head -1)"
+  [ ! -f "$OUT_DIR/$1/queue-batch.json" ] || fail "$2: a batch was written"
+  ok "$2: $(grep STOP "$WORK/q" | head -1 | cut -c1-110)"
 }
 
-accepted "a dated, linked verifiedBy on a matching token and feed" ''
-accepted "the other feed naming (Robinhood TSLA / USD)" ".assets[0].feed = \"$FEED2\""
-refused "verifiedBy empty" '.assets[0].verifiedBy = ""' "verifiedBy is empty"
-refused "verifiedBy free text" '.assets[0].verifiedBy = "checked, looks fine"' "verifiedBy must read"
-refused "verifiedBy without a link" '.assets[0].verifiedBy = "ops-desk 2026-11-20"' "verifiedBy must read"
-refused "verifiedBy dated in the future" '.assets[0].verifiedBy = "ops-desk 2099-01-01 https://data.chain.link/x"' "verifiedBy must read"
-refused "a token that calls itself XTSLA" ".assets[0].token = \"$XTSLA\"" "calls itself 'XTSLA'"
-refused "a feed that only contains the symbol" ".assets[0].feed = \"$XFEED\"" "describes 'RHXTSLA / USD'"
-refused "maxStale below an hour" '.assets[0].maxStale = 1800' "maxStale 1800 is outside"
-refused "maxStale above 26 hours" '.assets[0].maxStale = 604800' "maxStale 604800 is outside"
-refused "actionGuard below a day" '.assets[0].actionGuard = 3600' "actionGuard 3600 is below"
-refused "forkProof free text" '.adapters[0].forkProof = "tested on a fork, fine"' "is not <file under contracts/test>:<test name>"
-refused "forkProof naming a missing file" '.adapters[0].forkProof = "contracts/test/adapters/Nope.t.sol:test_fork_v3_roundtrip"' "does not exist"
-refused "forkProof naming a missing test" '.adapters[0].forkProof = "contracts/test/adapters/AdaptersFork.t.sol:test_fork_never_written"' "has no test named"
-# run for real: this plain chain has no pools, so the swap proof cannot pass here; a test that does pass is accepted
-export SUBROSA_FORK_PROOF=run
-refused "a forkProof that does not pass against this chain" '' "did not pass against this chain"
-accepted "a forkProof that passes when run" '.adapters[0].forkProof = "contracts/test/AgentRegistry.t.sol:test_adding_power_waits"'
-grep -q "fork proof UniswapV3Adapter: .* passed against this chain" "$WORK/q" || fail "no pass line"
+listing 99901 ''
+/bin/bash "$D_DIR/queue-listings.sh" 99901 "$RPC" > "$WORK/q" 2>&1 || fail "W1 file: $(grep STOP "$WORK/q" | head -1)"
+grep -q 'summary: 0 skipped, 0 differ, 1 to queue' "$WORK/q" || fail "W1 file: $(grep summary "$WORK/q")"
+grep -q 'queueAsset USDC' "$OUT_DIR/99901/queue-calls.txt" || fail "USDC not in the batch"
+rm -f "$OUT_DIR/99901/queue-batch.json"
+ok "W1 file: USDC fixed at 6 decimals, 1 call"
+
+refused 99901 "USDC at 18 decimals" '.assets[0].decimals = 18' "W1 on Elysium lists only USDC, fixedUsd, 6 decimals"
+refused 99901 "USDC priced by a source" ".assets[0].fixedUsd = false | .assets[0].source = \"$SRC\" | .assets[0].verifiedBy = \"$GOOD\"" "W1 on Elysium lists only USDC"
+refused 99901 "verifiedBy empty" ".assets += [$PRICED] | .assets[1].verifiedBy = \"\"" "verifiedBy is empty"
+refused 99901 "verifiedBy free text" ".assets += [$PRICED] | .assets[1].verifiedBy = \"checked, looks fine\"" "verifiedBy must read"
+refused 99901 "verifiedBy without a link" ".assets += [$PRICED] | .assets[1].verifiedBy = \"ops-desk 2026-11-20\"" "verifiedBy must read"
+refused 99901 "verifiedBy dated in the future" ".assets += [$PRICED] | .assets[1].verifiedBy = \"ops-desk 2099-01-01 https://example.org/x\"" "verifiedBy must read"
+refused 99901 "a token that calls itself USDC" ".assets += [$PRICED] | .assets[1].token = \"$USDC\"" "calls itself 'USDC'"
+refused 99901 "a priced asset with every gate met" ".assets += [$PRICED]" "asset WHYPE: W1 on Elysium lists only USDC"
+refused 99901 "a file that names venues" '.venues = []' "the registry has no venue list"
+
+# price-source gates, on a plain local chain (no W1 rule)
+kill "$ANVIL_PID"; wait "$ANVIL_PID" 2>/dev/null || true; ANVIL_PID=""
+start_anvil 31337
+/bin/bash "$D_DIR/deploy.sh" 31337 "$RPC" > "$WORK/d" 2>&1 || fail "local deploy: $(tail -3 "$WORK/d")"
+cp "$LISTINGS_DIR/31337.json" "$WORK/base.json"
+listing() { cp "$WORK/base.json" "$LISTINGS_DIR/$1.json"; [ -z "${2:-}" ] || jedit "$LISTINGS_DIR/$1.json" "$2"; }
+refused 31337 "a priced asset with no source" ".assets[1].source = \"$ZERO\"" "a priced asset needs a price source"
+refused 31337 "a source with no code" '.assets[1].source = "0x000000000000000000000000000000000000c0de"' "has no code"
+refused 31337 "a fixed asset naming a source" '.assets[0].source = "@MockWHYPESource"' "a fixed-price asset names no price source"
 pass

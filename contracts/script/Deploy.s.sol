@@ -9,12 +9,10 @@ import {UniswapV4Adapter} from "../src/adapters/UniswapV4Adapter.sol";
 import {UniswapV3Adapter} from "../src/adapters/UniswapV3Adapter.sol";
 import {ZeroExAdapter} from "../src/adapters/ZeroExAdapter.sol";
 import {LifiAdapter} from "../src/adapters/LifiAdapter.sol";
-import {LighterGateway} from "../src/gateways/LighterGateway.sol";
-import {ArcusGateway} from "../src/gateways/ArcusGateway.sol";
 import {AgentVault} from "../src/AgentVault.sol";
-import {MockUSDG} from "../src/mocks/MockUSDG.sol";
-import {MockStock} from "../src/mocks/MockStock.sol";
-import {MockAggregator} from "../src/mocks/MockAggregator.sol";
+import {MockUSDC} from "../src/mocks/MockUSDC.sol";
+import {MockERC20} from "../src/mocks/MockERC20.sol";
+import {MockPriceSource} from "../src/mocks/MockPriceSource.sol";
 
 /// @notice Cheatcodes this script uses (same address and signatures as forge-std's Vm; forge-std is not vendored).
 interface DeployVm {
@@ -36,7 +34,9 @@ interface DeployVm {
 
 /// @title  Deploy
 /// @notice Deploys every Subrosa contract that is not already live at its recorded address, in the order
-///         registry -> factory -> ReceiptBoard -> SubscriptionRouter -> adapters -> gateways. Owner roles go straight
+///         registry -> factory -> ReceiptBoard -> SubscriptionRouter -> adapters. There are no venue gateways in W1
+///         (D48: the user funds their HyperCore account directly); no price source is deployed (D45: no oracle on
+///         Elysium yet, so only fixed-USD USDC is listed). Owner roles go straight
 ///         to the Safe in the constructors: the deployer key never owns anything, at any point.
 ///         A stage is skipped only when the recorded address has code, its codehash equals the recorded one, AND the
 ///         recorded init-code digest equals keccak256(creation code of the current build ++ constructor arguments
@@ -161,21 +161,29 @@ contract Deploy {
         require(safe != address(0), "config: safe missing");
         uint64 delay = uint64(vm.parseJsonUint(cfg, ".registryDelaySecs"));
         bool mocks = vm.keyExistsJson(cfg, ".mocks") && vm.parseJsonBool(cfg, ".mocks");
-        address usdg = _cfgAddr("usdg");
+        bool testnetUsdc = vm.keyExistsJson(cfg, ".testnetUsdc") && vm.parseJsonBool(cfg, ".testnetUsdc");
+        require(!testnetUsdc || block.chainid == 99801, "testnetUsdc only on 99801");
+        address usdc = _cfgAddr("usdc");
 
         vm.startBroadcast();
 
-        // 0. local chain only: stand-in USDG, one Stock Token and its feed, so listings can be rehearsed on plain anvil
+        // 0. local chain only: stand-in USDC, one priced token and its price source, so both listing forms can be
+        //    rehearsed on plain anvil
         if (mocks) {
             require(block.chainid == 31337, "mocks only on 31337");
-            address m = _stage("MockUSDG", type(MockUSDG).creationCode);
-            if (usdg == address(0)) usdg = m;
-            bytes memory stInit = abi.encodePacked(type(MockStock).creationCode, abi.encode("TSLA"));
-            address s = _stage("MockTSLA", stInit);
-            if (lastFresh) MockStock(s).setMultiplier(1e18);
-            _stage("MockTSLAFeed", abi.encodePacked(type(MockAggregator).creationCode, abi.encode("RHTSLA / USD")));
+            address m = _stage("MockUSDC", type(MockUSDC).creationCode);
+            if (usdc == address(0)) usdc = m;
+            _stage("MockWHYPE", abi.encodePacked(type(MockERC20).creationCode, abi.encode("Wrapped HYPE", "WHYPE", 18)));
+            address src = _stage(
+                "MockWHYPESource",
+                abi.encodePacked(type(MockPriceSource).creationCode, abi.encode("WHYPE / USD", 1 days))
+            );
+            if (lastFresh) MockPriceSource(src).pushNow(25e8);
         }
-        require(usdg != address(0), "config: usdg missing");
+        // 0b. Elysium testnet only: USDC has no code there (docs/research/elysium-facts.md), so a stand-in MockUSDC
+        //     (6 decimals, symbol USDC, permit) is deployed when the config asks for it and names no usdc
+        if (testnetUsdc && usdc == address(0)) usdc = _stage("MockUSDC", type(MockUSDC).creationCode);
+        require(usdc != address(0), "config: usdc missing");
 
         // 1. registry, owned by the Safe from the constructor
         address reg =
@@ -202,7 +210,7 @@ contract Deploy {
                 type(SubscriptionRouter).creationCode,
                 abi.encode(
                     safe,
-                    usdg,
+                    usdc,
                     _cfgAddr("payees.ops"),
                     _cfgAddr("payees.treasury"),
                     _cfgAddr("payees.perks"),
@@ -217,10 +225,6 @@ contract Deploy {
         _adapter("UniswapV3Adapter", "swapRouter02");
         _adapter("ZeroExAdapter", "allowanceHolder");
         _adapter("LifiAdapter", "lifiDiamond");
-
-        // 6. venue gateways (ownerless). ArcusGateway is deployed but never queued (D29).
-        _gateway("LighterGateway", "lighter", usdg, fac);
-        _gateway("ArcusGateway", "arcusBridgeVault", usdg, fac);
 
         vm.stopBroadcast();
 
@@ -263,14 +267,5 @@ contract Deploy {
             require(raw[i].length == 4, "config: lifiSelectors entry is not 4 bytes");
             s[i] = bytes4(raw[i]);
         }
-    }
-
-    function _gateway(string memory name, string memory dep, address usdg, address fac) internal {
-        address target = _cfgAddr(dep);
-        if (target == address(0)) return _na(name, string.concat("config.", dep, " not set"));
-        bytes memory code = keccak256(bytes(name)) == keccak256("LighterGateway")
-            ? type(LighterGateway).creationCode
-            : type(ArcusGateway).creationCode;
-        _stage(name, abi.encodePacked(code, abi.encode(target, usdg, fac)));
     }
 }

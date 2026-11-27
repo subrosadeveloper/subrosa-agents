@@ -6,7 +6,11 @@
 # scripts/deploy/out/<chainId>/manifest-expected.txt and manifest-observed.txt, and prints one line per mismatch.
 # Items: runtime code of every recorded contract against the current build (immutables masked, then checked one
 # by one as links), recorded codehash, owners and pending owners, delays, links between contracts, immutables and
-# the payees. Exit 0 = every item matches; exit 1 = at least one mismatch (or a missing file).
+# the payees, and on Elysium (99901, 99801) the W1 listing rule: the registry lists no asset other than USDC at a
+# fixed 1 USD with 6 decimals, no adapter is listed or pending, the registry has no venue list (D45, D48), and the
+# listings file says the same. Exit 0 = every item matches; exit 1 = at least one mismatch (or a missing file).
+# SUBROSA_W1_CHAINS="<id> ..." adds chains to the W1 rule (the shell test uses it on a local chain); it never removes
+# 99901 or 99801.
 # Build from the commit that was deployed first (the deployments file names it in "commit").
 set -eu
 . "$(cd "$(dirname "$0")" && pwd -P)/lib.sh"
@@ -41,8 +45,8 @@ call() { "$CAST" call "$@" --rpc-url "$RPC" 2>/dev/null | awk '{print $1}'; }
 artifact_of() {
   case "$1" in
     AgentVaultImplementation) echo AgentVault ;;
-    MockTSLA) echo MockStock ;;
-    MockTSLAFeed) echo MockAggregator ;;
+    MockWHYPE) echo MockERC20 ;;
+    MockWHYPESource) echo MockPriceSource ;;
     *) echo "$1" ;;
   esac
 }
@@ -69,8 +73,8 @@ done
 REG="$(addr_of AgentRegistry)"; FAC="$(addr_of AgentVaultFactory)"; ROUTER="$(addr_of SubscriptionRouter)"
 [ -n "$REG" ] && [ -n "$FAC" ] && [ -n "$ROUTER" ] || die "deployments file lacks the registry, factory or router"
 SAFE="$(cfg safe)"
-USDG="$(cfg usdg)"
-if [ -z "$USDG" ] || [ "$(lower "$USDG")" = "$ZERO" ]; then USDG="$(addr_of MockUSDG)"; fi
+USDC="$(cfg usdc)"
+if [ -z "$USDC" ] || [ "$(lower "$USDC")" = "$ZERO" ]; then USDC="$(addr_of MockUSDC)"; fi
 
 # 2. owners and delays
 for c in AgentRegistry SubscriptionRouter; do
@@ -85,11 +89,11 @@ item "delay.SubscriptionRouter" "172800" "$(call "$ROUTER" "DELAY()(uint64)")"
 # 3. links and immutables
 item "link.AgentVaultFactory.registry" "$REG" "$(call "$FAC" "registry()(address)")"
 item "link.AgentVaultFactory.implementation" "$(addr_of AgentVaultImplementation)" "$(call "$FAC" "implementation()(address)")"
-item "link.SubscriptionRouter.usdg" "$USDG" "$(call "$ROUTER" "usdg()(address)")"
+item "link.SubscriptionRouter.usdc" "$USDC" "$(call "$ROUTER" "usdc()(address)")"
 for p in ops treasury perks burn; do
   item "payee.SubscriptionRouter.$p" "$(cfg "payees.$p")" "$(call "$ROUTER" "$p()(address)")"
 done
-# adapters and gateways: <Name> <getter> <config key>
+# adapters: <Name> <getter> <config key>
 while read -r name getter key; do
   a="$(addr_of "$name")"
   t="$(cfg "$key")"
@@ -104,16 +108,7 @@ UniswapV4Adapter poolManager poolManager
 UniswapV3Adapter router swapRouter02
 ZeroExAdapter allowanceHolder allowanceHolder
 LifiAdapter diamond lifiDiamond
-LighterGateway lighter lighter
-ArcusGateway bridge arcusBridgeVault
 EOF
-for g in LighterGateway ArcusGateway; do
-  a="$(addr_of "$g")"
-  if [ -n "$a" ]; then
-    item "link.$g.usdg" "$USDG" "$(call "$a" "usdg()(address)")"
-    item "link.$g.factory" "$(addr_of AgentVaultFactory)" "$(call "$a" "factory()(address)")"
-  fi
-done
 LIFI="$(addr_of LifiAdapter)"
 if [ -n "$LIFI" ]; then
   for s in $("$JQ" -r '.lifiSelectors[]?' "$CFG"); do
@@ -121,7 +116,48 @@ if [ -n "$LIFI" ]; then
   done
 fi
 
-# 4. compare
+# 4. W1 listing rule on Elysium (D45: no oracle, so USDC fixed only and no adapter; D48: no venue)
+W1=0
+case "$CHAIN" in 99901|99801) W1=1 ;; esac
+case " ${SUBROSA_W1_CHAINS:-} " in *" $CHAIN "*) W1=1 ;; esac
+if [ "$W1" = "1" ]; then
+  FROM="$(jget "$DEP" .blocks.AgentRegistry)"
+  [ -n "$FROM" ] || die "deployments file lacks blocks.AgentRegistry (needed to read the registry's listing events)"
+  # topics_of <event sig>: every address the registry ever emitted it for (first indexed topic), one per line
+  topics_of() {
+    local raw
+    raw="$("$CAST" logs --from-block "$FROM" --to-block latest --address "$REG" "$1" --json --rpc-url "$RPC")" || return 1
+    printf '%s' "$raw" | "$JQ" -r '.[].topics[1]' | sed 's/^0x000000000000000000000000/0x/' | tr 'A-F' 'a-f' | sort -u
+  }
+  tuple() { "$CAST" call "$REG" "asset(address)((bool,bool,uint8,address))" "$1" --rpc-url "$RPC" 2>/dev/null | tr -d ' '; }
+  USDC_L="$(lower "$USDC")"
+  logs_ok=yes
+  ASSETS="$(topics_of 'AssetSet(address)')" || logs_ok=no
+  ADAPTERS="$(topics_of 'AdapterSet(address,bool)')" || logs_ok=no
+  QUEUED="$(topics_of 'AdapterQueued(address,uint64)')" || logs_ok=no
+  item "w1.logs.AgentRegistry" "yes" "$logs_ok"
+  for t in $ASSETS; do
+    cur="$(lower "$(tuple "$t")")"
+    case "$cur" in "(false,"*) continue ;; esac # delisted: nothing to check
+    if [ "$t" = "$USDC_L" ]; then item "w1.asset.$t" "(true,true,6,$ZERO)" "$cur"
+    else item "w1.asset.$t" "not-listed(only-USDC-in-W1)" "$cur"; fi
+  done
+  for t in $ADAPTERS $QUEUED; do
+    item "w1.adapter.$t.listed" "false" "$(call "$REG" "isAdapter(address)(bool)" "$t")"
+    item "w1.adapter.$t.pending" "0" "$(call "$REG" "pendingAdapter(address)(uint64)" "$t")"
+  done
+  # the registry has no venue list: the old getter must not answer
+  v="$(call "$REG" "isVenue(address)(bool)" "$ZERO")"; [ -n "$v" ] || v=none
+  item "w1.venue.isVenue" "none" "$v"
+  LST="$LISTINGS_DIR/$CHAIN.json"
+  if [ -f "$LST" ]; then
+    item "w1.listings.venues" "absent" "$("$JQ" -r 'if has("venues") then "present" else "absent" end' "$LST")"
+    item "w1.listings.adapters" "0" "$("$JQ" -r '.adapters // [] | length' "$LST")"
+    item "w1.listings.assets" "USDC:true:6" "$("$JQ" -r '[.assets[] | "\(.symbol):\(.fixedUsd):\(.decimals)"] | join(",")' "$LST")"
+  fi
+fi
+
+# 5. compare
 bad=0; n=0
 while read -r k want; do
   n=$((n + 1))

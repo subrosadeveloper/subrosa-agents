@@ -1,7 +1,7 @@
 #!/bin/bash
 # doctor.sh [testnet|mainnet] [rpc-url]: read-only check of the project wallets. /bin/bash 3.2.
-#   testnet (default; board line 39): the wallets in the private testnet runbook, ~/.subrosa/testnet-keystores, 46630.
-#   mainnet (board line 50): the pack made by scripts/wallets/make-pack.sh, ~/.subrosa/mainnet-keystores, 4663.
+#   testnet (default; board line 39): the wallets in the private testnet runbook, ~/.subrosa/testnet-keystores, 99801.
+#   mainnet (board line 50): the pack made by scripts/wallets/make-pack.sh, ~/.subrosa/mainnet-keystores, 99901.
 # A lone rpc-url argument (the old form) means testnet.
 # For each role it checks: keystore present with mode 600, keystore dir mode 700, the address the keystore opens to
 # equals the listed address, and the balance on the chain. Password files are never opened by this script: cast opens
@@ -22,13 +22,13 @@ ROOT="$(cd "$HERE/../.." && pwd -P)"
 NET=testnet
 case "${1:-}" in testnet|mainnet) NET="$1"; shift ;; esac
 if [ "$NET" = mainnet ]; then
-  RPC="${1:-https://rpc.mainnet.chain.robinhood.com}"
-  CHAIN="${SUBROSA_CHAIN_ID:-4663}"
+  RPC="${1:-https://rpc.elysium.kinetiq.xyz}"
+  CHAIN="${SUBROSA_CHAIN_ID:-99901}"
   KSDIR="${SUBROSA_KEYSTORE_DIR:-$HOME/.subrosa/mainnet-keystores}"
   [ -n "${SUBROSA_WALLETS_ENV:-}" ] || SUBROSA_WALLETS_ENV="$KSDIR/addresses.env"
 else
-  RPC="${1:-https://rpc.testnet.chain.robinhood.com}"
-  CHAIN="${SUBROSA_CHAIN_ID:-46630}"
+  RPC="${1:-https://testnet-rpc.elysium.kinetiq.xyz}"
+  CHAIN="${SUBROSA_CHAIN_ID:-99801}"
   KSDIR="${SUBROSA_KEYSTORE_DIR:-$HOME/.subrosa/testnet-keystores}"
 fi
 RUNBOOK="${SUBROSA_WALLETS_RUNBOOK:-$ROOT/../docs/runbooks/testnet-wallets.md}"
@@ -98,7 +98,7 @@ while read -r role want; do
   fi
   if [ "$online" = "1" ]; then
     b="$("$CAST" balance "$want" --ether --rpc-url "$RPC" 2>/dev/null || echo '?')"
-    line="$line  balance $b ETH"
+    line="$line  balance $b HYPE"
     case "$b" in 0|0.0|0.000000000000000000|'?') warn=$((warn + 1)); line="$line (unfunded)" ;; esac
   fi
   [ "$fail_here" = "0" ] && say "  ok   $line"

@@ -6,9 +6,9 @@
 # Output: scripts/timelock/out/<chainId>/<UTC stamp>-<action>.json (+ .txt, one "to data # what" line). The Safe
 # signers import the JSON in the Safe app (Transaction Builder), check the "what" line, sign and execute.
 # Actions (NAME = a name in contracts/deployments/<chainId>.json, or an address):
-#   AgentRegistry  remove-adapter NAME | remove-venue NAME | delist-asset NAME        instant (a pause)
-#                  queue-adapter NAME  | queue-venue NAME                              apply after registry delay()
-#                  cancel-adapter NAME | cancel-venue NAME | cancel-asset NAME         drops a PENDING item only
+#   AgentRegistry  remove-adapter NAME | delist-asset NAME                            instant (a pause)
+#                  queue-adapter NAME                                                 apply after registry delay()
+#                  cancel-adapter NAME | cancel-asset NAME                            drops a PENDING item only
 #                  queue-delay SECONDS | cancel-delay                                  (queue-asset: queue-listings.sh)
 #   SubscriptionRouter  queue-plan ID PRICE_USD6 PERIOD_SECS | cancel-plan ID | deactivate-plan ID
 #                       queue-payees OPS TREASURY PERKS BURN | cancel-payees
@@ -31,29 +31,29 @@ reg_setup() { REG="$(need_live AgentRegistry)"; FROM="$(rd "$REG" 'owner()(addre
 router_setup() { ROUTER="$(need_live SubscriptionRouter)"; FROM="$(rd "$ROUTER" 'owner()(address)')"; }
 
 case "$ACTION" in
-  remove-adapter|remove-venue|delist-asset|queue-adapter|queue-venue|cancel-adapter|cancel-venue|cancel-asset)
+  remove-adapter|delist-asset|queue-adapter|cancel-adapter|cancel-asset)
     nargs $# 1; reg_setup
     A="$(addr_arg "$1")"
-    case "$ACTION" in *adapter) K=adapter ;; *venue) K=venue ;; *) K=asset ;; esac
+    case "$ACTION" in *adapter) K=adapter ;; *) K=asset ;; esac
     LIVE="$(reg_live "$K" "$A")"; ETA="$(reg_eta "$K" "$A")"
     TO="$REG"; ARGS="$A"
     case "$ACTION" in
       remove-*|delist-*)
         [ "$LIVE" = "true" ] || [ "$ETA" != "0" ] || done_already "$K $1 is not listed and nothing is pending"
-        if [ "$K" = "asset" ]; then SIG='delistAsset(address)'; elif [ "$K" = "adapter" ]; then SIG='removeAdapter(address)'; else SIG='removeVenue(address)'; fi
+        if [ "$K" = "asset" ]; then SIG='delistAsset(address)'; else SIG='removeAdapter(address)'; fi
         WHAT="PAUSE (instant): $K $1 off the registry" ;;
       queue-*)
         [ "$K" != "asset" ] || die "assets are queued from the listings file: scripts/deploy/queue-listings.sh"
         [ "$LIVE" != "true" ] || done_already "$K $1 is already live"
         [ "$ETA" = "0" ] || done_already "$K $1 is already queued, ready $(both_times "$ETA")"
-        [ "$1" != "ArcusGateway" ] || die "ArcusGateway is never queued by a script (D29)"
-        if [ "$K" = "adapter" ]; then SIG='queueAdapter(address)'; else SIG='queueVenue(address)'; fi
+        case "$CHAIN" in 99901|99801) die "no adapter is queued on Elysium in W1 (D45: no oracle to bound a swap)" ;; esac
+        SIG='queueAdapter(address)'
         READY=$((NOW + $(rd "$REG" 'delay()(uint64)')))
         WHAT="QUEUE: $K $1 (applies after the registry delay)" ;;
       cancel-*)
         [ "$ETA" != "0" ] || done_already "$K $1 has nothing pending"
         [ "$LIVE" != "true" ] || die "$K $1 is LIVE: the only cancel call also removes it (that is a pause: use remove-$K / delist-asset)"
-        if [ "$K" = "asset" ]; then SIG='delistAsset(address)'; elif [ "$K" = "adapter" ]; then SIG='removeAdapter(address)'; else SIG='removeVenue(address)'; fi
+        if [ "$K" = "asset" ]; then SIG='delistAsset(address)'; else SIG='removeAdapter(address)'; fi
         WHAT="CANCEL: pending $K $1 (it is not live)" ;;
     esac ;;
   queue-delay)
@@ -72,7 +72,7 @@ case "$ACTION" in
     nargs $# 3; router_setup
     TO="$ROUTER"; SIG='queuePlan(uint8,(uint96,uint32,bool))'; ARGS="$1 ($2,$3,true)"
     [ "$(plan_eta "$1")" = "0" ] || done_already "plan $1 already has a queued change, ready $(both_times "$(plan_eta "$1")")"
-    READY=$((NOW + 172800)); WHAT="QUEUE: plan $1 = $2 USDG-units per $3 s (applies after DELAY, 2 days)" ;;
+    READY=$((NOW + 172800)); WHAT="QUEUE: plan $1 = $2 USDC-units per $3 s (applies after DELAY, 2 days)" ;;
   cancel-plan)
     nargs $# 1; router_setup
     [ "$(plan_eta "$1")" != "0" ] || done_already "plan $1 has nothing queued"

@@ -23,5 +23,6 @@ regexes = [
   '''^0xd0601CE157Db5bdC3162BbaC2a2C8aF5320D9EEC$''', # contracts/script/listings/4663.json
   '''^0xe93237C50D904957Cf27E7B1133b510C669c2e74$''', # contracts/script/listings/4663.json
   '''^0xec262a75e413fAfD0dF80480274532C79D42da09$''', # contracts/script/listings/4663.json
+  '''^0xb47c4C8F73F009CC0C0d3f92B388d13E293F0B65$''', # contracts/script/listings/99901.json (Elysium USDC)
   '''^6e5c17a758468e25c09869e2ce624cc47cabd9252d931c902feb2da749c35ba3$''', # app/test/fixtures/arcus/key-cannot-withdraw.json, app/test/fixtures/arcus/live-order.json
 ]

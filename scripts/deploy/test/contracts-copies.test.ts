@@ -34,8 +34,8 @@ describe("contracts copies", () => {
 
   test("a file whose chainId disagrees with its name is refused", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "subrosa-copies-"));
-    fs.writeFileSync(path.join(dir, "4663.json"), JSON.stringify({ chainId: 46630, addresses: {} }));
-    expect(() => render(dir)).toThrow("names chain 46630");
+    fs.writeFileSync(path.join(dir, "99901.json"), JSON.stringify({ chainId: 99801, addresses: {} }));
+    expect(() => render(dir)).toThrow("names chain 99801");
     fs.rmSync(dir, { recursive: true, force: true });
   });
 });

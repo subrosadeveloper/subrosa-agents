@@ -16,7 +16,7 @@ run || fail "clean set failed: $(cat "$WORK/doctor.log")"
 ok "two keystores pass, addresses match"
 SUBROSA_KEYSTORE_DIR="$KS" SUBROSA_WALLETS_ENV="$WORK/wallets.env" /bin/bash "$D_DIR/doctor.sh" testnet http://127.0.0.1:1 > "$WORK/doctor.log" 2>&1 \
   || fail "explicit testnet argument failed: $(cat "$WORK/doctor.log")"
-grep -q '== testnet wallets (chain 46630): 2 roles' "$WORK/doctor.log" || fail "testnet header"
+grep -q '== testnet wallets (chain 99801): 2 roles' "$WORK/doctor.log" || fail "testnet header"
 ok "doctor.sh testnet <rpc> equals the old doctor.sh <rpc>"
 chmod 644 "$KS/subrosa-testnet-beta.password"
 run && fail "a 644 password file passed"

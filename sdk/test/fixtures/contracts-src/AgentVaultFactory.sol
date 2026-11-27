@@ -24,12 +24,11 @@ contract AgentVaultFactory is EIP712 {
     bytes32 public constant OPEN_TYPEHASH = keccak256(
         "Open(address owner,bytes32 salt,Policy policy,uint256 nonce,uint256 deadline)Policy(address agent,uint64 agentUntil,uint64 dayCapUsd6,uint64 maxTradeUsd6,uint16 maxSlippageBps)"
     );
-    bytes32 public constant WITHDRAW_TYPEHASH = keccak256(
-        "Withdraw(address vault,address token,address to,uint256 amount,uint256 nonce,uint256 deadline)"
-    );
+    bytes32 public constant WITHDRAW_TYPEHASH =
+        keccak256("Withdraw(address vault,address token,address to,uint256 amount,uint256 nonce,uint256 deadline)");
     bytes32 public constant REVOKE_TYPEHASH = keccak256("Revoke(address vault,uint256 nonce,uint256 deadline)");
-    bytes32 public constant VENUE_TYPEHASH =
-        keccak256("VenueAccount(address vault,address venue,bytes32 account,uint256 nonce,uint256 deadline)");
+    bytes32 public constant BIND_TYPEHASH =
+        keccak256("BindHyperCore(address vault,address hlAccount,address registrar,uint256 nonce,uint256 deadline)");
 
     bytes32 public constant SET_POLICY_TYPEHASH = keccak256(
         "SetPolicy(address vault,Policy policy,uint256 nonce,uint256 deadline)Policy(address agent,uint64 agentUntil,uint64 dayCapUsd6,uint64 maxTradeUsd6,uint16 maxSlippageBps)"
@@ -68,9 +67,10 @@ contract AgentVaultFactory is EIP712 {
     }
 
     function policyHash(Policy calldata p) public pure returns (bytes32) {
-        return keccak256(
-            abi.encode(POLICY_TYPEHASH, p.agent, p.agentUntil, p.dayCapUsd6, p.maxTradeUsd6, p.maxSlippageBps)
-        );
+        return
+            keccak256(
+                abi.encode(POLICY_TYPEHASH, p.agent, p.agentUntil, p.dayCapUsd6, p.maxTradeUsd6, p.maxSlippageBps)
+            );
     }
 
     function vaultOf(address owner, bytes32 salt) public view returns (address predicted) {
@@ -106,29 +106,33 @@ contract AgentVaultFactory is EIP712 {
         AgentVault(vault).revoke();
     }
 
-    function setVenueAccountBySig(address vault, address venue, bytes32 account, uint256 deadline, bytes calldata sig)
-        external
-    {
-        address owner = _ownerOf(vault);
-        _check(
-            owner,
-            keccak256(abi.encode(VENUE_TYPEHASH, vault, venue, account, nonces[owner]++, deadline)),
-            deadline,
-            sig
-        );
-        AgentVault(vault).setVenueAccount(venue, account);
-    }
-
     /// @notice Owner-signed policy change any relayer can submit: rotate the agent key, extend or shorten its
     ///         expiry, change the caps. Same power as AgentVault.setPolicy, nothing more; the whole policy is bound
     ///         by the signature.
     function setPolicyBySig(address vault, Policy calldata p, uint256 deadline, bytes calldata sig) external {
         address owner = _ownerOf(vault);
         bytes32 ph = policyHash(p);
-        _check(
-            owner, keccak256(abi.encode(SET_POLICY_TYPEHASH, vault, ph, nonces[owner]++, deadline)), deadline, sig
-        );
+        _check(owner, keccak256(abi.encode(SET_POLICY_TYPEHASH, vault, ph, nonces[owner]++, deadline)), deadline, sig);
         AgentVault(vault).setPolicy(p);
+    }
+
+    /// @notice Owner-signed HyperCore binding any relayer can submit (D47). Same power as
+    ///         AgentVault.bindHyperCoreAccount, nothing more; (0, 0) clears it.
+    function bindHyperCoreAccountBySig(
+        address vault,
+        address hlAccount,
+        address registrar,
+        uint256 deadline,
+        bytes calldata sig
+    ) external {
+        address owner = _ownerOf(vault);
+        _check(
+            owner,
+            keccak256(abi.encode(BIND_TYPEHASH, vault, hlAccount, registrar, nonces[owner]++, deadline)),
+            deadline,
+            sig
+        );
+        AgentVault(vault).bindHyperCoreAccount(hlAccount, registrar);
     }
 
     /// @notice The caller burns their current nonce: any action they signed with it and have not yet seen

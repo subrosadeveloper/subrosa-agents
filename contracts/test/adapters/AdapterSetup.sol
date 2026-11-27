@@ -51,13 +51,13 @@ abstract contract AdapterSetup is AgentFixture {
 
         address[4] memory venues = [address(pm), address(router), address(settler), address(diamond)];
         for (uint256 i; i < 4; i++) {
-            usdg.mint(venues[i], 1_000_000e6);
+            usdc.mint(venues[i], 1_000_000e6);
             tsla.mint(venues[i], 10_000e18);
-            _setRate(venues[i], address(usdg), address(tsla), 25e26); //  $400 TSLA
-            _setRate(venues[i], address(tsla), address(usdg), 400e6);
+            _setRate(venues[i], address(usdc), address(tsla), 25e26); //  $400 TSLA
+            _setRate(venues[i], address(tsla), address(usdc), 400e6);
         }
 
-        settler.sync(address(usdg));
+        settler.sync(address(usdc));
         settler.sync(address(tsla));
 
         vm.startPrank(safe);

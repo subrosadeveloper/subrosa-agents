@@ -1,68 +1,51 @@
-# Shared Robinhood Chain fork rehearsal (sourced by test_fork_rehearsal.sh and test_fork_exit_after_delist_all.sh).
-# deploy.sh x2 -> committed listings refused (verifiedBy empty) -> queue-listings.sh x2 -> the Safe (impersonated)
-# executes the batch -> queue again (nothing) -> apply waits -> +2 days -> apply x2 -> openBySig vault ->
-# agent swaps 25 USDG -> TSLA through the V4 adapter. Every sender is a fresh random address: anvil's default
-# accounts carry EIP-7702 sweepers on 4663.
-USDG=0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168
-TSLA=0x322F0929c4625eD5bAd873c95208D54E1c003b2d
-SPY=0x117cc2133c37B721F49dE2A7a74833232B3B4C0C
-TSLA_FEED=0x4A1166a659A55625345e9515b32adECea5547C38
-arm() { echo 4663 | SUBROSA_ARM=4663 SUBROSA_SENDER="$DEP" /bin/bash "$D_DIR/$1" 4663 "$RPC"; }
+# Shared Elysium mainnet fork rehearsal (sourced by test_fork_rehearsal.sh and test_fork_exit_after_delist_all.sh).
+# deploy.sh x2 (the second all skip, 0 tx; each ends with check-deploy and its W1 rule) -> queue-listings.sh x2 on the
+# committed W1 listings (USDC fixed only: one queueAsset) -> the Safe (impersonated) executes the batch -> queue again
+# (nothing) -> apply waits -> +2 days -> apply x2 -> openBySig vault -> the vault gets real bridged USDC (minted by
+# the token's own L2 gateway, impersonated) -> the agent cannot swap (no adapter is listed in W1, D45). Every sender
+# is a fresh random address.
+USDC=0xb47c4C8F73F009CC0C0d3f92B388d13E293F0B65 # docs/research/elysium-facts.md 3.1
+arm() { echo 99901 | SUBROSA_ARM=99901 SUBROSA_SENDER="$DEP" /bin/bash "$D_DIR/$1" 99901 "$RPC"; }
 
 fork_rehearse() {
   start_anvil fork
-  [ "$("$CAST" chain-id --rpc-url "$RPC")" = "4663" ] || fail "fork is not 4663"
+  [ "$("$CAST" chain-id --rpc-url "$RPC")" = "99901" ] || fail "fork is not 99901"
   use_test_config
   SAFE="$(new_actor)"; DEP="$(new_actor)"
-  fill_owner_fields 4663 "$SAFE"
+  fill_owner_fields 99901 "$SAFE"
 
   arm deploy.sh > "$WORK/d1" 2>&1 || fail "deploy 1: $(tail -3 "$WORK/d1")"
+  grep -q '^final check: all [0-9]* items match' "$WORK/d1" || fail "deploy 1: no final check line"
   n1="$(nonce "$DEP")"; d1="$(grep -c ': deploy' "$WORK/d1")"
   arm deploy.sh > "$WORK/d2" 2>&1 || fail "deploy 2: $(tail -3 "$WORK/d2")"
   [ "$(nonce "$DEP")" = "$n1" ] && [ "$(grep -c ': skip' "$WORK/d2")" = "$d1" ] && ! grep -q ': deploy' "$WORK/d2" \
     || fail "deploy run 2 was not all skip / 0 tx"
-  ok "fork deploy.sh twice: run 1 deployed $d1, run 2 skipped $d1 with 0 transactions"
+  ok "fork deploy.sh twice: run 1 deployed $d1, run 2 skipped $d1 with 0 transactions; check-deploy (W1) passed"
 
-  # the committed 4663 listings are refused until verifiedBy is filled (owner item)
-  if /bin/bash "$D_DIR/queue-listings.sh" 4663 "$RPC" > "$WORK/q0" 2>&1; then fail "committed listings accepted with empty verifiedBy"; fi
-  grep -q 'STOP: asset TSLA: verifiedBy is empty' "$WORK/q0" || fail "$(cat "$WORK/q0")"
-  ok "committed listings/4663.json: TSLA refused while verifiedBy is empty"
-
-  # rehearsal listing: USDG, SPY on its real feed, TSLA on a mock feed seeded with the live answer after the 2-day wait
-  # (a fork cannot move the real feed, and 2 days on it would make it stale)
-  MOCK_FEED="$(cd "$CONTRACTS" && "$FORGE" create src/mocks/MockAggregator.sol:MockAggregator --unlocked --from "$DEP" \
-    --rpc-url "$RPC" --broadcast --constructor-args "RHTSLA / USD" 2>/dev/null | sed -n 's/^Deployed to: //p')"
-  [ -n "$MOCK_FEED" ] || fail "mock feed not deployed"
-  REPORTER="$(new_actor)"
-  # fork-only: no weekly closed window, so the flow gives the same result on any day of the week (the window is
-  # covered by contracts/test/StaleHours.t.sol and queued in test_adapter_without_fork_proof_refused.sh)
-  jedit "$LISTINGS_DIR/4663.json" 'del(.stockSession)'
-  jedit "$LISTINGS_DIR/4663.json" "(.assets |= map(select(.symbol == \"USDG\" or .symbol == \"TSLA\" or .symbol == \"SPY\")))
-    | (.assets[] |= (if .symbol == \"TSLA\" then .feed = \"$MOCK_FEED\" | .verifiedBy = \"rehearsal 2026-11-25 https://example.invalid/feed\" elif .symbol == \"SPY\" then .verifiedBy = \"rehearsal 2026-11-25 https://example.invalid/feed\" else . end))
-    | .book.reporter = \"$REPORTER\" | .book.attestation = \"0x$(printf 'ab%.0s' $(seq 1 32))\""
-  /bin/bash "$D_DIR/queue-listings.sh" 4663 "$RPC" > "$WORK/q1" 2>&1 || fail "queue 1: $(cat "$WORK/q1")"
-  cp "$OUT_DIR/4663/queue-calls.txt" "$WORK/calls1"
-  /bin/bash "$D_DIR/queue-listings.sh" 4663 "$RPC" > "$WORK/q2" 2>&1 || fail "queue 2"
-  cmp -s "$WORK/calls1" "$OUT_DIR/4663/queue-calls.txt" || fail "queue re-run changed the batch"
-  grep -q 'summary: 0 skipped, 0 differ, 7 to queue' "$WORK/q1" || fail "$(cat "$WORK/q1")"
-  ok "fork queue-listings twice: same 7-call batch (3 assets, 2 adapters, 1 venue, openBook)"
-  exec_batch 4663 "$SAFE"
-  /bin/bash "$D_DIR/queue-listings.sh" 4663 "$RPC" > "$WORK/q3" 2>&1 || fail "queue 3"
+  /bin/bash "$D_DIR/queue-listings.sh" 99901 "$RPC" > "$WORK/q1" 2>&1 || fail "queue 1: $(cat "$WORK/q1")"
+  cp "$OUT_DIR/99901/queue-calls.txt" "$WORK/calls1"
+  /bin/bash "$D_DIR/queue-listings.sh" 99901 "$RPC" > "$WORK/q2" 2>&1 || fail "queue 2"
+  cmp -s "$WORK/calls1" "$OUT_DIR/99901/queue-calls.txt" || fail "queue re-run changed the batch"
+  grep -q 'summary: 0 skipped, 0 differ, 1 to queue' "$WORK/q1" || fail "$(cat "$WORK/q1")"
+  grep -q "queueAsset USDC $USDC" "$WORK/calls1" || fail "the batch does not queue the bridged USDC"
+  ok "fork queue-listings twice: same 1-call batch (queueAsset USDC, fixed 1 USD, 6 decimals)"
+  exec_batch 99901 "$SAFE"
+  /bin/bash "$D_DIR/queue-listings.sh" 99901 "$RPC" > "$WORK/q3" 2>&1 || fail "queue 3"
   grep -q 'batch: nothing to queue' "$WORK/q3" || fail "after execution: $(cat "$WORK/q3")"
-  /bin/bash "$D_DIR/apply-listings.sh" 4663 "$RPC" > "$WORK/a0" 2>&1 || fail "apply early"
-  grep -q 'done: nothing due (6 waiting)' "$WORK/a0" || fail "$(cat "$WORK/a0")"
-  ok "Safe executed the batch; queue re-run: nothing; apply before eta: 6 waiting"
+  /bin/bash "$D_DIR/apply-listings.sh" 99901 "$RPC" > "$WORK/a0" 2>&1 || fail "apply early"
+  grep -q 'done: nothing due (1 waiting)' "$WORK/a0" || fail "$(cat "$WORK/a0")"
+  ok "Safe executed the batch; queue re-run: nothing; apply before eta: 1 waiting"
 
   warp 172800
-  ans="$("$CAST" call "$TSLA_FEED" 'latestRoundData()(uint80,int256,uint256,uint256,uint80)' --rpc-url "$RPC" | sed -n 2p | awk '{print $1}')"
-  send_as "$DEP" "$MOCK_FEED" 'pushNow(int256)' "$ans"
   arm apply-listings.sh > "$WORK/a1" 2>&1 || fail "apply: $(cat "$WORK/a1")"
-  grep -q 'done: 6 applied, 0 waiting' "$WORK/a1" || fail "$(cat "$WORK/a1")"
+  grep -q 'done: 1 applied, 0 waiting' "$WORK/a1" || fail "$(cat "$WORK/a1")"
   arm apply-listings.sh > "$WORK/a2" 2>&1 || fail "apply 2"
   grep -q 'done: nothing due (0 waiting)' "$WORK/a2" || fail "apply re-run: $(cat "$WORK/a2")"
-  ok "+2 days: apply-listings applied 6; re-run: nothing due"
+  ok "+2 days: apply-listings applied 1; re-run: nothing due"
+  /bin/bash "$D_DIR/check-deploy.sh" 99901 "$RPC" > "$WORK/c1" 2>&1 || fail "check after listing: $(grep MISMATCH "$WORK/c1" | head -2)"
+  ok "check-deploy with USDC listed: $(tail -1 "$WORK/c1")"
 
-  REG="$(deployed_addr 4663 AgentRegistry)"; FAC="$(deployed_addr 4663 AgentVaultFactory)"; V4="$(deployed_addr 4663 UniswapV4Adapter)"
+  REG="$(deployed_addr 99901 AgentRegistry)"; FAC="$(deployed_addr 99901 AgentVaultFactory)"; V3="$(deployed_addr 99901 UniswapV3Adapter)"
   OWNER_PK="0x$(openssl rand -hex 32)"
   OWNER="$("$CAST" wallet address --private-key "$OWNER_PK")"
   AGENT="$(new_actor)"; RELAYER="$(new_actor)"
@@ -80,12 +63,10 @@ fork_rehearse() {
     || fail "openBySig"
   VAULT="$("$CAST" call "$FAC" 'vaultOf(address,bytes32)(address)' "$OWNER" "$SALT" --rpc-url "$RPC")"
   [ "$("$CAST" codesize "$VAULT" --rpc-url "$RPC")" != "0" ] || fail "vault not opened"
-  slot="$("$CAST" index address "$VAULT" 1)"
-  "$CAST" rpc anvil_setStorageAt "$USDG" "$slot" "$("$CAST" to-uint256 25000000)" --rpc-url "$RPC" >/dev/null
-  [ "$(cnum "$USDG" 'balanceOf(address)(uint256)' "$VAULT" --rpc-url "$RPC")" = "25000000" ] || fail "vault not funded"
-  DATA="$("$CAST" abi-encode 'f((address,address,uint24,int24,address))' "($TSLA,$USDG,3000,60,$ZERO)")"
-  send_as "$AGENT" "$VAULT" 'swap(address,address,address,uint256,bytes)' "$V4" "$USDG" "$TSLA" 25000000 "$DATA" || fail "swap reverted"
-  GOT="$(cnum "$TSLA" 'balanceOf(address)(uint256)' "$VAULT" --rpc-url "$RPC")"
-  [ "$GOT" != "0" ] && [ "$(cnum "$USDG" 'balanceOf(address)(uint256)' "$VAULT" --rpc-url "$RPC")" = "0" ] || fail "swap moved nothing"
-  ok "vault opened by openBySig; agent swapped 25 USDG -> $GOT TSLA wei through UniswapV4Adapter"
+  GW="$("$CAST" call "$USDC" 'l2Gateway()(address)' --rpc-url "$RPC")"
+  impersonate "$GW"
+  send_as "$GW" "$USDC" 'bridgeMint(address,uint256)' "$VAULT" 25000000 || fail "gateway mint"
+  [ "$(cnum "$USDC" 'balanceOf(address)(uint256)' "$VAULT" --rpc-url "$RPC")" = "25000000" ] || fail "vault not funded"
+  if send_as "$AGENT" "$VAULT" 'swap(address,address,address,uint256,bytes)' "$V3" "$USDC" "$USDC" 1000000 0x 2>/dev/null; then fail "agent swapped with no adapter listed"; fi
+  ok "vault opened by openBySig and holds 25 USDC (bridged token); the agent cannot swap in W1 (no adapter listed)"
 }

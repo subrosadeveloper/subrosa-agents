@@ -6,25 +6,23 @@ import {vmx} from "../utils/VmExt.sol";
 import {AgentRegistry} from "../../src/AgentRegistry.sol";
 import {AgentVault} from "../../src/AgentVault.sol";
 import {Policy} from "../../src/libraries/AgentTypes.sol";
-import {MockUSDG} from "../../src/mocks/MockUSDG.sol";
-import {MockStock} from "../../src/mocks/MockStock.sol";
-import {MockAggregator} from "../../src/mocks/MockAggregator.sol";
+import {MockUSDC} from "../../src/mocks/MockUSDC.sol";
+import {MockERC20} from "../../src/mocks/MockERC20.sol";
+import {MockPriceSource} from "../../src/mocks/MockPriceSource.sol";
 import {MockSwapAdapter} from "../../src/mocks/MockSwapAdapter.sol";
-import {MockVenueGateway} from "../../src/mocks/MockVenueGateway.sol";
 
-/// @notice Drives the vault through random agent swaps, venue funding, day rollovers, policy changes, feed
-///         updates, delistings, corporate-action schedules and revokes. Ghost state records every successful
+/// @notice Drives the vault through random agent swaps, day rollovers, policy changes, feed
+///         updates, delistings, prices going stale, HyperCore binds and revokes. Ghost state records every successful
 ///         agent action and checks it against the policy in force at that moment.
 contract VaultHandler {
     AgentVault public vault;
     AgentRegistry public registry;
-    MockUSDG public usdg;
-    MockStock public nvda;
-    MockStock public tsla;
-    MockAggregator public nvdaFeed;
-    MockAggregator public tslaFeed;
+    MockUSDC public usdc;
+    MockERC20 public nvda;
+    MockERC20 public tsla;
+    MockPriceSource public nvdaFeed;
+    MockPriceSource public tslaFeed;
     MockSwapAdapter public adapter;
-    MockVenueGateway public venue;
     address public agent;
     address public owner;
     address public safe;
@@ -37,27 +35,26 @@ contract VaultHandler {
     struct Deps {
         AgentVault vault;
         AgentRegistry registry;
-        MockUSDG usdg;
-        MockStock nvda;
-        MockStock tsla;
-        MockAggregator nvdaFeed;
-        MockAggregator tslaFeed;
+        MockUSDC usdc;
+        MockERC20 nvda;
+        MockERC20 tsla;
+        MockPriceSource nvdaFeed;
+        MockPriceSource tslaFeed;
         MockSwapAdapter adapter;
-        MockVenueGateway venue;
         address agent;
         address owner;
         address safe;
     }
 
     constructor(Deps memory d) {
-        (vault, registry, usdg, nvda, tsla) = (d.vault, d.registry, d.usdg, d.nvda, d.tsla);
-        (nvdaFeed, tslaFeed, adapter, venue) = (d.nvdaFeed, d.tslaFeed, d.adapter, d.venue);
+        (vault, registry, usdc, nvda, tsla) = (d.vault, d.registry, d.usdc, d.nvda, d.tsla);
+        (nvdaFeed, tslaFeed, adapter) = (d.nvdaFeed, d.tslaFeed, d.adapter);
         (agent, owner, safe) = (d.agent, d.owner, d.safe);
     }
 
     function _token(uint256 i) internal view returns (address) {
         i = i % 3;
-        return i == 0 ? address(usdg) : i == 1 ? address(nvda) : address(tsla);
+        return i == 0 ? address(usdc) : i == 1 ? address(nvda) : address(tsla);
     }
 
     function _record(uint256 usd6) internal {
@@ -71,7 +68,7 @@ contract VaultHandler {
 
     /// Size an action in USD around the policy limits (up to 1.5x maxTrade), so some pass and some must fail.
     function _size(address t, uint256 seed) internal view returns (uint256 amount, uint256 usd6) {
-        uint256 bal = MockUSDG(t).balanceOf(address(vault));
+        uint256 bal = MockUSDC(t).balanceOf(address(vault));
         if (bal == 0) return (0, 0);
         (,,, uint64 maxTrade,) = vault.policy();
         try registry.amountForUsd6(t, 1 + (seed % (uint256(maxTrade) * 3 / 2 + 1))) returns (uint256 a) {
@@ -93,16 +90,6 @@ contract VaultHandler {
         if (amount == 0) return;
         vmx.prank(agent);
         try vault.swap(address(adapter), tin, tout, amount, "") {
-            _record(usd6);
-        } catch {}
-    }
-
-    function fundVenue(uint256 idx, uint256 seed) external {
-        address t = _token(idx);
-        (uint256 amount, uint256 usd6) = _size(t, seed);
-        if (amount == 0) return;
-        vmx.prank(agent);
-        try vault.fundVenue(address(venue), t, amount) {
             _record(usd6);
         } catch {}
     }
@@ -132,6 +119,13 @@ contract VaultHandler {
         vault.revoke();
     }
 
+    /// The owner binds, rebinds or clears the HyperCore account at random (store-only: must never move funds).
+    function bind(uint160 who, uint8 dice) external {
+        vmx.prank(owner);
+        if (dice % 4 == 0) vault.bindHyperCoreAccount(address(0), address(0));
+        else vault.bindHyperCoreAccount(address(who | 1), address(who | 2));
+    }
+
     function delist(uint256 idx, uint8 dice) external {
         if (dice % 8 != 0) return;
         vmx.prank(safe);
@@ -144,17 +138,18 @@ contract VaultHandler {
         registry.removeAdapter(address(adapter));
     }
 
-    function scheduleSplit(uint256 m, uint256 inSecs) external {
-        tsla.schedule(1e18 + (m % 9e18), block.timestamp + (inSecs % 3 days));
+    /// The source's last TSLA price is pushed back by up to 2 days: often past its 26 h bound, so trades stop.
+    function staleFeed(uint256 age) external {
+        tslaFeed.push(400e8, block.timestamp - (age % 2 days));
     }
 
     function ownerDeposits(uint256 amount) external {
-        usdg.mint(address(vault), amount % 100_000e6);
+        usdc.mint(address(vault), amount % 100_000e6);
     }
 
     function ownerWithdrawsSome(uint256 idx, uint256 amount) external {
         address t = _token(idx);
-        uint256 bal = MockUSDG(t).balanceOf(address(vault));
+        uint256 bal = MockUSDC(t).balanceOf(address(vault));
         if (bal == 0) return;
         vmx.prank(owner);
         vault.withdraw(t, owner, amount % (bal + 1));
@@ -168,13 +163,11 @@ contract AgentVaultInvariantTest is AgentFixture {
 
     function setUp() public override {
         super.setUp();
-        vm.prank(owner);
-        vault.setVenueAccount(address(venue), ACCT);
-        adapter.setRate(address(tsla), address(usdg), 400e6);
+        adapter.setRate(address(tsla), address(usdc), 400e6);
         adapter.setRate(address(nvda), address(tsla), 5e17);
         adapter.setRate(address(tsla), address(nvda), 2e18);
         handler = new VaultHandler(
-            VaultHandler.Deps(vault, registry, usdg, nvda, tsla, nvdaFeed, tslaFeed, adapter, venue, agent, owner, safe)
+            VaultHandler.Deps(vault, registry, usdc, nvda, tsla, nvdaFeed, tslaFeed, adapter, agent, owner, safe)
         );
     }
 
@@ -195,6 +188,12 @@ contract AgentVaultInvariantTest is AgentFixture {
         }
     }
 
+    /// @notice The HyperCore binding is always whole (both set or both zero).
+    function invariant_binding_is_whole() public view {
+        (address a, address r) = vault.hyperCoreBinding();
+        assertTrue((a == address(0)) == (r == address(0)), "half binding");
+    }
+
     // ─────────────────────────────── R7 ───────────────────────────────
 
     /// @notice Whatever state the handler reached, the owner can withdraw the full balance of every token the
@@ -209,15 +208,15 @@ contract AgentVaultInvariantTest is AgentFixture {
 
     function probeExit() external {
         require(msg.sender == address(this));
-        address[3] memory toks = [address(usdg), address(nvda), address(tsla)];
+        address[3] memory toks = [address(usdc), address(nvda), address(tsla)];
         bool ok = true;
         for (uint256 i; i < 3; i++) {
-            uint256 bal = MockUSDG(toks[i]).balanceOf(address(vault));
-            uint256 before = MockUSDG(toks[i]).balanceOf(owner);
+            uint256 bal = MockUSDC(toks[i]).balanceOf(address(vault));
+            uint256 before = MockUSDC(toks[i]).balanceOf(owner);
             vm.prank(owner);
             try vault.withdraw(toks[i], owner, type(uint256).max) {
-                if (MockUSDG(toks[i]).balanceOf(owner) - before != bal) ok = false;
-                if (MockUSDG(toks[i]).balanceOf(address(vault)) != 0) ok = false;
+                if (MockUSDC(toks[i]).balanceOf(owner) - before != bal) ok = false;
+                if (MockUSDC(toks[i]).balanceOf(address(vault)) != 0) ok = false;
             } catch {
                 ok = false;
             }

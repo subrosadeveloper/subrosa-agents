@@ -8,6 +8,7 @@ import {AgentRegistry} from "../src/AgentRegistry.sol";
 import {Policy, Asset} from "../src/libraries/AgentTypes.sol";
 import {IERC20} from "../src/interfaces/IERC20.sol";
 import {MockSwapAdapter} from "../src/mocks/MockSwapAdapter.sol";
+import {MockPriceSource} from "../src/mocks/MockPriceSource.sol";
 
 contract AgentVaultTest is AgentFixture {
     // ───────────────────────────── factory ─────────────────────────────
@@ -16,11 +17,11 @@ contract AgentVaultTest is AgentFixture {
         bytes32 salt = keccak256("strategy-2");
         address predicted = factory.vaultOf(owner, salt);
         assertEq(predicted.code.length, 0, "not yet deployed");
-        usdg.mint(predicted, 1e6); // counterfactual funding
+        usdc.mint(predicted, 1e6); // counterfactual funding
         vm.prank(owner);
         address v = factory.open(salt, _policy());
         assertEq(v, predicted, "address");
-        assertEq(usdg.balanceOf(v), 1e6, "pre-funded balance kept");
+        assertEq(usdc.balanceOf(v), 1e6, "pre-funded balance kept");
         assertEq(AgentVault(v).owner(), owner, "owner");
     }
 
@@ -77,19 +78,19 @@ contract AgentVaultTest is AgentFixture {
 
     function test_agent_swaps_within_policy() public {
         vm.prank(agent);
-        uint256 got = vault.swap(address(adapter), address(usdg), address(nvda), 1_000e6, "");
-        assertEq(got, 5e18, "1000 USDG -> 5 NVDA at $200");
-        assertEq(usdg.balanceOf(address(vault)), 19_000e6, "spent");
-        assertEq(usdg.allowance(address(vault), address(adapter)), 0, "approval reset");
+        uint256 got = vault.swap(address(adapter), address(usdc), address(nvda), 1_000e6, "");
+        assertEq(got, 5e18, "1000 USDC -> 5 NVDA at $200");
+        assertEq(usdc.balanceOf(address(vault)), 19_000e6, "spent");
+        assertEq(usdc.allowance(address(vault), address(adapter)), 0, "approval reset");
         assertEq(vault.headroomUsd6(), 9_000e6, "headroom");
     }
 
-    function test_round_trip_back_to_usdg() public {
+    function test_round_trip_back_to_usdc() public {
         vm.prank(agent);
-        vault.swap(address(adapter), address(usdg), address(nvda), 1_000e6, "");
+        vault.swap(address(adapter), address(usdc), address(nvda), 1_000e6, "");
         vm.prank(agent);
-        uint256 back = vault.swap(address(adapter), address(nvda), address(usdg), 5e18, "");
-        assertEq(back, 1_000e6, "back to USDG");
+        uint256 back = vault.swap(address(adapter), address(nvda), address(usdc), 5e18, "");
+        assertEq(back, 1_000e6, "back to USDC");
         assertEq(vault.headroomUsd6(), 8_000e6, "both legs count");
     }
 
@@ -97,98 +98,91 @@ contract AgentVaultTest is AgentFixture {
         adapter.setMode(MockSwapAdapter.Mode.Underpay);
         vm.prank(agent);
         vm.expectRevert(AgentVault.Slippage.selector);
-        vault.swap(address(adapter), address(usdg), address(nvda), 1_000e6, "");
+        vault.swap(address(adapter), address(usdc), address(nvda), 1_000e6, "");
         // a quote 1% worse passes, 1.01% worse fails (slippage 100 bps)
         adapter.setMode(MockSwapAdapter.Mode.Honest);
-        adapter.setRate(address(usdg), address(nvda), 495e25); // exactly -1%
+        adapter.setRate(address(usdc), address(nvda), 495e25); // exactly -1%
         vm.prank(agent);
-        vault.swap(address(adapter), address(usdg), address(nvda), 1_000e6, "");
-        adapter.setRate(address(usdg), address(nvda), 4949e24); // -1.02%
+        vault.swap(address(adapter), address(usdc), address(nvda), 1_000e6, "");
+        adapter.setRate(address(usdc), address(nvda), 4949e24); // -1.02%
         vm.prank(agent);
         vm.expectRevert(AgentVault.Slippage.selector);
-        vault.swap(address(adapter), address(usdg), address(nvda), 1_000e6, "");
+        vault.swap(address(adapter), address(usdc), address(nvda), 1_000e6, "");
     }
 
     function test_oracle_moves_floor_not_agent() public {
         nvdaFeed.pushNow(100e8); // NVDA halves on the oracle; the old 5e27 adapter rate now underpays 2x
         vm.prank(agent);
         vm.expectRevert(AgentVault.Slippage.selector);
-        vault.swap(address(adapter), address(usdg), address(nvda), 1_000e6, "");
+        vault.swap(address(adapter), address(usdc), address(nvda), 1_000e6, "");
     }
 
     function test_partial_pull_is_fine_but_counted_on_actual() public {
         adapter.setMode(MockSwapAdapter.Mode.PullLess);
         vm.prank(agent);
         vm.expectRevert(AgentVault.Slippage.selector); // got half the minOut for the declared input
-        vault.swap(address(adapter), address(usdg), address(nvda), 1_000e6, "");
+        vault.swap(address(adapter), address(usdc), address(nvda), 1_000e6, "");
     }
 
     function test_trade_and_day_caps() public {
         vm.prank(agent);
         vm.expectRevert(AgentVault.TradeTooLarge.selector);
-        vault.swap(address(adapter), address(usdg), address(nvda), 5_001e6, "");
+        vault.swap(address(adapter), address(usdc), address(nvda), 5_001e6, "");
         vm.prank(agent);
-        vault.swap(address(adapter), address(usdg), address(nvda), 5_000e6, "");
+        vault.swap(address(adapter), address(usdc), address(nvda), 5_000e6, "");
         vm.prank(agent);
-        vault.swap(address(adapter), address(usdg), address(nvda), 5_000e6, "");
+        vault.swap(address(adapter), address(usdc), address(nvda), 5_000e6, "");
         vm.prank(agent);
         vm.expectRevert(AgentVault.DayCapHit.selector);
-        vault.swap(address(adapter), address(usdg), address(nvda), 1e6, "");
+        vault.swap(address(adapter), address(usdc), address(nvda), 1e6, "");
         // the cap is a rolling one: the spend leaves the window 24 to 27 hours later
         vm.warp(block.timestamp + 27 hours);
         nvdaFeed.pushNow(200e8);
         vm.prank(agent);
-        vault.swap(address(adapter), address(usdg), address(nvda), 1_000e6, "");
+        vault.swap(address(adapter), address(usdc), address(nvda), 1_000e6, "");
     }
 
     function test_only_live_agent() public {
         vm.prank(attacker);
         vm.expectRevert(AgentVault.NotAgent.selector);
-        vault.swap(address(adapter), address(usdg), address(nvda), 1e6, "");
+        vault.swap(address(adapter), address(usdc), address(nvda), 1e6, "");
         vm.prank(owner); // the owner is not the agent either
         vm.expectRevert(AgentVault.NotAgent.selector);
-        vault.swap(address(adapter), address(usdg), address(nvda), 1e6, "");
+        vault.swap(address(adapter), address(usdc), address(nvda), 1e6, "");
         vm.warp(block.timestamp + 31 days);
         nvdaFeed.pushNow(200e8);
         vm.prank(agent);
         vm.expectRevert(AgentVault.AgentExpired.selector);
-        vault.swap(address(adapter), address(usdg), address(nvda), 1e6, "");
+        vault.swap(address(adapter), address(usdc), address(nvda), 1e6, "");
     }
 
     function test_unlisted_adapter_or_token() public {
         MockSwapAdapter rogue = new MockSwapAdapter();
         vm.prank(agent);
         vm.expectRevert(AgentVault.NotAdapter.selector);
-        vault.swap(address(rogue), address(usdg), address(nvda), 1e6, "");
+        vault.swap(address(rogue), address(usdc), address(nvda), 1e6, "");
         vm.prank(agent);
         vm.expectRevert(AgentRegistry.NotListed.selector);
-        vault.swap(address(adapter), address(usdg), address(rogue), 1e6, "");
+        vault.swap(address(adapter), address(usdc), address(rogue), 1e6, "");
     }
 
-    function test_stale_feed_stops_stock_trading() public {
-        vm.warp(block.timestamp + 27 hours); // weekend-style gap on a 24/5 feed
+    function test_stale_price_stops_trading() public {
+        vm.warp(block.timestamp + 27 hours); // the source's last price is older than its 26 h bound
         vm.prank(agent);
-        vm.expectRevert(AgentRegistry.Stale.selector);
-        vault.swap(address(adapter), address(usdg), address(nvda), 1e6, "");
-    }
-
-    function test_corporate_action_window_blocks_trading() public {
-        nvda.schedule(2e18, block.timestamp + 12 hours); // 2:1 split tomorrow morning
-        vm.prank(agent);
-        vm.expectRevert(AgentRegistry.CorporateAction.selector);
-        vault.swap(address(adapter), address(usdg), address(nvda), 1e6, "");
+        vm.expectRevert(MockPriceSource.Stale.selector);
+        vault.swap(address(adapter), address(usdc), address(nvda), 1e6, "");
     }
 
     function test_adapter_cannot_reenter_or_steal() public {
         adapter.setMode(MockSwapAdapter.Mode.Reenter);
         vm.prank(agent);
         vm.expectRevert();
-        vault.swap(address(adapter), address(usdg), address(nvda), 1e6, "");
+        vault.swap(address(adapter), address(usdc), address(nvda), 1e6, "");
         adapter.setMode(MockSwapAdapter.Mode.Steal);
         vm.prank(agent);
         vm.expectRevert();
-        vault.swap(address(adapter), address(usdg), address(nvda), 1e6, "");
-        assertEq(usdg.balanceOf(address(vault)), 20_000e6, "untouched");
+        vault.swap(address(adapter), address(usdc), address(nvda), 1e6, "");
+        assertEq(usdc.balanceOf(address(vault)), 20_000e6, "untouched");
     }
 
     function test_registry_removal_is_instant() public {
@@ -196,41 +190,58 @@ contract AgentVaultTest is AgentFixture {
         registry.removeAdapter(address(adapter));
         vm.prank(agent);
         vm.expectRevert(AgentVault.NotAdapter.selector);
-        vault.swap(address(adapter), address(usdg), address(nvda), 1e6, "");
+        vault.swap(address(adapter), address(usdc), address(nvda), 1e6, "");
     }
 
-    // ───────────────────────────── venue funding ─────────────────────────────
+    // ───────────────────────────── no margin route (D48) ─────────────────────────────
 
-    function test_venue_funding_only_to_owner_account() public {
-        vm.prank(agent);
-        vm.expectRevert(AgentVault.NoVenueAccount.selector);
-        vault.fundVenue(address(venue), address(usdg), 1_000e6);
-        vm.prank(agent); // agent cannot set the destination
-        vm.expectRevert(AgentVault.NotOwner.selector);
-        vault.setVenueAccount(address(venue), bytes32(uint256(0xBAD)));
-        vm.prank(owner);
-        vault.setVenueAccount(address(venue), ACCT);
-        vm.prank(agent);
-        vault.fundVenue(address(venue), address(usdg), 1_000e6);
-        assertEq(venue.credited(ACCT, address(usdg)), 1_000e6, "credited to owner account");
-        assertEq(vault.headroomUsd6(), 9_000e6, "counts toward day cap");
-    }
-
-    function test_venue_greedy_gateway_reverts() public {
-        vm.prank(owner);
-        vault.setVenueAccount(address(venue), ACCT);
-        venue.setGreedy(true);
-        vm.prank(agent);
-        vm.expectRevert();
-        vault.fundVenue(address(venue), address(usdg), 1_000e6);
-    }
-
-    function test_unlisted_venue() public {
-        vm.prank(owner);
-        vault.setVenueAccount(address(0x1234), ACCT);
-        vm.prank(agent);
-        vm.expectRevert(AgentVault.NotVenue.selector);
-        vault.fundVenue(address(0x1234), address(usdg), 1e6);
+    /// @dev W1 routes no margin: the owner funds their HyperCore account directly. The old venue path (fundVenue,
+    ///      setVenueAccount, the signed form and the registry's venue list) is gone from the bytecode, so neither the
+    ///      agent nor the owner nor the Safe can reach it, and the agent's only call that moves funds is swap.
+    function test_no_venue_route_in_bytecode() public {
+        bytes[4] memory vaultCalls = [
+            abi.encodeWithSignature("fundVenue(address,address,uint256)", address(0x7E9), address(usdc), 1e6),
+            abi.encodeWithSignature("setVenueAccount(address,bytes32)", address(0x7E9), ACCT),
+            abi.encodeWithSignature("venueAccount(address)", address(0x7E9)),
+            abi.encodeWithSignature("deposit(address,uint256,bytes32)", address(usdc), 1e6, ACCT)
+        ];
+        address[3] memory callers = [agent, owner, safe];
+        for (uint256 i; i < vaultCalls.length; i++) {
+            for (uint256 k; k < callers.length; k++) {
+                vm.prank(callers[k]);
+                (bool ok,) = address(vault).call(vaultCalls[i]);
+                assertFalse(ok, "vault still answers a venue call");
+            }
+        }
+        bytes[6] memory regCalls = [
+            abi.encodeWithSignature("queueVenue(address)", address(0x7E9)),
+            abi.encodeWithSignature("applyVenue(address)", address(0x7E9)),
+            abi.encodeWithSignature("removeVenue(address)", address(0x7E9)),
+            abi.encodeWithSignature("cancelQueuedVenue(address)", address(0x7E9)),
+            abi.encodeWithSignature("isVenue(address)", address(0x7E9)),
+            abi.encodeWithSignature("pendingVenue(address)", address(0x7E9))
+        ];
+        for (uint256 i; i < regCalls.length; i++) {
+            vm.prank(safe);
+            (bool ok,) = address(registry).call(regCalls[i]);
+            assertFalse(ok, "registry still answers a venue call");
+        }
+        bytes[2] memory facCalls = [
+            abi.encodeWithSignature(
+                "setVenueAccountBySig(address,address,bytes32,uint256,bytes)",
+                address(vault),
+                address(0x7E9),
+                ACCT,
+                block.timestamp,
+                hex""
+            ),
+            abi.encodeWithSignature("VENUE_TYPEHASH()")
+        ];
+        for (uint256 i; i < facCalls.length; i++) {
+            (bool ok,) = address(factory).call(facCalls[i]);
+            assertFalse(ok, "factory still answers a venue call");
+        }
+        assertEq(usdc.balanceOf(address(vault)), 20_000e6, "nothing moved");
     }
 
     // ───────────────────────────── exit is never gated ─────────────────────────────
@@ -238,19 +249,19 @@ contract AgentVaultTest is AgentFixture {
     function test_owner_withdraws_anytime_agent_never() public {
         vm.prank(agent);
         vm.expectRevert(AgentVault.NotOwner.selector);
-        vault.withdraw(address(usdg), agent, 1);
+        vault.withdraw(address(usdc), agent, 1);
         vm.prank(safe); // brand Safe has no path either
         vm.expectRevert(AgentVault.NotOwner.selector);
-        vault.withdraw(address(usdg), safe, 1);
+        vault.withdraw(address(usdc), safe, 1);
         // registry delists everything and feeds die: exit still works
         vm.startPrank(safe);
-        registry.delistAsset(address(usdg));
+        registry.delistAsset(address(usdc));
         registry.removeAdapter(address(adapter));
         vm.stopPrank();
         vm.warp(block.timestamp + 365 days);
         vm.prank(owner);
-        vault.withdraw(address(usdg), owner, type(uint256).max);
-        assertEq(usdg.balanceOf(owner), 20_000e6, "full exit");
+        vault.withdraw(address(usdc), owner, type(uint256).max);
+        assertEq(usdc.balanceOf(owner), 20_000e6, "full exit");
     }
 
     function test_revoke_kills_agent() public {
@@ -259,40 +270,52 @@ contract AgentVaultTest is AgentFixture {
         assertFalse(vault.agentLive(), "dead");
         vm.prank(agent);
         vm.expectRevert(AgentVault.NotAgent.selector);
-        vault.swap(address(adapter), address(usdg), address(nvda), 1e6, "");
+        vault.swap(address(adapter), address(usdc), address(nvda), 1e6, "");
     }
 
     function test_withdrawBySig_and_replay() public {
         uint256 deadline = block.timestamp + 1 hours;
         bytes32 sh = keccak256(
             abi.encode(
-                factory.WITHDRAW_TYPEHASH(), address(vault), address(usdg), owner, 500e6, factory.nonces(owner), deadline
+                factory.WITHDRAW_TYPEHASH(),
+                address(vault),
+                address(usdc),
+                owner,
+                500e6,
+                factory.nonces(owner),
+                deadline
             )
         );
         bytes memory sig = _sig(ownerPk, factory.digest(sh));
         vm.prank(relayer);
-        factory.withdrawBySig(address(vault), address(usdg), owner, 500e6, deadline, sig);
-        assertEq(usdg.balanceOf(owner), 500e6, "relayed exit");
+        factory.withdrawBySig(address(vault), address(usdc), owner, 500e6, deadline, sig);
+        assertEq(usdc.balanceOf(owner), 500e6, "relayed exit");
         vm.prank(relayer);
         vm.expectRevert(AgentVaultFactory.BadSigner.selector); // nonce moved on
-        factory.withdrawBySig(address(vault), address(usdg), owner, 500e6, deadline, sig);
+        factory.withdrawBySig(address(vault), address(usdc), owner, 500e6, deadline, sig);
     }
 
     function test_withdrawBySig_cannot_redirect() public {
         uint256 deadline = block.timestamp + 1 hours;
         bytes32 sh = keccak256(
             abi.encode(
-                factory.WITHDRAW_TYPEHASH(), address(vault), address(usdg), owner, 500e6, factory.nonces(owner), deadline
+                factory.WITHDRAW_TYPEHASH(),
+                address(vault),
+                address(usdc),
+                owner,
+                500e6,
+                factory.nonces(owner),
+                deadline
             )
         );
         bytes memory sig = _sig(ownerPk, factory.digest(sh));
         vm.prank(relayer);
         vm.expectRevert(AgentVaultFactory.BadSigner.selector);
-        factory.withdrawBySig(address(vault), address(usdg), relayer, 500e6, deadline, sig);
+        factory.withdrawBySig(address(vault), address(usdc), relayer, 500e6, deadline, sig);
         vm.warp(deadline + 1);
         vm.prank(relayer);
         vm.expectRevert(AgentVaultFactory.Expired.selector);
-        factory.withdrawBySig(address(vault), address(usdg), owner, 500e6, deadline, sig);
+        factory.withdrawBySig(address(vault), address(usdc), owner, 500e6, deadline, sig);
     }
 
     function test_revokeBySig() public {
@@ -325,13 +348,12 @@ contract AgentVaultTest is AgentFixture {
         uint256 moved;
         for (uint256 i; i < 3; ++i) {
             vm.prank(agent);
-            (bool ok,) = address(vault).call(
-                abi.encodeCall(AgentVault.swap, (address(adapter), address(usdg), address(nvda), sizes[i], ""))
-            );
+            (bool ok,) = address(vault)
+                .call(abi.encodeCall(AgentVault.swap, (address(adapter), address(usdc), address(nvda), sizes[i], "")));
             if (ok) moved += sizes[i];
         }
         assertTrue(moved <= 10_000e6, "cap held");
-        assertEq(20_000e6 - usdg.balanceOf(address(vault)), moved, "accounting");
+        assertEq(20_000e6 - usdc.balanceOf(address(vault)), moved, "accounting");
     }
 
     function test_day_cap_rolls_and_cannot_double_at_midnight() public {
@@ -340,35 +362,35 @@ contract AgentVaultTest is AgentFixture {
         vm.warp(midnight - 1 minutes);
         nvdaFeed.pushNow(200e8);
         vm.startPrank(agent);
-        vault.swap(address(adapter), address(usdg), address(nvda), 5_000e6, "");
-        vault.swap(address(adapter), address(usdg), address(nvda), 5_000e6, "");
+        vault.swap(address(adapter), address(usdc), address(nvda), 5_000e6, "");
+        vault.swap(address(adapter), address(usdc), address(nvda), 5_000e6, "");
         vm.stopPrank();
         assertEq(vault.headroomUsd6(), 0, "cap used");
         vm.warp(midnight + 1 minutes);
         assertEq(vault.headroomUsd6(), 0, "no fresh allowance at midnight");
         vm.prank(agent);
         vm.expectRevert(AgentVault.DayCapHit.selector);
-        vault.swap(address(adapter), address(usdg), address(nvda), 1e6, "");
+        vault.swap(address(adapter), address(usdc), address(nvda), 1e6, "");
 
         // still held one second short of 24 hours after the spend
         vm.warp(midnight - 1 minutes + 1 days - 1);
         nvdaFeed.pushNow(200e8);
         vm.prank(agent);
         vm.expectRevert(AgentVault.DayCapHit.selector);
-        vault.swap(address(adapter), address(usdg), address(nvda), 1e6, "");
+        vault.swap(address(adapter), address(usdc), address(nvda), 1e6, "");
         // and free again once the spend's bucket has left the window (27 hours at most)
         vm.warp(midnight - 1 minutes + 27 hours);
         nvdaFeed.pushNow(200e8);
         assertEq(vault.headroomUsd6(), 10_000e6, "window moved on");
         assertEq(vault.dayUsedUsd6(), 0, "nothing counted");
         vm.prank(agent);
-        vault.swap(address(adapter), address(usdg), address(nvda), 5_000e6, "");
+        vault.swap(address(adapter), address(usdc), address(nvda), 5_000e6, "");
         assertEq(vault.dayUsedUsd6(), 5_000e6, "counted in the new window");
     }
 
     function testFuzz_any_24h_stays_inside_the_day_cap(uint256 seed) public {
         // random spends at random gaps: the total inside every trailing 24 hours never passes the cap
-        usdg.mint(address(vault), 200_000e6);
+        usdc.mint(address(vault), 200_000e6);
         uint256[24] memory at;
         uint256[24] memory amt;
         for (uint256 i; i < 24; ++i) {
@@ -377,9 +399,8 @@ contract AgentVaultTest is AgentFixture {
             nvdaFeed.pushNow(200e8);
             uint256 size = 1e6 + ((seed >> 64) % 5_000e6);
             vm.prank(agent);
-            (bool ok,) = address(vault).call(
-                abi.encodeCall(AgentVault.swap, (address(adapter), address(usdg), address(nvda), size, ""))
-            );
+            (bool ok,) = address(vault)
+                .call(abi.encodeCall(AgentVault.swap, (address(adapter), address(usdc), address(nvda), size, "")));
             at[i] = block.timestamp;
             amt[i] = ok ? size : 0;
             uint256 inDay;
@@ -404,48 +425,39 @@ contract AgentVaultTest is AgentFixture {
 
     function test_owner_withdraws_everything_with_the_day_cap_used_up() public {
         vm.startPrank(agent);
-        vault.swap(address(adapter), address(usdg), address(nvda), 5_000e6, "");
-        vault.swap(address(adapter), address(usdg), address(nvda), 5_000e6, "");
+        vault.swap(address(adapter), address(usdc), address(nvda), 5_000e6, "");
+        vault.swap(address(adapter), address(usdc), address(nvda), 5_000e6, "");
         vm.stopPrank();
         assertEq(vault.headroomUsd6(), 0, "cap used");
         vm.startPrank(owner);
-        vault.withdraw(address(usdg), owner, type(uint256).max);
+        vault.withdraw(address(usdc), owner, type(uint256).max);
         vault.withdraw(address(nvda), owner, type(uint256).max);
         vm.stopPrank();
-        assertEq(usdg.balanceOf(address(vault)) + nvda.balanceOf(address(vault)), 0, "everything out");
+        assertEq(usdc.balanceOf(address(vault)) + nvda.balanceOf(address(vault)), 0, "everything out");
     }
 
     function test_adapter_returning_extra_input_reverts_by_name() public {
         GenerousAdapter g = new GenerousAdapter();
-        GenerousVenue gv = new GenerousVenue();
-        usdg.mint(address(g), 1_000e6);
-        usdg.mint(address(gv), 1_000e6);
+        usdc.mint(address(g), 1_000e6);
         nvda.mint(address(g), 10e18);
         vm.startPrank(safe);
         registry.queueAdapter(address(g));
-        registry.queueVenue(address(gv));
         vm.stopPrank();
         vm.warp(block.timestamp + 1 days);
         registry.applyAdapter(address(g));
-        registry.applyVenue(address(gv));
         nvdaFeed.pushNow(200e8);
-        vm.prank(owner);
-        vault.setVenueAccount(address(gv), ACCT);
-        uint256 before = usdg.balanceOf(address(vault));
+        uint256 before = usdc.balanceOf(address(vault));
         vm.prank(agent);
         vm.expectRevert(AgentVault.OverReturn.selector);
-        vault.swap(address(g), address(usdg), address(nvda), 1_000e6, "");
-        vm.prank(agent);
-        vm.expectRevert(AgentVault.OverReturn.selector);
-        vault.fundVenue(address(gv), address(usdg), 100e6);
-        assertEq(usdg.balanceOf(address(vault)), before, "vault balance unchanged");
+        vault.swap(address(g), address(usdc), address(nvda), 1_000e6, "");
+        assertEq(usdc.balanceOf(address(vault)), before, "vault balance unchanged");
     }
 
     function test_failed_approve_names_itself() public {
         NoApproveToken bad = new NoApproveToken();
         bad.mint(address(vault), 1_000e6);
         vm.prank(safe);
-        registry.queueAsset(address(bad), Asset(true, true, false, false, 6, 0, 0, address(0)));
+        registry.queueAsset(address(bad), Asset(true, true, 6, address(0)));
         vm.warp(block.timestamp + 1 days);
         registry.applyAsset(address(bad));
         nvdaFeed.pushNow(200e8);
@@ -483,10 +495,10 @@ contract AgentVaultTest is AgentFixture {
         assertEq(dest.balance, 3 ether, "all ETH out");
         assertEq(address(v2).balance, 0, "vault holds no ETH");
         // token exit is untouched by any of this
-        usdg.mint(address(v2), 50e6);
+        usdc.mint(address(v2), 50e6);
         vm.prank(owner);
-        v2.withdraw(address(usdg), owner, type(uint256).max);
-        assertEq(usdg.balanceOf(address(v2)), 0, "owner withdraws everything");
+        v2.withdraw(address(usdc), owner, type(uint256).max);
+        assertEq(usdc.balanceOf(address(v2)), 0, "owner withdraws everything");
     }
 }
 
@@ -503,14 +515,9 @@ contract GenerousAdapter {
     }
 }
 
-contract GenerousVenue {
-    function deposit(address token, uint256, bytes32) external {
-        IERC20(token).transfer(msg.sender, 1);
-    }
-}
-
 /// @dev a token whose approve always returns false
 contract NoApproveToken {
+    uint8 public constant decimals = 6;
     mapping(address => uint256) public balanceOf;
 
     function mint(address to, uint256 a) external {

@@ -5,7 +5,7 @@ import {TestBase} from "./utils/TestBase.sol";
 import {vmx} from "./utils/VmExt.sol";
 import {SubscriptionRouter} from "../src/SubscriptionRouter.sol";
 import {IERC20} from "../src/interfaces/IERC20.sol";
-import {MockUSDG} from "../src/mocks/MockUSDG.sol";
+import {MockUSDC} from "../src/mocks/MockUSDC.sol";
 import {AgentRegistry} from "../src/AgentRegistry.sol";
 
 /// @notice Path 19 regression: the router owner cannot change a plan or the payees in the same block. Written with
@@ -15,8 +15,8 @@ contract RouterNoInstantChangeTest is TestBase {
     SubscriptionRouter internal router;
 
     function setUp() public {
-        MockUSDG usdg = new MockUSDG();
-        router = new SubscriptionRouter(safe, IERC20(address(usdg)), address(1), address(2), address(3), address(4));
+        MockUSDC usdc = new MockUSDC();
+        router = new SubscriptionRouter(safe, IERC20(address(usdc)), address(1), address(2), address(3), address(4));
     }
 
     function test_owner_cannot_set_a_plan_instantly() public {
@@ -71,8 +71,8 @@ contract RouterDelayTest is TestBase {
 
     function setUp() public {
         vmx.warp(1_794_236_400);
-        MockUSDG usdg = new MockUSDG();
-        router = new SubscriptionRouter(safe, IERC20(address(usdg)), address(1), address(2), address(3), address(4));
+        MockUSDC usdc = new MockUSDC();
+        router = new SubscriptionRouter(safe, IERC20(address(usdc)), address(1), address(2), address(3), address(4));
     }
 
     function _plan(uint8 id) internal view returns (uint96 price, uint32 period, bool active) {

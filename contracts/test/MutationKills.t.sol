@@ -7,31 +7,19 @@ import {AgentRegistry} from "../src/AgentRegistry.sol";
 import {AgentVault} from "../src/AgentVault.sol";
 import {ReceiptBoard} from "../src/ReceiptBoard.sol";
 import {SubscriptionRouter} from "../src/SubscriptionRouter.sol";
-import {LighterGateway} from "../src/gateways/LighterGateway.sol";
+import {UniswapV3Adapter} from "../src/adapters/UniswapV3Adapter.sol";
+import {ISwapRouter02} from "../src/adapters/interfaces/ISwapRouter02.sol";
 import {UniswapV4Adapter} from "../src/adapters/UniswapV4Adapter.sol";
 import {AdapterLib} from "../src/adapters/AdapterLib.sol";
-import {ILighter, IVaultFactory} from "../src/adapters/interfaces/IVenues.sol";
-import {SelfFactory} from "./utils/SelfFactory.sol";
 import {IERC20} from "../src/interfaces/IERC20.sol";
 import {Asset} from "../src/libraries/AgentTypes.sol";
-import {MockUSDG} from "../src/mocks/MockUSDG.sol";
+import {MockUSDC} from "../src/mocks/MockUSDC.sol";
+import {DecToken} from "./utils/DecToken.sol";
 import {PoolKey, SwapParams, IPoolManager, IUnlockCallback} from "../src/adapters/interfaces/IUniswapV4.sol";
-
-/// @notice Lighter double that takes only half of what it is told to deposit (leaves the rest on the gateway).
-contract HalfLighter {
-    address internal immutable token;
-
-    constructor(address t) {
-        token = t;
-    }
-
-    function deposit(address, uint16, uint8, uint256 amount) external payable {
-        MockUSDG(token).transferFrom(msg.sender, address(this), amount / 2);
-    }
-}
 
 /// @notice ERC-20 whose approve answers false without reverting (some tokens do this).
 contract FalseApproveToken {
+    uint8 public constant decimals = 6;
     mapping(address => uint256) public balanceOf;
     mapping(address => mapping(address => uint256)) public allowance;
 
@@ -68,15 +56,18 @@ contract RegistryGuardKillsTest is TestBase {
     address internal safe = address(0x5AFE);
     AgentRegistry internal reg;
     address internal feed = address(0xFEED);
-    address internal token = address(0x70CE);
+    DecToken internal dt;
+    address internal token;
 
     function setUp() public {
         vm.warp(1_794_236_400);
         reg = new AgentRegistry(safe, 1 days);
+        dt = new DecToken(18);
+        token = address(dt);
     }
 
     function _ok() internal view returns (Asset memory) {
-        return Asset(true, false, false, false, 18, 1 hours, 0, feed);
+        return Asset(true, false, 18, feed);
     }
 
     // AgentRegistry constructor: `if (delay_ < MIN_DELAY || delay_ > MAX_DELAY) revert BadDelay()`
@@ -100,53 +91,47 @@ contract RegistryGuardKillsTest is TestBase {
         reg.queueAsset(token, a);
         a = _ok();
         a.decimals = 37;
+        dt.setDecimals(37);
         vm.expectRevert(AgentRegistry.BadAsset.selector);
         reg.queueAsset(token, a);
         a.decimals = 36;
+        dt.setDecimals(36);
         reg.queueAsset(token, a); // 36 is allowed
         vm.stopPrank();
     }
 
-    // queueAsset line 2: a priced asset needs a feed AND a staleness bound (either missing is refused)
-    function test_queue_asset_needs_feed_and_max_stale() public {
+    // queueAsset line 2: exactly one way to price (a priced asset names a source, a fixed-USD asset names none)
+    function test_queue_asset_needs_exactly_one_pricing() public {
         vm.startPrank(safe);
         Asset memory a = _ok();
-        a.feed = address(0);
-        vm.expectRevert(AgentRegistry.BadAsset.selector);
-        reg.queueAsset(token, a);
-        a = _ok();
-        a.maxStale = 0;
+        a.source = address(0);
         vm.expectRevert(AgentRegistry.BadAsset.selector);
         reg.queueAsset(token, a);
         a = _ok();
         a.fixedUsd = true;
-        a.feed = address(0);
-        a.maxStale = 0;
-        reg.queueAsset(token, a); // a fixed-USD asset needs neither
+        vm.expectRevert(AgentRegistry.BadAsset.selector);
+        reg.queueAsset(token, a); // fixed USD with a source is contradictory
+        a.source = address(0);
+        reg.queueAsset(token, a); // a fixed-USD asset needs no source (18 here: the check is the token's own)
         vm.stopPrank();
     }
 
-    function test_queue_adapter_and_venue_reject_zero() public {
+    function test_queue_adapter_rejects_zero() public {
         vm.startPrank(safe);
         vm.expectRevert(AgentRegistry.BadAsset.selector);
         reg.queueAdapter(address(0));
-        vm.expectRevert(AgentRegistry.BadAsset.selector);
-        reg.queueVenue(address(0));
         vm.stopPrank();
     }
 
-    // Without the NotQueued guards anyone could apply a never-queued asset, adapter, venue or delay at once.
+    // Without the NotQueued guards anyone could apply a never-queued asset, adapter or delay at once.
     function test_apply_never_queued_reverts() public {
         vm.expectRevert(AgentRegistry.NotQueued.selector);
         reg.applyAsset(token);
         vm.expectRevert(AgentRegistry.NotQueued.selector);
         reg.applyAdapter(address(0xADA));
         vm.expectRevert(AgentRegistry.NotQueued.selector);
-        reg.applyVenue(address(0x7E9));
-        vm.expectRevert(AgentRegistry.NotQueued.selector);
         reg.applyDelay();
         assertFalse(reg.isAdapter(address(0xADA)), "adapter listed without a queue");
-        assertFalse(reg.isVenue(address(0x7E9)), "venue listed without a queue");
     }
 }
 
@@ -170,47 +155,22 @@ contract BoardAndRouterKillsTest is TestBase {
         rb.openBook(keccak256("s"), address(0x9E9), keccak256("att"), minD);
     }
 
-    // SubscriptionRouter constructor: `if (address(usdg_) == address(0)) revert ZeroPayee()`
-    function test_router_refuses_zero_usdg() public {
+    // SubscriptionRouter constructor: `if (address(usdc_) == address(0)) revert ZeroPayee()`
+    function test_router_refuses_zero_usdc() public {
         vm.expectRevert(SubscriptionRouter.ZeroPayee.selector);
         new SubscriptionRouter(address(0x5AFE), IERC20(address(0)), address(1), address(2), address(3), address(4));
     }
 }
 
-/// @notice The gateway is called by a vault; this test stands in for one (owner() == this).
-contract GatewayKillsTest is TestBase {
-    function owner() external view returns (address) {
-        return address(this);
-    }
-
-    // LighterGateway: `if (AdapterLib.balance(token) != pre) revert Leftover()`
-    function test_lighter_leftover_reverts() public {
-        MockUSDG usdg = new MockUSDG();
-        HalfLighter half = new HalfLighter(address(usdg));
-        LighterGateway gw = new LighterGateway(ILighter(address(half)), address(usdg), IVaultFactory(address(new SelfFactory())));
-        usdg.mint(address(this), 10e6);
-        usdg.approve(address(gw), 10e6);
-        vm.expectRevert(LighterGateway.Leftover.selector);
-        gw.deposit(address(usdg), 10e6, bytes32(bytes20(address(this))));
-    }
-
-    // LighterGateway: `if (owner == address(0)) revert BadAccount()`
-    function test_lighter_zero_owner_is_bad_account() public {
-        MockUSDG usdg = new MockUSDG();
-        LighterGateway gw = new LighterGateway(ILighter(address(new HalfLighter(address(usdg)))), address(usdg), IVaultFactory(address(new SelfFactory())));
-        vm.expectRevert(LighterGateway.BadAccount.selector);
-        gw.deposit(address(usdg), 10e6, bytes32(0));
-    }
-
+contract ApproveKillsTest is TestBase {
     // AdapterLib.approve: a token answering false (ok == true, ret == false) must revert
     function test_approve_returning_false_reverts() public {
         FalseApproveToken t = new FalseApproveToken();
-        HalfLighter half = new HalfLighter(address(t));
-        LighterGateway gw = new LighterGateway(ILighter(address(half)), address(t), IVaultFactory(address(new SelfFactory())));
+        UniswapV3Adapter ad = new UniswapV3Adapter(ISwapRouter02(address(0x2071)));
         t.mint(address(this), 10e6);
-        t.approve(address(gw), 10e6);
+        t.approve(address(ad), 10e6);
         vm.expectRevert(AdapterLib.ApproveFailed.selector);
-        gw.deposit(address(t), 10e6, bytes32(bytes20(address(this))));
+        ad.swap(address(t), address(0x70CE), 10e6, 0, address(this), abi.encode(uint256(500)));
     }
 }
 
@@ -233,46 +193,37 @@ contract VaultAndV4KillsTest is AdapterSetup {
     function test_swap_zero_amount_is_zero_amount() public {
         vm.prank(agent);
         vm.expectRevert(AgentVault.ZeroAmount.selector);
-        vault.swap(address(adapter), address(usdg), address(nvda), 0, "");
+        vault.swap(address(adapter), address(usdc), address(nvda), 0, "");
     }
 
     // UniswapV4Adapter.swap: `if (amountIn > uint256(type(int256).max)) revert BadDelta()`
     function test_v4_amount_over_int256_is_bad_delta() public {
         vm.expectRevert(UniswapV4Adapter.BadDelta.selector);
         v4.swap(
-            address(usdg),
+            address(usdc),
             address(tsla),
             uint256(type(int256).max) + 1,
             0,
             address(this),
-            _v4Data(address(usdg), address(tsla))
+            _v4Data(address(usdc), address(tsla))
         );
     }
 
     // UniswapV4Adapter.unlockCallback: `if (out < minOut) revert BelowMinOut()`
     function test_v4_below_min_out() public {
-        usdg.mint(address(this), 100e6);
-        usdg.approve(address(v4), 100e6);
+        usdc.mint(address(this), 100e6);
+        usdc.approve(address(v4), 100e6);
         vm.expectRevert(UniswapV4Adapter.BelowMinOut.selector);
         v4.swap(
-            address(usdg), address(tsla), 100e6, type(uint128).max, address(this), _v4Data(address(usdg), address(tsla))
+            address(usdc), address(tsla), 100e6, type(uint128).max, address(this), _v4Data(address(usdc), address(tsla))
         );
-    }
-
-    // AgentVault.fundVenue: `if (amount == 0) revert ZeroAmount()`
-    function test_fund_venue_zero_amount_is_zero_amount() public {
-        vm.prank(owner);
-        vault.setVenueAccount(address(venue), ACCT);
-        vm.prank(agent);
-        vm.expectRevert(AgentVault.ZeroAmount.selector);
-        vault.fundVenue(address(venue), address(usdg), 0);
     }
 
     // AgentVault._approve: a listed token whose approve answers false stops the swap before any call
     function test_vault_approve_returning_false_reverts() public {
         FalseApproveToken t = new FalseApproveToken();
         vm.prank(safe);
-        registry.queueAsset(address(t), Asset(true, true, false, false, 6, 0, 0, address(0)));
+        registry.queueAsset(address(t), Asset(true, true, 6, address(0)));
         vm.warp(block.timestamp + 1 days);
         registry.applyAsset(address(t));
         nvdaFeed.pushNow(200e8);
@@ -285,9 +236,9 @@ contract VaultAndV4KillsTest is AdapterSetup {
     // UniswapV4Adapter.unlockCallback: `if (dIn > 0 || dOut < 0) revert BadDelta()`
     function test_v4_negative_output_delta_is_bad_delta() public {
         UniswapV4Adapter bad = new UniswapV4Adapter(IPoolManager(address(new BadDeltaPoolManager())));
-        usdg.mint(address(this), 100e6);
-        usdg.approve(address(bad), 100e6);
+        usdc.mint(address(this), 100e6);
+        usdc.approve(address(bad), 100e6);
         vm.expectRevert(UniswapV4Adapter.BadDelta.selector);
-        bad.swap(address(usdg), address(tsla), 100e6, 0, address(this), _v4Data(address(usdg), address(tsla)));
+        bad.swap(address(usdc), address(tsla), 100e6, 0, address(this), _v4Data(address(usdc), address(tsla)));
     }
 }

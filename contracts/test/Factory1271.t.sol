@@ -36,14 +36,14 @@ contract Factory1271Test is AgentFixture {
         wallet = new Wallet1271(vm.addr(signerPk));
         vm.prank(address(wallet));
         wv = AgentVault(factory.open(keccak256("safe-strategy"), _policy()));
-        usdg.mint(address(wv), 500e6);
+        usdc.mint(address(wv), 500e6);
     }
 
     function _withdrawHash(address v, address who, uint256 deadline) internal view returns (bytes32) {
         return factory.digest(
             keccak256(
                 abi.encode(
-                    factory.WITHDRAW_TYPEHASH(), v, address(usdg), who, type(uint256).max, factory.nonces(who), deadline
+                    factory.WITHDRAW_TYPEHASH(), v, address(usdc), who, type(uint256).max, factory.nonces(who), deadline
                 )
             )
         );
@@ -59,14 +59,14 @@ contract Factory1271Test is AgentFixture {
 
         vm.prank(relayer);
         vm.expectRevert(AgentVaultFactory.BadSigner.selector);
-        factory.withdrawBySig(address(wv), address(usdg), address(wallet), type(uint256).max, deadline, bad);
+        factory.withdrawBySig(address(wv), address(usdc), address(wallet), type(uint256).max, deadline, bad);
 
         vm.prank(relayer);
-        factory.withdrawBySig(address(wv), address(usdg), address(wallet), type(uint256).max, deadline, good);
-        assertEq(usdg.balanceOf(address(wallet)), 500e6, "the wallet withdrew everything by signature");
+        factory.withdrawBySig(address(wv), address(usdc), address(wallet), type(uint256).max, deadline, good);
+        assertEq(usdc.balanceOf(address(wallet)), 500e6, "the wallet withdrew everything by signature");
 
         vm.expectRevert(AgentVaultFactory.BadSigner.selector); // no replay: the nonce moved
-        factory.withdrawBySig(address(wv), address(usdg), address(wallet), type(uint256).max, deadline, good);
+        factory.withdrawBySig(address(wv), address(usdc), address(wallet), type(uint256).max, deadline, good);
     }
 
     function test_key_owner_with_delegated_code_keeps_signed_exit() public {
@@ -77,10 +77,10 @@ contract Factory1271Test is AgentFixture {
         bytes memory forged = _sig(0xBADBAD, _withdrawHash(address(vault), owner, deadline));
         vm.prank(relayer);
         vm.expectRevert(AgentVaultFactory.BadSigner.selector);
-        factory.withdrawBySig(address(vault), address(usdg), owner, type(uint256).max, deadline, forged);
+        factory.withdrawBySig(address(vault), address(usdc), owner, type(uint256).max, deadline, forged);
         vm.prank(relayer);
-        factory.withdrawBySig(address(vault), address(usdg), owner, type(uint256).max, deadline, sig);
-        assertEq(usdg.balanceOf(address(vault)), 0, "the key's own signature still exits");
+        factory.withdrawBySig(address(vault), address(usdc), owner, type(uint256).max, deadline, sig);
+        assertEq(usdc.balanceOf(address(vault)), 0, "the key's own signature still exits");
     }
 
     function test_eip712Domain_matches_the_separator() public view {

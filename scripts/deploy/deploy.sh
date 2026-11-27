@@ -3,13 +3,13 @@
 #   /bin/bash scripts/deploy/deploy.sh <chainId> <rpcUrl>
 # Safe to re-run: a stage whose recorded address still holds the recorded code, built from the current build and
 # config (recorded init-code digest), prints "skip" and sends nothing; any other stage deploys again (EVM-1).
-# Off 31337 nothing is broadcast unless SUBROSA_ARM=<chainId> is set (and, on 4663, the chain id is typed again);
+# Off 31337 nothing is broadcast unless SUBROSA_ARM=<chainId> is set (and, on 99901, the chain id is typed again);
 # unarmed, forge simulates against the live chain and the last line says DRY RUN.
 # Resumable: when a broadcast stops part-way, the contracts that did land (code at the simulated address with the
 # simulated codehash) are recorded in deployments/<chainId>.partial.json; the next run starts from that record, skips
 # them and sends only the rest. The partial record is removed once a run completes.
-# Chain 4663 is deployed only from a clean tree (contract sources, scripts and config all committed). After a broadcast
-# to 4663 every contract's source is published to Sourcify (other real chains: only with SUBROSA_VERIFY=1); the run
+# Chain 99901 is deployed only from a clean tree (contract sources, scripts and config all committed). After a broadcast
+# to 99901 every contract's source is published to Sourcify and the Elysium explorer (other real chains: only with SUBROSA_VERIFY=1); the run
 # fails if one is not accepted (run again: every stage skips and only the verification repeats).
 # Signer: Foundry keystore "subrosa-deployer" (forge asks its password, hidden). Owner roles go to the Safe in the
 # constructors; the deployer key never owns a contract.
@@ -26,8 +26,11 @@ CFG="$CONFIG_DIR/$CHAIN.json"
 [ -f "$CFG" ] || die "no config file $CFG"
 SAFE="$(jget "$CFG" .safe)"
 if [ "$CHAIN" != "31337" ]; then
-  for f in safe payees.ops payees.treasury payees.perks payees.burn usdg; do
+  TUSDC="$(jget "$CFG" .testnetUsdc)"
+  if [ "$TUSDC" = "true" ] && [ "$CHAIN" != "99801" ]; then die "config/$CHAIN.json: testnetUsdc is only for the Elysium testnet (99801)"; fi
+  for f in safe payees.ops payees.treasury payees.perks payees.burn usdc; do
     v="$(jget "$CFG" ".$f")"
+    if [ "$f" = "usdc" ] && [ "$TUSDC" = "true" ]; then continue; fi # a stand-in MockUSDC is deployed (Deploy.s.sol 0b)
     if [ -z "$v" ] || [ "$(lower "$v")" = "$ZERO" ]; then die "config/$CHAIN.json: field $f is missing (owner item, docs/runbooks/deploy.md)"; fi
   done
 fi

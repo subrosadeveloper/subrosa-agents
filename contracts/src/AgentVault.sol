@@ -1,17 +1,16 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.28;
 
-import {Policy, Asset, IAgentAdapter, IVenueGateway} from "./libraries/AgentTypes.sol";
+import {Policy, Asset, IAgentAdapter} from "./libraries/AgentTypes.sol";
 import {SafeTransferLib} from "./libraries/SafeTransferLib.sol";
 import {IERC20} from "./interfaces/IERC20.sol";
 import {AgentRegistry} from "./AgentRegistry.sol";
 
 /// @title  AgentVault
 /// @notice One vault per (owner, strategy). The owner is a fresh address the user controls; the agent is a
-///         trade-only key (normally sealed in an attested TEE) that can do exactly two things:
-///           1. swap between listed assets through a listed adapter, inside the owner's policy, and
-///           2. move margin into a venue account the OWNER picked.
-///         It can never send funds anywhere else. The owner can withdraw everything at any time, with or without
+///         trade-only key (normally sealed in an attested TEE) that can do exactly one thing: swap between listed
+///         assets through a listed adapter, inside the owner's policy. It can never send funds anywhere else. The
+///         vault routes no margin (D48): the owner funds their HyperCore account directly. The owner can withdraw everything at any time, with or without
 ///         the agent, and revoke the agent in one call. Nobody else (brand, registry, factory) has a path to funds.
 /// @dev    Deployed as an EIP-1167 clone by AgentVaultFactory; storage-only, no immutables.
 contract AgentVault {
@@ -31,15 +30,16 @@ contract AgentVault {
     uint64 public lastBucket;
     uint64[9] internal _spent; // ring: bucket b lives in slot b % SLOTS
     uint8 private _lock; // 0 = not initialised, 1 = idle, 2 = entered
-    mapping(address venue => bytes32 account) public venueAccount;
+    /// @notice The strategy's HyperCore account and the keeper registrar the owner named for it (D47). Stored only:
+    ///         the vault never calls out with it and it never moves funds. A HyperCore adapter reads it later.
+    address public hlAccount;
+    address public hlRegistrar;
 
     error AlreadyInit();
     error NotOwner();
     error NotAgent();
     error AgentExpired();
     error NotAdapter();
-    error NotVenue();
-    error NoVenueAccount();
     error TradeTooLarge();
     error DayCapHit();
     error Slippage();
@@ -51,14 +51,14 @@ contract AgentVault {
     error OverReturn();
     error ApproveFailed();
     error EthTransferFailed();
+    error BadBinding();
 
     event PolicySet(address indexed agent, uint64 agentUntil, uint64 dayCapUsd6, uint64 maxTradeUsd6, uint16 slipBps);
     event AgentRevoked();
-    event VenueAccountSet(address indexed venue, bytes32 account);
     event Swapped(address indexed tokenIn, address indexed tokenOut, uint256 amountIn, uint256 amountOut);
-    event VenueFunded(address indexed venue, address indexed token, uint256 amount);
     event Withdrawn(address indexed token, address indexed to, uint256 amount);
     event EthWithdrawn(address indexed to, uint256 amount);
+    event HyperCoreAccountBound(address indexed hlAccount, address indexed registrar);
 
     modifier nonReentrant() {
         if (_lock != 1) revert Reentered();
@@ -93,17 +93,20 @@ contract AgentVault {
         _setPolicy(p);
     }
 
-    /// @notice Kill the agent key now. Funds stay put; the owner can withdraw whenever.
+    /// @notice Kill the agent key now and clear the HyperCore binding. Funds stay put; the owner can withdraw
+    ///         whenever.
     function revoke() external onlyOwnerOrFactory {
         policy.agent = address(0);
         policy.agentUntil = 0;
         emit AgentRevoked();
+        if (hlAccount != address(0)) _bind(address(0), address(0));
     }
 
-    /// @notice Where venue margin for `venue` must land: the owner's own account there. bytes32(0) disables it.
-    function setVenueAccount(address venue, bytes32 account) external onlyOwnerOrFactory {
-        venueAccount[venue] = account;
-        emit VenueAccountSet(venue, account);
+    /// @notice Name the strategy's HyperCore account and the keeper registrar for it, change them, or clear both
+    ///         with (0, 0). Both set or both zero. Store-only: no call out, no funds touched (D47).
+    function bindHyperCoreAccount(address hlAccount_, address registrar) external onlyOwnerOrFactory {
+        if ((hlAccount_ == address(0)) != (registrar == address(0))) revert BadBinding();
+        _bind(hlAccount_, registrar);
     }
 
     /// @notice Exit is never gated: no pause, no registry check, no delay, no agent involvement.
@@ -113,9 +116,10 @@ contract AgentVault {
         emit Withdrawn(token, to, amount);
     }
 
-    /// @notice Native ETH that reached this address (sent before the vault was opened, or forced in) goes out to
-    ///         where the owner says. The vault never uses ETH and has no way to receive it once opened; this only
-    ///         makes sure such ETH is not stuck. Owner only, like `withdraw`: the agent has no path to it.
+    /// @notice Native HYPE (Elysium's gas coin) that reached this address (sent before the vault was opened, or
+    ///         forced in) goes out to where the owner says. The vault never uses HYPE and has no way to receive it
+    ///         once opened; this only makes sure such HYPE is not stuck. Owner only, like `withdraw`: the agent has
+    ///         no path to it. The name keeps the EVM's generic "Eth" so the selector stays the same.
     function withdrawEth(address to, uint256 amount) external onlyOwnerOrFactory nonReentrant {
         if (amount == type(uint256).max) amount = address(this).balance;
         (bool ok,) = to.call{value: amount}("");
@@ -160,27 +164,12 @@ contract AgentVault {
         emit Swapped(tokenIn, tokenOut, inBefore - inAfter, got);
     }
 
-    /// @notice Move margin to the owner's own account on a listed venue (e.g. a Lighter or Arcus deposit gateway).
-    function fundVenue(address venue, address token, uint256 amount) external nonReentrant {
-        _onlyLiveAgent();
-        if (!registry.isVenue(venue)) revert NotVenue();
-        bytes32 account = venueAccount[venue];
-        if (account == bytes32(0)) revert NoVenueAccount();
-        if (amount == 0) revert ZeroAmount();
-        _spend(registry.valueUsd6(token, amount));
-
-        uint256 before = IERC20(token).balanceOf(address(this));
-        _approve(token, venue, amount);
-        IVenueGateway(venue).deposit(token, amount, account);
-        _approve(token, venue, 0);
-        uint256 left = IERC20(token).balanceOf(address(this));
-        if (left > before) revert OverReturn();
-        // slither-disable-next-line reentrancy-balance (both balances re-read under nonReentrant; approval reset to 0)
-        if (before - left > amount) revert OverPull();
-        emit VenueFunded(venue, token, amount);
-    }
-
     // ───────────────────────────── views ─────────────────────────────
+
+    /// @notice The HyperCore binding: (account, registrar), both zero when unbound.
+    function hyperCoreBinding() external view returns (address account, address registrar) {
+        return (hlAccount, hlRegistrar);
+    }
 
     function agentLive() public view returns (bool) {
         return policy.agent != address(0) && block.timestamp <= policy.agentUntil;
@@ -231,6 +220,12 @@ contract AgentVault {
             // slither-disable-next-line weak-prng (ring index, not randomness)
             used += _spent[b % SLOTS];
         }
+    }
+
+    function _bind(address hlAccount_, address registrar) internal {
+        hlAccount = hlAccount_;
+        hlRegistrar = registrar;
+        emit HyperCoreAccountBound(hlAccount_, registrar);
     }
 
     function _setPolicy(Policy calldata p) internal {

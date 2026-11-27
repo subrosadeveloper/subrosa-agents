@@ -48,17 +48,17 @@ lower() { printf '%s' "$1" | tr 'A-F' 'a-f'; }
 jget() { "$JQ" -r "$2 // empty" "$1"; }
 
 # arm_or_dry <chainId>: prints "broadcast" or "dry"; stops on a mismatched arm or a wrong confirmation.
-# 31337 is always armed. Other chains need SUBROSA_ARM=<chainId>; on 4663 the chain id is typed again at a prompt.
+# 31337 is always armed. Other chains need SUBROSA_ARM=<chainId>; on 99901 the chain id is typed again at a prompt.
 arm_or_dry() {
   local chain="$1" ans
   if [ "$chain" = "31337" ]; then echo broadcast; return 0; fi
   if [ -z "${SUBROSA_ARM:-}" ]; then echo dry; return 0; fi
   [ "$SUBROSA_ARM" = "$chain" ] || die "SUBROSA_ARM=$SUBROSA_ARM but the target is chain $chain: nothing sent"
-  if [ "$chain" = "4663" ]; then
-    printf 'Broadcast to Robinhood Chain MAINNET. Type the chain id again to continue: ' >&2
+  if [ "$chain" = "99901" ]; then
+    printf 'Broadcast to Elysium MAINNET (99901). Type the chain id again to continue: ' >&2
     ans=""
     read -r ans || true
-    [ "$ans" = "4663" ] || die "confirmation '$ans' is not 4663: nothing sent"
+    [ "$ans" = "99901" ] || die "confirmation '$ans' is not 99901: nothing sent"
   fi
   echo broadcast
 }
@@ -105,12 +105,13 @@ src_commit() {
 # cnum <cast call args...>: a numeric return value without cast's " [1.7e5]" suffix
 cnum() { "$CAST" call "$@" | awk '{print $1}'; }
 
-# Safe 1.4.1 singletons recorded on 4663 and 46630 (docs/research/chain-facts.md): Safe and SafeL2.
+# Safe 1.4.1 singletons on Elysium 99901 (docs/research/elysium-facts.md 5.1; same code as Arbitrum One): Safe and
+# SafeL2. Elysium testnet 99801 has no Safe 1.4.1 at these addresses (checked 2026-11-27): deploy one there first.
 SAFE_SINGLETONS="0x41675c099f32341bf84bfc5382af534df5c7461a 0x29fcb43b46531bca003ddc8fcb67ffe91900c762"
 
 # assert_safe <chainId> <safe> <configFile> <rpc>: the owner is a Safe 1.4.1 proxy (slot 0 = a recorded singleton),
 # its owner count covers its threshold, and it matches config .safeThreshold / .safeOwners when those are set.
-# On 4663 both config fields are required and the threshold must be at least 2 (no single key holds owner power).
+# On 99901 both config fields are required and the threshold must be at least 2 (no single key holds owner power).
 assert_safe() {
   local chain="$1" safe="$2" cfg="$3" rpc="$4" slot mc thr owners n want wthr
   [ "$("$CAST" codesize "$safe" --rpc-url "$rpc")" != "0" ] || die "safe $safe has no code on chain $chain"
@@ -124,27 +125,27 @@ assert_safe() {
   [ "$thr" -ge 1 ] && [ "$n" -ge "$thr" ] || die "safe $safe: threshold $thr with $n owners"
   wthr="$(jget "$cfg" .safeThreshold)"
   want="$("$JQ" -r '.safeOwners // [] | .[]' "$cfg" | tr 'A-F' 'a-f' | sort)"
-  if [ "$chain" = "4663" ]; then
-    [ -n "$wthr" ] && [ -n "$want" ] || die "config/$chain.json: safeThreshold and safeOwners are required on 4663 (owner item)"
-    [ "$thr" -ge 2 ] || die "safe $safe: threshold $thr; at least 2 is required on 4663"
+  if [ "$chain" = "99901" ]; then
+    [ -n "$wthr" ] && [ -n "$want" ] || die "config/$chain.json: safeThreshold and safeOwners are required on 99901 (owner item)"
+    [ "$thr" -ge 2 ] || die "safe $safe: threshold $thr; at least 2 is required on 99901"
   fi
   if [ -n "$wthr" ] && [ "$thr" != "$wthr" ]; then die "safe $safe: threshold is $thr, config says $wthr"; fi
   if [ -n "$want" ] && [ "$owners" != "$want" ]; then die "safe $safe: signer set differs from config/$chain.json safeOwners"; fi
   say "safe: $safe is a Safe, $thr of $n signers"
 }
 
-# require_clean_tree <chainId> <rpc>: chain 4663 is deployed only from committed files (contract sources, forge
+# require_clean_tree <chainId> <rpc>: chain 99901 is deployed only from committed files (contract sources, forge
 # settings, deploy scripts, config and listings), so the recorded commit is exactly what went on chain.
 # SUBROSA_ALLOW_DIRTY=1 lifts it against a local anvil only (tests, fork rehearsal).
 require_clean_tree() {
   local dirty
-  [ "$1" = "4663" ] || return 0
+  [ "$1" = "99901" ] || return 0
   if [ "${SUBROSA_ALLOW_DIRTY:-}" = "1" ] && is_local_rpc "$2"; then return 0; fi
   dirty="$(git -C "$ROOT" status --porcelain -- contracts/src contracts/script contracts/foundry.toml scripts/deploy 2>/dev/null)" \
-    || die "git status failed in $ROOT: chain 4663 is deployed only from a git checkout"
+    || die "git status failed in $ROOT: chain 99901 is deployed only from a git checkout"
   if [ -n "$dirty" ]; then
     printf '%s\n' "$dirty" | head -5 >&2
-    die "the tree has uncommitted changes (above): commit or remove them, chain 4663 is deployed only from a clean tree"
+    die "the tree has uncommitted changes (above): commit or remove them, chain 99901 is deployed only from a clean tree"
   fi
   say "tree: clean at $(git -C "$ROOT" rev-parse --short HEAD)"
 }
@@ -192,23 +193,23 @@ src_path() {
     AgentRegistry|AgentVaultFactory|ReceiptBoard|SubscriptionRouter) echo "src/$1.sol:$1" ;;
     AgentVaultImplementation) echo "src/AgentVault.sol:AgentVault" ;;
     *Adapter) echo "src/adapters/$1.sol:$1" ;;
-    *Gateway) echo "src/gateways/$1.sol:$1" ;;
     *) echo "" ;;
   esac
 }
 
 # verify_sources <chainId> <rpc> <logFile>: publishes the source of every recorded contract to Sourcify
-# (forge verify-contract) and stops unless each one is accepted. Always on chain 4663. On any other real chain only
+# (forge verify-contract) and stops unless each one is accepted. Always on chain 99901. On any other real chain only
 # with SUBROSA_VERIFY=1: publishing is public and cannot be undone, so a testnet rehearsal does not do it unasked.
 # Skipped against a local anvil, where there is nothing to publish to. SUBROSA_VERIFIER (local anvil only, tests)
 # names a stand-in for "forge verify-contract".
 verify_sources() {
-  local chain="$1" rpc="$2" log="$3" name addr id bad=0 n=0
+  local chain="$1" rpc="$2" log="$3" name addr id bad=0 n=0 xbad=0 xurl
   if [ -n "${SUBROSA_VERIFIER:-}" ]; then is_local_rpc "$rpc" || die "SUBROSA_VERIFIER is only allowed against a local anvil"
   elif is_local_rpc "$rpc"; then return 0
-  elif [ "$chain" != "4663" ] && [ "${SUBROSA_VERIFY:-}" != "1" ]; then
-    say "sources: not published on chain $chain (set SUBROSA_VERIFY=1 to publish them to Sourcify)"; return 0
+  elif [ "$chain" != "99901" ] && [ "${SUBROSA_VERIFY:-}" != "1" ]; then
+    say "sources: not published on chain $chain (set SUBROSA_VERIFY=1 to publish them to Sourcify and the explorer)"; return 0
   fi
+  xurl="$(explorer_api "$chain")"
   : > "$log"
   for name in $("$JQ" -r '.addresses | keys[]' "$DEPLOY_DIR/$chain.json"); do
     id="$(src_path "$name")"; [ -n "$id" ] || continue
@@ -221,8 +222,22 @@ verify_sources() {
     else
       "$FORGE" verify-contract "$addr" "$id" --chain "$chain" --verifier sourcify --watch --root "$CONTRACTS" >> "$log" 2>&1 \
         || { bad=$((bad + 1)); say "source $name: NOT accepted"; }
+      # the chain's own explorer (Blockscout-style API) as well; a miss there is reported, Sourcify is the gate
+      if [ -n "$xurl" ]; then
+        "$FORGE" verify-contract "$addr" "$id" --chain "$chain" --verifier blockscout --verifier-url "$xurl" --watch \
+          --root "$CONTRACTS" >> "$log" 2>&1 || { xbad=$((xbad + 1)); say "explorer $name: not accepted (Sourcify is the gate)"; }
+      fi
     fi
   done
   [ $bad -eq 0 ] || die "$bad of $n sources were not accepted by Sourcify (log: $log). The contracts are live and recorded; run the same command again to repeat only the verification"
-  say "sources: $n of $n published to Sourcify"
+  say "sources: $n of $n published to Sourcify${xurl:+; explorer: $((n - xbad)) of $n}"
+}
+
+# explorer_api <chainId>: the Elysium explorer's verification API (docs/research/elysium-facts.md 8.2), "" elsewhere
+explorer_api() {
+  case "$1" in
+    99901) echo "https://elysium.kinetiq.xyz/api" ;;
+    99801) echo "https://testnet.elysium.kinetiq.xyz/api" ;;
+    *) echo "" ;;
+  esac
 }

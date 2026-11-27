@@ -1,13 +1,13 @@
 #!/bin/bash
 # The pause ledger (PAUSE-LEDGER.md at the repo root): append-only, one row per pause, queued unpause, unpause or cancel.
-#   /bin/bash scripts/timelock/ledger.sh append chain=4663 contract=AgentRegistry lever=adapter target=0x... \
+#   /bin/bash scripts/timelock/ledger.sh append chain=99901 contract=AgentRegistry lever=adapter target=0x... \
 #        action=pause tx=<hash> by=safe why="..." [ready=YYYY-MM-DDTHH:MMZ] [when=YYYY-MM-DDTHH:MMZ]
 #   /bin/bash scripts/timelock/ledger.sh check      verify every row and the hash chain (exit 1 on any fault)
 #   /bin/bash scripts/timelock/ledger.sh open       list what is paused right now, by the ledger
 # Every row carries "prev" = the first 12 hex of sha256(previous row) ("genesis" for the first), so an edited or
 # deleted row breaks the chain and `check` (and every later append) refuses. A malformed entry is refused with the
 # reason and the file is left byte for byte as it was. Tx hashes are stored without 0x (the public guard flags 0x+64 hex).
-# Fields: contract/lever: AgentRegistry adapter|venue|asset, SubscriptionRouter plan, enclave kill-switch.
+# Fields: contract/lever: AgentRegistry adapter|asset, SubscriptionRouter plan, enclave kill-switch.
 #   action: pause | unpause-queued (needs ready) | unpause | unpause-cancelled   by: safe | operator | anyone
 # withdraw, withdrawBySig, revoke, revokeBySig and position closes are never paused; the script refuses them.
 set -eu
@@ -26,19 +26,19 @@ validate() {
   local when="$1" chain="$2" con="$3" lev="$4" tgt="$5" act="$6" tx="$7" rdy="$8" by="$9" why="${10}"
   local ts='^[0-9]{4}-[0-1][0-9]-[0-3][0-9]T[0-2][0-9]:[0-5][0-9]Z$'
   printf '%s' "$when" | grep -qE "$ts" || { echo "when '$when' is not YYYY-MM-DDTHH:MMZ"; return; }
-  case "$chain" in 4663|46630|31337) ;; *) echo "chain '$chain' is not 4663, 46630 or 31337"; return ;; esac
+  case "$chain" in 99901|99801|31337) ;; *) echo "chain '$chain' is not 99901, 99801 or 31337"; return ;; esac
   case "$(printf '%s' "$lev" | tr 'A-Z' 'a-z')" in
     withdraw*|revoke*|close*|exit*|reduce-only)
       echo "'$lev' can never be paused: withdraw, revoke and closes stay open always (INVARIANTS.md 1)"; return ;;
   esac
   case "$con/$lev" in
-    AgentRegistry/adapter|AgentRegistry/venue|AgentRegistry/asset)
+    AgentRegistry/adapter|AgentRegistry/asset)
       printf '%s' "$tgt" | grep -qE '^0x[0-9a-fA-F]{40}$' || { echo "target '$tgt' is not an address"; return; } ;;
     SubscriptionRouter/plan)
       printf '%s' "$tgt" | grep -qE '^[0-9]{1,3}$' && [ "$tgt" -le 255 ] || { echo "plan id '$tgt' is not 0..255"; return; } ;;
     enclave/kill-switch)
       [ "$tgt" = "global" ] || printf '%s' "$tgt" | grep -qE '^0x[0-9a-fA-F]{40}$' || { echo "kill-switch target is 'global' or a master address"; return; } ;;
-    *) echo "contract/lever '$con/$lev' is not a pause lever (AgentRegistry adapter|venue|asset, SubscriptionRouter plan, enclave kill-switch)"; return ;;
+    *) echo "contract/lever '$con/$lev' is not a pause lever (AgentRegistry adapter|asset, SubscriptionRouter plan, enclave kill-switch)"; return ;;
   esac
   case "$act" in pause|unpause-queued|unpause|unpause-cancelled) ;; *) echo "action '$act' is not pause|unpause-queued|unpause|unpause-cancelled"; return ;; esac
   if [ "$lev" = "kill-switch" ]; then

@@ -17,6 +17,9 @@ interface VmExt {
     function expectRevert(bytes4 revertData) external;
     function rpc(string calldata method, string calldata params) external returns (bytes memory);
     function label(address account, string calldata newLabel) external;
+    function load(address target, bytes32 slot) external view returns (bytes32);
+    function chainId(uint256 newChainId) external;
+    function expectEmit(bool checkTopic1, bool checkTopic2, bool checkTopic3, bool checkData) external;
 }
 
 VmExt constant vmx = VmExt(address(uint160(uint256(keccak256("hevm cheat code")))));

@@ -1,22 +1,23 @@
 #!/bin/bash
-# Builds the Safe batch that queues listings: queueAsset / queueAdapter / queueVenue on the registry, plus openBook
+# Builds the Safe batch that queues listings: queueAsset / queueAdapter on the registry, plus openBook
 # on ReceiptBoard. It reads the chain first and leaves out anything already listed (same config) or already pending.
 # A listed asset whose on-chain config differs from the file is REPORTED, never re-queued.
 #   /bin/bash scripts/deploy/queue-listings.sh <chainId> <rpcUrl>
 # Sends nothing: the Safe signers sign and execute the batch (docs/runbooks/deploy.md). Safe to re-run.
-# Never queued by this script, whatever the listings file says: ArcusGateway (D29).
 # Any chain read that fails or comes back empty stops the run (an RPC error never reads as "pending"). A pending asset
 # whose queued config differs from the file is REFUSED (the run fails: cancel it through the Safe first, or
 # apply-listings would apply it); an open receipt book whose reporter, attestation or rotation delay differ is reported.
 # Gates that are checked, not taken on trust:
-#   - the token's symbol() equals the listing's symbol, and a feed's description() is exactly "RH<SYM> / USD" or
-#     "Robinhood <SYM> / USD" (a substring such as "XTSLA / USD" is refused);
-#   - off 31337 a Stock Token keeps 3600 <= maxStale <= 93600 and actionGuard >= 86400; a fixed-price asset has no
-#     feed and maxStale 0;
-#   - on 4663 a Stock Token's verifiedBy reads "<who> <YYYY-MM-DD> <https link to the feed page checked>" (the date
-#     not in the future), and an adapter's forkProof names a forge test, "<file under contracts/test>:<test name>",
+#   - the token's symbol() and decimals() equal the listing's symbol and decimals;
+#   - a fixed-price asset (USDC) names no price source; any other asset names a source that has code and prices the
+#     token now (priceUsd18(token) answers a positive number), so a dead or wrong source is never queued;
+#   - on 99901 a priced asset's verifiedBy reads "<who> <YYYY-MM-DD> <https link to the price feed page checked>" (the
+#     date not in the future), and an adapter's forkProof names a forge test, "<file under contracts/test>:<test name>",
 #     that exists and is run here against the chain; it must pass (a skipped test is not a pass). Against a local
 #     anvil the run happens only with SUBROSA_FORK_PROOF=run (a plain local chain has no pools to trade on).
+# W1 on Elysium lists USDC only (D45: no oracle on the chain yet), so the price-source gates matter from W2 on, and no
+# adapter is queued on 99901/99801 (refused after its forkProof gate, so both rules stay tested). The registry has no venue list (D48: the vault routes no margin), so a listings
+# file that still names venues is refused.
 set -eu
 set -o pipefail
 . "$(cd "$(dirname "$0")" && pwd -P)/lib.sh"
@@ -28,6 +29,7 @@ check_chain "$CHAIN" "$RPC"
 L="$LISTINGS_DIR/$CHAIN.json"
 CFG="$CONFIG_DIR/$CHAIN.json"
 [ -f "$L" ] || die "no listings file $L"
+[ "$("$JQ" 'has("venues")' "$L")" = "false" ] || die "listings/$CHAIN.json names venues: the registry has no venue list (D48), remove the key"
 [ -f "$DEPLOY_DIR/$CHAIN.json" ] || die "no deployments/$CHAIN.json: run deploy.sh first"
 REG="$(deployed_addr "$CHAIN" AgentRegistry)"
 BOARD="$(deployed_addr "$CHAIN" ReceiptBoard)"
@@ -73,7 +75,7 @@ fork_proof() {
   grep -Eq "function $fn\(" "$ROOT/$path" || die "adapter $name refused: $path has no test named $fn"
   if is_local_rpc "$RPC" && [ "${SUBROSA_FORK_PROOF:-}" != "run" ]; then say "fork proof $name: $fn exists (not run against a local chain)"; return 0; fi
   log="$OUTD/fork-proof-$name.log"
-  ( cd "$CONTRACTS" && RHC_RPC_URL="$RPC" "$FORGE" test --match-path "${path#contracts/}" --match-test "^$fn\\(" ) > "$log" 2>&1 || true
+  ( cd "$CONTRACTS" && ELYSIUM_RPC_URL="$RPC" "$FORGE" test --match-path "${path#contracts/}" --match-test "^$fn\\(" ) > "$log" 2>&1 || true
   grep -q "^\[PASS\] $fn(" "$log" || die "adapter $name refused: fork proof $fn did not pass against this chain (log: $log)"
   say "fork proof $name: $fn passed against this chain"
 }
@@ -86,44 +88,38 @@ while [ "$i" -lt "$na" ]; do
   sym="$(jget "$L" "$A.symbol")"
   tok="$(resolve "$CHAIN" "$(jget "$L" "$A.token")")"
   fixed="$(b "$("$JQ" -r "$A.fixedUsd" "$L")")"
-  stock="$(b "$("$JQ" -r "$A.isStock" "$L")")"
-  mult="$(b "$("$JQ" -r "$A.multiplierEmbedded" "$L")")"
   dec="$("$JQ" -r "$A.decimals" "$L")"
-  stale="$("$JQ" -r "$A.maxStale" "$L")"
-  guard="$("$JQ" -r "$A.actionGuard" "$L")"
-  feed="$(resolve "$CHAIN" "$(jget "$L" "$A.feed")")"
-  [ -n "$feed" ] || feed="$ZERO"
+  src="$(resolve "$CHAIN" "$(jget "$L" "$A.source")")"
+  [ -n "$src" ] || src="$ZERO"
   vby="$(jget "$L" "$A.verifiedBy")"
   [ "$(lower "$tok")" != "$ZERO" ] || die "asset $sym: token is zero"
-  if [ "$CHAIN" = "4663" ] && [ "$stock" = "true" ]; then
-    [ -n "$vby" ] || die "asset $sym: verifiedBy is empty; confirm multiplierEmbedded on the token's Chainlink feed page first"
+  if [ "$CHAIN" = "99901" ] && [ "$fixed" = "false" ]; then
+    [ -n "$vby" ] || die "asset $sym: verifiedBy is empty; check the price feed behind the source first"
     verified_by_ok "$vby" || die "asset $sym: verifiedBy must read '<who> <YYYY-MM-DD> <https link to the feed page>' with a date up to today, not '$vby'"
   fi
   tsym="$("$CAST" call "$tok" "symbol()(string)" --rpc-url "$RPC" | unq)" || die "asset $sym: symbol() failed at $tok"
   [ "$tsym" = "$sym" ] || die "asset $sym: the token at $tok calls itself '$tsym'"
-  if [ "$fixed" = "true" ]; then
-    [ "$stock" = "false" ] && [ "$stale" = "0" ] && [ "$(lower "$feed")" = "$ZERO" ] || die "asset $sym: a fixed-price asset is not a stock, has no feed and maxStale 0"
+  # W1 (D45): on Elysium only USDC at 6 decimals and a fixed 1 USD may be listed; fixed 1 USD is for USDC alone
+  case "$CHAIN" in 99901|99801)
+    [ "$sym" = "USDC" ] && [ "$fixed" = "true" ] && [ "$dec" = "6" ] || die "asset $sym: W1 on Elysium lists only USDC, fixedUsd, 6 decimals" ;;
+  esac
+  if [ "$fixed" = "true" ] && [ "$CHAIN" != "31337" ]; then
+    [ "$sym" = "USDC" ] || die "asset $sym: fixedUsd is only for USDC"
   fi
-  if [ "$CHAIN" != "31337" ] && [ "$stock" = "true" ]; then
-    case "$stale$guard" in *[!0-9]*|"") die "asset $sym: maxStale or actionGuard is not a number" ;; esac
-    [ "$stale" -ge 3600 ] && [ "$stale" -le 93600 ] || die "asset $sym: maxStale $stale is outside 3600 to 93600 s"
-    [ "$guard" -ge 86400 ] || die "asset $sym: actionGuard $guard is below 86400 s"
+  if [ "$fixed" = "true" ]; then
+    [ "$(lower "$src")" = "$ZERO" ] || die "asset $sym: a fixed-price asset names no price source"
+  else
+    [ "$(lower "$src")" != "$ZERO" ] || die "asset $sym: a priced asset needs a price source"
+    [ "$("$CAST" codesize "$src" --rpc-url "$RPC")" != "0" ] || die "asset $sym: price source $src has no code"
+    px="$(cnum "$src" "priceUsd18(address)(uint256)" "$tok" --rpc-url "$RPC")" || die "asset $sym: source $src does not price $tok now"
+    case "$px" in ""|0|*[!0-9]*) die "asset $sym: source $src answered '$px'" ;; esac
   fi
   got="$(cnum "$tok" "decimals()(uint8)" --rpc-url "$RPC")" || die "asset $sym: decimals() failed at $tok"
   [ "$got" = "$dec" ] || die "asset $sym: decimals on chain $got, file says $dec"
-  if [ "$fixed" = "false" ]; then
-    desc="$("$CAST" call "$feed" "description()(string)" --rpc-url "$RPC" | unq)" || die "asset $sym: feed $feed has no description()"
-    fdec="$(cnum "$feed" "decimals()(uint8)" --rpc-url "$RPC")"
-    case "$desc" in
-      "RH$sym / USD"|"Robinhood $sym / USD") ;;
-      *) die "asset $sym: feed $feed describes '$desc', not 'RH$sym / USD' or 'Robinhood $sym / USD'" ;;
-    esac
-    [ "$fdec" = "8" ] || die "asset $sym: feed decimals $fdec, not 8"
-  fi
-  want="(true,$fixed,$stock,$mult,$dec,$stale,$guard,$(lower "$feed"))"
-  cur="$("$CAST" call "$REG" "asset(address)((bool,bool,bool,bool,uint8,uint32,uint32,address))" "$tok" --rpc-url "$RPC" | norm)" || die "asset $sym: asset() read failed"
+  want="(true,$fixed,$dec,$(lower "$src"))"
+  cur="$("$CAST" call "$REG" "asset(address)((bool,bool,uint8,address))" "$tok" --rpc-url "$RPC" | norm)" || die "asset $sym: asset() read failed"
   need "asset $sym: asset()" "$cur"
-  praw="$("$CAST" call "$REG" "pendingAsset(address)((bool,bool,bool,bool,uint8,uint32,uint32,address),uint64)" "$tok" --rpc-url "$RPC")" || die "asset $sym: pendingAsset() read failed"
+  praw="$("$CAST" call "$REG" "pendingAsset(address)((bool,bool,uint8,address),uint64)" "$tok" --rpc-url "$RPC")" || die "asset $sym: pendingAsset() read failed"
   pend="$(printf '%s\n' "$praw" | tail -1 | awk '{print $1}')"; pcfg="$(printf '%s\n' "$praw" | head -1 | norm)"
   need "asset $sym: pendingAsset()" "$pend"
   case "$pend" in *[!0-9]*) die "asset $sym: pendingAsset() eta is not a number: $pend" ;; esac
@@ -135,36 +131,26 @@ while [ "$i" -lt "$na" ]; do
       if [ "$pend" != "0" ] && [ "$pcfg" != "$want" ]; then
         say "REFUSED asset $sym: pending as $pcfg, file says $want; cancel it through the Safe before it applies"; refused=$((refused + 1))
       elif [ "$pend" != "0" ]; then say "skip asset $sym: pending, eta $(utc "$pend") (same config as the file)"; skipped=$((skipped + 1))
-      else add "$REG" "$("$CAST" calldata "queueAsset(address,(bool,bool,bool,bool,uint8,uint32,uint32,address))" "$tok" "$want")" "queueAsset $sym $tok"; fi ;;
+      else add "$REG" "$("$CAST" calldata "queueAsset(address,(bool,bool,uint8,address))" "$tok" "$want")" "queueAsset $sym $tok"; fi ;;
   esac
   i=$((i + 1))
 done
 
-# ── weekly closed window for Stock Tokens (optional: .stockSession in the listings file) ──
-cs="$("$JQ" -r '.stockSession.closeStart // empty' "$L")"; ce="$("$JQ" -r '.stockSession.closeEnd // empty' "$L")"
-if [ -n "$cs" ] && [ -n "$ce" ]; then
-  curS="$(cnum "$REG" "stockCloseStart()(uint32)" --rpc-url "$RPC")"; curE="$(cnum "$REG" "stockCloseEnd()(uint32)" --rpc-url "$RPC")"
-  pendS="$(cnum "$REG" "pendingStockSessionEta()(uint64)" --rpc-url "$RPC")"
-  if [ "$curS" = "$cs" ] && [ "$curE" = "$ce" ]; then say "skip stock session: set, same window"; skipped=$((skipped + 1))
-  elif [ "$pendS" != "0" ]; then say "skip stock session: pending, eta $(utc "$pendS")"; skipped=$((skipped + 1))
-  else add "$REG" "$("$CAST" calldata "queueStockSession(uint32,uint32)" "$cs" "$ce")" "queueStockSession $cs $ce"; fi
-fi
-
-# ── adapters and venues ──
-queue_role() { # <kind adapters|venues> <isFn> <pendingFn> <queueFn>
+# ── adapters ──
+queue_role() { # <kind adapters> <isFn> <pendingFn> <queueFn>
   local kind="$1" isfn="$2" pfn="$3" qfn="$4" cnt j name addr proof on eta
   cnt="$("$JQ" ".$kind | length" "$L")"
   j=0
   while [ "$j" -lt "$cnt" ]; do
     name="$(jget "$L" ".$kind[$j].name")"
-    [ "$name" != "ArcusGateway" ] || die "ArcusGateway is never queued by a script (D29: crediting unproven); remove it from listings/$CHAIN.json"
     addr="$(deployed_addr "$CHAIN" "$name")"
     [ -n "$addr" ] || die "$name is not in deployments/$CHAIN.json"
-    if [ "$kind" = "adapters" ] && [ "$CHAIN" = "4663" ]; then
+    if [ "$kind" = "adapters" ] && [ "$CHAIN" = "99901" ]; then
       proof="$(jget "$L" ".$kind[$j].forkProof")"
       [ -n "$proof" ] || die "adapter $name refused: forkProof is empty (no fork test on a real quote yet)"
       fork_proof "$name" "$proof"
     fi
+    case "$CHAIN" in 99901|99801) die "adapter $name refused: W1 on Elysium lists no adapter (D45: no oracle to bound a swap)" ;; esac
     on="$("$CAST" call "$REG" "$isfn(address)(bool)" "$addr" --rpc-url "$RPC")" || die "$name: $isfn() read failed"
     eta="$(cnum "$REG" "$pfn(address)(uint64)" "$addr" --rpc-url "$RPC")" || die "$name: $pfn() read failed"
     case "$on" in true|false) ;; *) die "$name: $isfn() returned '$on'" ;; esac
@@ -176,7 +162,6 @@ queue_role() { # <kind adapters|venues> <isFn> <pendingFn> <queueFn>
   done
 }
 queue_role adapters isAdapter pendingAdapter queueAdapter
-queue_role venues isVenue pendingVenue queueVenue
 
 # ── receipt book (opened by the Safe; its admin is the Safe) ──
 rep="$(jget "$L" .book.reporter)"
