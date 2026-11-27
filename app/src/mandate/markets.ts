@@ -44,9 +44,12 @@ export const TEMPLATE_MMF = 0.05;
 /** The master's own HIP-3 stock-perp exposure, per canonical stock: the long notional it holds across the HL venues,
  *  from the runner's position reads (posKey `${venue}|${symbol}`). Shorts (including a hedge's own) count as none.
  *  W1 holdings come only from here; the user's HyperCore spot is W2. */
-export function heldStockExposure(positions: Record<string, number>): Record<string, number> {
+export function heldStockExposure(positions: Record<string, number>, unread: readonly string[] = []): Record<string, number> {
   const out: Record<string, number> = {};
   for (const [k, usd] of Object.entries(positions)) {
+    // a venue not read this tick: its holdings are unknown, so its stale book counts for nothing here (never as zero:
+    // the rules see the venue in MarketView.stale)
+    if (k.includes("|") && unread.includes(k.slice(0, k.indexOf("|")))) continue;
     const sym = k.includes("|") ? k.slice(k.indexOf("|") + 1) : k;
     if (KIND[sym] !== "stock" || !(usd > 0) || !Number.isFinite(usd)) continue;
     out[sym] = Math.round(((out[sym] ?? 0) + usd) * 100) / 100;

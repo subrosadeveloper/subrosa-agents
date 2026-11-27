@@ -563,20 +563,25 @@ export class Runner {
       const bound = (m.mandate.params as { venue?: AgentVenue } | null)?.venue;
       const prices = (bound !== undefined ? feed.pricesByVenue?.[bound] : undefined) ?? feed.prices;
       // holdings: the master's own HIP-3 stock-perp longs from this tick's reads. A venue not read this tick leaves its
-      // holdings unknown, so under a strict feed nothing new is sized from a partial book (closes still run).
+      // holdings UNKNOWN (never empty or zero): the rules hedge what was read and the runner records the rest.
       const positions = this.bookPositions(m);
-      const partial = venues.some((v) => readFailed[v] || expired[v]);
-      const held = feed.strict && partial ? {} : heldStockExposure(positions);
+      const unread = venues.filter((v) => readFailed[v] || expired[v]).sort();
+      const held = heldStockExposure(positions, unread);
       const stockExposureUsd = { ...held };
       for (const [k, u] of Object.entries(feed.stockExposureUsd ?? {})) stockExposureUsd[k] = Math.round(((stockExposureUsd[k] ?? 0) + u) * 100) / 100;
       const view = { nowMs, prices, highs20d: feed.highs20d, stockExposureUsd, positions, weekSpentUsd: m.weekSpentUsd,
         ...(feed.strict ? { strict: true } : {}),
         own: this.ownView(m),
         // r3-r3_runner_policy-02: venues not read this tick; a hedge rule makes no decision from their stale book
-        stale: venues.filter((v) => readFailed[v] || expired[v]).sort() };
+        stale: unread };
       for (const r of this.ruleSet(m)) {
         const prev = m.ruleState[r.id] ?? r.initial();
         const out = r.evaluate(view, prev);
+        if (out.unknown?.length) {
+          // the decision saw only the venues that were read; what the others hold is unknown and not hedged
+          this.say(`holdings unknown master=${m.masterId} rule=${r.id} venues=${out.unknown.join(",")}`);
+          await this.o.log.append({ nowMs, masterId: m.masterId, kind: "event", inputs: null, decision: null, children: [], venueResults: [{ rule: r.id, holdings: "unknown", venues: out.unknown }] });
+        }
         const accepted: boolean[] = [];
         for (const intent of out.intents) {
           if (intent.reduceOnly) { accepted.push(true); await this.closeOnce(m, intent, nowMs, cfgHash, seed, g, res, r.id); continue; }

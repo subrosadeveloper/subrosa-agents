@@ -20,9 +20,14 @@ export interface MarketView {
   /** Simplification 2: what each rule's own orders did, judged by their client ids (never from the net position on
    *  the venue, which the user's own trades share). Keyed by rule id; absent = nothing sent yet. */
   own?: Record<string, OwnFills>;
-  /** Venues whose read failed (or whose key lapsed) this tick: their book is stale, so no hedge decision is made. */
+  /** Venues whose read failed (or whose key lapsed) this tick: their book is stale, so no hedge decision is made on
+   *  them, and their holdings are UNKNOWN: stockExposureUsd then covers only the venues that were read (never a zero
+   *  for what could not be read). */
   stale?: string[];
 }
+
+/** What a rule's decision is. `unknown`: venues whose holdings this decision could not see (recorded by the runner). */
+export interface RuleOut { intents: Intent[]; next: RuleState; unknown?: string[] }
 
 /** A rule's own orders: USD filled by its new-risk (opened) and reduce-only (closed) children since it was compiled,
  *  and whether any of them is still queued, resting or not yet read back. */
@@ -34,7 +39,7 @@ export type RuleState = { readonly [k: string]: Json };
 export interface Rule {
   id: string;
   initial(): RuleState;
-  evaluate(v: MarketView, s: RuleState): { intents: Intent[]; next: RuleState };
+  evaluate(v: MarketView, s: RuleState): RuleOut;
   /** RC5: the state to keep when only some of `out.intents` were accepted (accepted[i]; reduce-only is always true).
    *  Default: every intent accepted -> out.next, otherwise the previous state, so a refused open is retried. */
   settle?(prev: RuleState, out: { intents: Intent[]; next: RuleState }, accepted: boolean[]): RuleState;
@@ -145,9 +150,16 @@ function weekendHedge(id: string, p: WeekendHedgeParams): Rule {
         return hedgeHold(v, s, id, p.venue, p.index);
       }
       if (s.doneDate !== t.date && isLastTradingDayOfWeek(t.date) && t.minutes >= closeMinutes(t.date)) {
+        // hedge what is known; holdings on a venue that could not be read are unknown, never zero, and are recorded
+        const unknown = [...(v.stale ?? [])].sort();
         const exposure = Object.values(v.stockExposureUsd).filter(finitePos).reduce((a, b) => a + b, 0);
         const usd = cents(p.hedgeRatio * exposure);
-        if (usd > 0) return hedgeStart(v, id, p.venue, p.index, usd, { openDate: t.date, doneDate: t.date });
+        if (usd > 0) {
+          const h = hedgeStart(v, id, p.venue, p.index, usd, { openDate: t.date, doneDate: t.date, ...(unknown.length ? { unknown } : {}) });
+          return unknown.length ? { ...h, unknown } : h;
+        }
+        // nothing known to hedge yet while a venue is unread: say so once a day, and keep trying while the window lasts
+        if (unknown.length && s.unknownNoted !== t.date) return { intents: [], next: { ...s, unknownNoted: t.date }, unknown };
       }
       return { intents: [], next: s };
     },
@@ -179,14 +191,18 @@ function protect(id: string, p: ProtectParams, stock: string, venue: PerpVenue):
       const complete = !v.strict || (finitePos(h20) && known);
       if (s.hedged) {
         // recovered above high x (1 - drop/2), or nothing left to protect (a holding that could not be read is not zero)
-        const recovered = price * 200 > high * (200 - p.dropPct) || (exposure <= 0 && (known || !v.strict));
+        // an unread venue may still hold this stock, so "nothing left" needs every venue read
+        const allRead = !(v.stale ?? []).length;
+        const recovered = price * 200 > high * (200 - p.dropPct) || (exposure <= 0 && allRead && (known || !v.strict));
         if (recovered) return hedgeEnd(v, s, id, venue, stock, { high, hedged: false, notional: 0, ...seen });
         const h = hedgeHold(v, s, id, venue, stock);
         return { intents: h.intents, next: { ...h.next, high, ...seen } };
       }
       if (complete && exposure > 0 && price * 100 <= high * (100 - p.dropPct)) {
+        // hedge what is known; a venue not read this tick is recorded as unknown, never counted as zero
         const usd = cents(p.coverRatio * exposure);
-        if (usd > 0) return hedgeStart(v, id, venue, stock, usd, { high, hedged: true, ...seen });
+        const unknown = [...(v.stale ?? [])].sort();
+        if (usd > 0) { const h = hedgeStart(v, id, venue, stock, usd, { high, hedged: true, ...seen }); return unknown.length ? { ...h, unknown } : h; }
       }
       return { intents: [], next: { ...s, high, ...seen } };
     },
