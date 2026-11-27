@@ -1,7 +1,7 @@
 // R8: relayer_runway_days = balance / (median gas cost of the last 50 mined txs x txs per day over 7 days); under 7
 // days relayer_runway_low is 1 and one line goes to the ops alert hook.
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { median, runwayDays, runwayFrom } from "../../src/relayer/runway";
+import { hype, median, runwayDays, runwayFrom, topUpWei, RUNWAY_TARGET_DAYS } from "../../src/relayer/runway";
 import { deadline, deployStack, fund, newHotWallet, newOwner, policy, post, relayer, salt, settle, signOpen, startAnvil, type Chain, type HotWallet, type Stack } from "./helpers";
 
 let ch: Chain, s: Stack, hw: HotWallet;
@@ -54,5 +54,21 @@ test("R8 metrics from real mined relays; low runway sets the flag and alerts onc
   await r.metrics(); await r.tick();
   expect(alerts.length).toBe(1); // one line per drop, not one per scrape
   expect(alerts[0]).toMatch(/runway low: 4\.66\d days/);
+  expect(alerts[0]).toMatch(/ HYPE\); top up the hot wallet with about [0-9.]+ HYPE for 30 days/);
+  expect(metric(m, "relayer_balance_hype")).toBe(hype(median(costs) * 2n));
   expect(alerts[0]).not.toMatch(/0x[0-9a-f]{40}/i); // no addresses in the ops line
+});
+
+test("HYPE runway: top-up to 30 days at the recent pace, and the HYPE figure", () => {
+  const now = 10 * 86_400_000;
+  const mined = Array.from({ length: 14 }, (_, i) => ({ ts: now - i * 12 * 3_600_000, costWei: 10n ** 15n })); // 2 a day at 0.001 HYPE
+  // 30 days x 2 a day x 0.001 HYPE = 0.06 HYPE; holding 0.01 -> 0.05 to add
+  expect(RUNWAY_TARGET_DAYS).toBe(30);
+  expect(topUpWei(10n ** 16n, mined, now)).toBe(5n * 10n ** 16n);
+  expect(topUpWei(10n ** 18n, mined, now)).toBe(0n);
+  expect(topUpWei(0n, [], now)).toBe(0n);
+  expect(hype(5n * 10n ** 16n)).toBe("0.05");
+  expect(hype(1_234_567_890_123_456_789n)).toBe("1.2345");
+  expect(hype(0n)).toBe("0");
+  expect(hype(3n * 10n ** 18n)).toBe("3");
 });

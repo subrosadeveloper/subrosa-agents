@@ -1,7 +1,9 @@
 // Relayer-wallet nonce manager: sequential, starts from the chain's pending count (survives restart), and binds each
 // nonce to exactly one call id so two different calls can never share a nonce. A replacement reuses the nonce for the
 // SAME call only.
-export const REPLACE_AFTER_MS = 60_000;
+/** Elysium makes a block about every 150 ms (live average, elysium-facts 1.5): a tx not mined in 15 s (about 100
+ *  blocks) is stuck, not slow, and is replaced with a bumped fee. */
+export const REPLACE_AFTER_MS = 15_000;
 /** +12.5%, rounded up, and always at least +1 wei so the node accepts it as a replacement. */
 export const bumpFee = (fee: bigint) => (fee * 9n + 7n) / 8n + 1n;
 

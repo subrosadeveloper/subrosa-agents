@@ -1,7 +1,7 @@
-// R3: withdraw and revoke go to their own lane, always drained before open and venueAccount. A full open queue, or
+// R3: withdraw and revoke go to their own lane, always drained before open and bind. A full open queue, or
 // opens held by the fee ceiling, never delays an exit.
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { deadline, deployStack, fund, mint, newHotWallet, newOwner, nonceOf, openDirect, policy, post, relayer, salt, settle, signOpen, signVenue, signWithdraw, startAnvil, type Chain, type HotWallet, type Stack, CENT } from "./helpers";
+import { deadline, deployStack, fund, mint, newHotWallet, newOwner, nonceOf, openDirect, policy, post, relayer, salt, settle, signOpen, signBind, signWithdraw, startAnvil, type Chain, type HotWallet, type Stack, CENT } from "./helpers";
 
 let ch: Chain, s: Stack;
 const wallets: HotWallet[] = [];
@@ -57,7 +57,7 @@ test("R3 opens held by the fee ceiling do not hold the exit; a same-owner earlie
   const n = await nonceOf(ch, s, u.address);
   const o = newOwner();
   const op = await post(r, await signOpen(o, s, salt("held"), policy(o.address), 0n, await deadline(ch)));
-  const va = await post(r, await signVenue(u, s, vault, o.address, ("0x" + "ab".repeat(32)) as `0x${string}`, n, await deadline(ch)));
+  const va = await post(r, await signBind(u, s, vault, o.address, "0x000000000000000000000000000000000000beef", n, await deadline(ch)));
   expect(va.status).toBe(202);
   // the owner exits right after: signed at the next nonce while the venue change still waits
   const w = await post(r, await signWithdraw(u, s, vault, s.token, u.address, 9n * CENT, n + 1n, await deadline(ch)));

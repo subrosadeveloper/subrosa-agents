@@ -15,7 +15,7 @@ export interface Limits {
   exitUnknown: Rate; // r2-relayer-03: one strict shared bucket for clients whose address is unknown, never a known one's
   openPerIp: Rate; openPerOwner: Rate; // opens and venue-account changes
   exitPendingPerOwner: number; // queued + sent items of one owner, any kind, beyond which a new exit is not relayed
-  openPendingPerOwner: number; // queued + sent items of one owner beyond which a new open/venueAccount is refused
+  openPendingPerOwner: number; // queued + sent items of one owner beyond which a new open/bind is refused
   bodyMaxBytes: number;
   gasPerHour: number; gasPerDay: number; // shared relayed-gas pool (gas units): exits past a vault's allowance, and opens (half)
   allowanceGasPerDay: number; // ER-2: global ceiling per UTC day on gas paid from per-vault exit allowances (gas units)

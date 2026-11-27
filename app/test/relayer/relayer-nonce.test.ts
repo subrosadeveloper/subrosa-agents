@@ -1,7 +1,7 @@
 // R5: relayer-wallet nonces are sequential, survive a restart (read from the pending count), a stuck tx is replaced
 // after 60 s with +12.5% fees and the SAME calldata, and no nonce ever carries two different calls.
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { NonceManager, bumpFee } from "../../src/relayer/nonce";
+import { NonceManager, REPLACE_AFTER_MS, bumpFee } from "../../src/relayer/nonce";
 import { deadline, deployStack, fund, newHotWallet, newOwner, policy, post, relayer, salt, settle, signOpen, startAnvil, type Chain, type HotWallet, type Stack } from "./helpers";
 
 let ch: Chain, s: Stack;
@@ -39,7 +39,7 @@ test("R5 a restarted relayer continues from the pending nonce", async () => {
   } finally { await ch.rpcReq("evm_setAutomine", [true]); }
 });
 
-test("R5 a tx stuck 60 s is replaced with +12.5% fees, same nonce, same calldata; only one mines", async () => {
+test("R5 a tx stuck REPLACE_AFTER_MS (15 s, about 100 Elysium blocks) is replaced with +12.5% fees, same nonce, same calldata; only one mines", async () => {
   const hw = await hot();
   let t = 1_000_000;
   await ch.rpcReq("evm_setAutomine", [false]);
@@ -49,7 +49,8 @@ test("R5 a tx stuck 60 s is replaced with +12.5% fees, same nonce, same calldata
     await r.pump();
     const it = r.items.get(id)!;
     const f0 = it.fees!;
-    t += 59_000; await r.track();
+    expect(REPLACE_AFTER_MS).toBe(15_000);
+    t += REPLACE_AFTER_MS - 1_000; await r.track();
     expect(it.hashes.length).toBe(1); // not yet
     t += 1_000; await r.track();
     expect(it.hashes.length).toBe(2);

@@ -8,13 +8,16 @@ import path from "node:path";
 import { spawnAnvil, type AnvilProc } from "../../../test-support/spawn-anvil";
 import { createPublicClient, createWalletClient, encodeAbiParameters, http, keccak256, toHex, type Address, type Hex, type LocalAccount } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { openTypedData, revokeTypedData, venueAccountTypedData, withdrawTypedData, type Policy } from "../../../sdk/src/vault";
+import { bindHyperCoreTypedData, openTypedData, revokeTypedData, withdrawTypedData, type Policy } from "../../../sdk/src/vault";
 import { encryptKeystore } from "../../src/relayer/keystore";
 import { createRelayer, type RelayerConfig } from "../../src/relayer/service";
 import type { RegionConfig } from "../../src/region/index";
 
 export const APP = new URL("../..", import.meta.url).pathname;
-export const CONTRACTS = new URL("../../../contracts/", import.meta.url).pathname;
+// SUBROSA_CONTRACTS_DIR: another contracts/ tree (with its forge out/) to deploy from, and SUBROSA_GENERATED_JSON
+// the contracts.json that matches it: for a lane testing against another lane's contracts before they share a tree.
+export const CONTRACTS = process.env.SUBROSA_CONTRACTS_DIR ? process.env.SUBROSA_CONTRACTS_DIR.replace(/\/?$/, "/") : new URL("../../../contracts/", import.meta.url).pathname;
+export const GENERATED_JSON = process.env.SUBROSA_GENERATED_JSON ? new URL(`file://${process.env.SUBROSA_GENERATED_JSON}`) : new URL("../../src/generated/contracts.json", import.meta.url);
 const OUT = CONTRACTS + "out/";
 export function art(n: string): { abi: any; bytecode: Hex } {
   const j = JSON.parse(fs.readFileSync(`${OUT}${n}.sol/${n}.json`, "utf8"));
@@ -63,7 +66,10 @@ export async function listToken(ch: Chain, s: { registry: Address }, token: Addr
   const list = Array.isArray(token) ? token : [token];
   const w = createWalletClient({ transport: http(ch.rpc), account: ch.deployer, chain: null as any });
   const abi = art("AgentRegistry").abi;
-  const cfg = { listed: true, fixedUsd: true, isStock: false, multiplierEmbedded: false, decimals, maxStale: 0, actionGuard: 0, feed: "0x0000000000000000000000000000000000000000" };
+  // Elysium Asset (listed, fixedUsd, decimals, source); the pre-port struct only while contracts/out is the old build
+  const fields = (abi.find((x: any) => x.name === "queueAsset")?.inputs?.[1]?.components ?? []).map((c: any) => c.name);
+  const cfg = fields.includes("source") ? { listed: true, fixedUsd: true, decimals, source: "0x0000000000000000000000000000000000000000" }
+    : { listed: true, fixedUsd: true, isStock: false, multiplierEmbedded: false, decimals, maxStale: 0, actionGuard: 0, feed: "0x0000000000000000000000000000000000000000" };
   const tx = async (functionName: string, args: unknown[]) => {
     const hash = await w.writeContract({ address: s.registry, abi, functionName, args, account: ch.deployer, chain: null, gas: 1_000_000n } as any);
     const r = await ch.pub.waitForTransactionReceipt({ hash });
@@ -195,9 +201,9 @@ export async function signRevoke(o: LocalAccount, s: Stack, vault: Address, nonc
   const sig = await o.signTypedData(revokeTypedData(s.factory, 31337, vault, nonce, dl) as any);
   return { kind: "revoke", args: { vault, deadline: dl }, sig };
 }
-export async function signVenue(o: LocalAccount, s: Stack, vault: Address, venue: Address, account: Hex, nonce: bigint, dl: bigint) {
-  const sig = await o.signTypedData(venueAccountTypedData(s.factory, 31337, vault, venue, account, nonce, dl) as any);
-  return { kind: "venueAccount", args: { vault, venue, account, deadline: dl }, sig };
+export async function signBind(o: LocalAccount, s: Stack, vault: Address, hlAccount: Address, registrar: Address, nonce: bigint, dl: bigint) {
+  const sig = await o.signTypedData(bindHyperCoreTypedData(s.factory, 31337, vault, hlAccount, registrar, nonce, dl) as any);
+  return { kind: "bind", args: { vault, hlAccount, registrar, deadline: dl }, sig };
 }
 
 /** Opens a vault for `o` directly (deployer pays) so exit tests start from a live vault. Returns the vault. */

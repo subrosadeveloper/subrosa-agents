@@ -4,7 +4,7 @@ export interface LogEntry { event: string; kind?: string; id?: string; txHash?: 
 export type Sink = (line: string) => void;
 
 const EVENT_RE = /^[a-z_]{1,32}$/;
-const KIND_RE = /^(open|withdraw|revoke|venueAccount)$/;
+const KIND_RE = /^(open|withdraw|revoke|bind)$/;
 const HASH_RE = /^0x[0-9a-f]{64}$/i;
 const CODE_RE = /^[a-z_]{1,32}$/;
 

@@ -33,7 +33,7 @@ export function splitTime(line: string): { ms: number | null; rest: string } {
 }
 
 export interface RelayerCounts {
-  /** On-chain relayed txs with a receipt, by kind (open, withdraw, revoke, venueAccount). */
+  /** On-chain relayed txs with a receipt, by kind (open, withdraw, revoke, bind). */
   mined: Record<string, number>;
   reverted: number;
   refused: Record<string, number>;
@@ -176,7 +176,7 @@ export interface Report {
 
 const why = (m: Missing) => `unknown (${m.missing})`;
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
-const KINDS = ["open", "withdraw", "revoke", "venueAccount"];
+const KINDS = ["open", "withdraw", "revoke", "bind"];
 
 /** The owner's six lines. Numbers only; a missing source says why. */
 export function sixLines(r: Report): string[] {

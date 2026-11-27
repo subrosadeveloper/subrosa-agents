@@ -6,7 +6,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { decodeErrorResult, type Address, type Hex } from "viem";
 import { encodeCall, FACTORY_ABI, parseRequest, type Kind } from "../../src/relayer/calls";
-import { deadline, deployStack, fund, mint, newHotWallet, newOwner, nonceOf, openDirect, policy, post, relayer, salt, signOpen, signRevoke, signVenue, signWithdraw, startAnvil, type Chain, type HotWallet, type Stack, CENT } from "./helpers";
+import { deadline, deployStack, fund, mint, newHotWallet, newOwner, nonceOf, openDirect, policy, post, relayer, salt, signOpen, signRevoke, signBind, signWithdraw, startAnvil, type Chain, type HotWallet, type Stack, CENT } from "./helpers";
 
 const RUNS = 500;
 let ch: Chain, s: Stack, hw: HotWallet;
@@ -41,23 +41,23 @@ test(`R1 ${RUNS} single-field mutations: relayer refuses, factory reverts BadSig
     if (k === "open") return signOpen(fresh, s, salt("fz"), policy(fresh.address), 0n, dl);
     if (k === "withdraw") return signWithdraw(o, s, vault, s.token, o.address, 1000n * CENT, n, dl);
     if (k === "revoke") return signRevoke(o, s, vault, n, dl);
-    return signVenue(o, s, vault, venue, rhex(32), n, dl);
+    return signBind(o, s, vault, venue, "0x000000000000000000000000000000000000beef", n, dl);
   };
   const FIELDS: Record<Kind, string[]> = {
     open: ["owner", "salt", "deadline", "policy.agent", "policy.agentUntil", "policy.dayCapUsd6", "policy.maxTradeUsd6", "policy.maxSlippageBps"],
     withdraw: ["vault", "token", "to", "amount", "deadline"],
     revoke: ["vault", "deadline"],
-    venueAccount: ["vault", "venue", "account", "deadline"],
+    bind: ["vault", "hlAccount", "registrar", "deadline"],
   };
   // control: every untampered request passes the relayer's checks (simulated, not sent)
-  for (const k of ["open", "withdraw", "revoke", "venueAccount"] as Kind[]) {
+  for (const k of ["open", "withdraw", "revoke", "bind"] as Kind[]) {
     const p = parseRequest(await build(k));
     if (!p.ok) throw new Error(p.detail);
     await ch.pub.call({ account: hw.account.address, to: s.factory, data: encodeCall(k, p.value.args, p.value.sig) });
   }
   const seen: Record<string, number> = {};
   for (let i = 0; i < RUNS; i++) {
-    const kinds: Kind[] = ["open", "withdraw", "revoke", "venueAccount"];
+    const kinds: Kind[] = ["open", "withdraw", "revoke", "bind"];
     const kind = kinds[i % 4];
     const req: any = structuredClone(await build(kind));
     const field = FIELDS[kind][rint(FIELDS[kind].length)];

@@ -47,7 +47,7 @@ test("RC8 a withdraw of an unlisted token is not paid for; the owner sends the s
 test("RC8 a listed token whose transfer burns gas is refused too_costly, nothing is sent; the owner still withdraws", async () => {
   const r = relayer(ch, s, { account: hw.account });
   const burner = await deployRaw(ch, BURNER as any);
-  await listToken(ch, s, burner);
+  await listToken(ch, s, burner, 1); // its decimals() answers 1, and the registry lists only a token's own decimals
   const u = newOwner(); const vault = await openDirect(ch, s, u);
   const req = await signWithdraw(u, vault, burner, 1n);
   const before = await sentCount();

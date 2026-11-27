@@ -38,7 +38,7 @@ test("R3 every gate closed: withdraw and revoke are accepted and mined; open is 
 test("R3 exits are not in the gated set, and the region gate cannot be mounted on an exit scope", () => {
   expect([...EXIT_KINDS].sort()).toEqual(["revoke", "withdraw"]);
   const src = readFileSync(new URL("../../src/relayer/service.ts", import.meta.url), "utf8");
-  expect(src).toMatch(/const GATED: ReadonlySet<Kind> = new Set<Kind>\(\["open", "venueAccount"\]\)/);
+  expect(src).toMatch(/const GATED: ReadonlySet<Kind> = new Set<Kind>\(\["open", "bind"\]\)/);
   expect(() => regionMiddleware("withdraw" as any)).toThrow();
   expect(() => regionMiddleware("revoke" as any)).toThrow();
 });

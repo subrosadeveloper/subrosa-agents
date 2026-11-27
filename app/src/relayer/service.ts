@@ -17,7 +17,7 @@ import { encodeCall, FACTORY_ABI, isExit, parseRequest, recoverSigner, requestId
 import { NonceManager, REPLACE_AFTER_MS, bumpFee } from "./nonce";
 import { Buckets, clientIp, clientNet48, clientPrefix, DEFAULT_LIMITS, opaque, type Limits } from "./ratelimit";
 import { makeLogger, type Logger } from "./log";
-import { promNum, runwayFrom, type Mined } from "./runway";
+import { hype, promNum, runwayFrom, topUpWei, RUNWAY_TARGET_DAYS, type Mined } from "./runway";
 
 export type State = "queued" | "sent" | "mined" | "failed";
 export type Lane = "exit" | "open";
@@ -54,7 +54,7 @@ export interface RelayerConfig {
   factory: Address;
   account?: LocalAccount; // undefined: no signer mounted (requests still checked and queued)
   maxFeeWei: bigint; // opens wait above this; exits never do
-  region: RegionConfig; // applies to open and venueAccount only
+  region: RegionConfig; // applies to open and bind only
   openQueueMax?: number; // cap on the OPEN lane only
   guideUrl?: string; // self-submit guide (todo 18)
   alert?: (text: string) => unknown; // ops alert hook (runway low)
@@ -68,14 +68,14 @@ export interface RelayerConfig {
   autoStart?: boolean;
 }
 
-const GATED: ReadonlySet<Kind> = new Set<Kind>(["open", "venueAccount"]);
+const GATED: ReadonlySet<Kind> = new Set<Kind>(["open", "bind"]);
 // Most gas the relayer pays for one action (estimate x1.2). A listed token's transfer is far below the withdraw cap; a
 // token that burns gas is refused and left to the owner, who can always send the same signature themselves.
 // r2-relayer-L03: the caps bound the action's own execution gas. On an Arbitrum Orbit chain (Robinhood Chain) the gas
 // estimate also carries the chain's L1 data charge, which moves with L1 prices and is no measure of what the call runs;
 // it is read from the chain (NodeInterface) and left out of the cap check. The relayer's spending stays bounded by the
 // full estimate: that is the transaction's gas limit and what the hourly/daily pools and the allowance ceiling charge.
-export const GAS_CAPS: Record<Kind, bigint> = { open: 1_500_000n, withdraw: 300_000n, revoke: 150_000n, venueAccount: 200_000n };
+export const GAS_CAPS: Record<Kind, bigint> = { open: 1_500_000n, withdraw: 300_000n, revoke: 150_000n, bind: 200_000n };
 /** When the chain's L1 share cannot be read, an EXIT may use this much on top of its cap (opens get nothing extra), so a
  *  failed read never refuses an exit for the L1 data charge alone. */
 export const L1_FALLBACK_GAS = 1_000_000n;
@@ -86,8 +86,8 @@ const NODE_INTERFACE_ABI = [
 ] as const;
 const REGISTRY_ABI = [
   { type: "function", name: "asset", stateMutability: "view", inputs: [{ type: "address" }], outputs: [{ type: "tuple", components: [
-    { name: "listed", type: "bool" }, { name: "fixedUsd", type: "bool" }, { name: "isStock", type: "bool" }, { name: "multiplierEmbedded", type: "bool" },
-    { name: "decimals", type: "uint8" }, { name: "maxStale", type: "uint32" }, { name: "actionGuard", type: "uint32" }, { name: "feed", type: "address" }] }] },
+    // AgentTypes.Asset on Elysium: either 1 token = 1 USD (USDC) or a price source prices it
+    { name: "listed", type: "bool" }, { name: "fixedUsd", type: "bool" }, { name: "decimals", type: "uint8" }, { name: "source", type: "address" }] }] },
 ] as const;
 const NONCE_LOOKBACK = 4n; // bounded: each step is one signature recovery on the event loop (r1-relayer-03)
 const ZERO = "0x0000000000000000000000000000000000000000";
@@ -111,7 +111,7 @@ export function createRelayer(cfg: RelayerConfig) {
   const now = cfg.now ?? Date.now;
   const log = cfg.log ?? makeLogger();
   const guide = cfg.guideUrl ?? DEFAULT_GUIDE;
-  const chain = defineChain({ id: cfg.chainId, name: `chain-${cfg.chainId}`, nativeCurrency: { name: "ETH", symbol: "ETH", decimals: 18 }, rpcUrls: { default: { http: [cfg.rpcUrl] } } });
+  const chain = defineChain({ id: cfg.chainId, name: `chain-${cfg.chainId}`, nativeCurrency: { name: "HYPE", symbol: "HYPE", decimals: 18 }, rpcUrls: { default: { http: [cfg.rpcUrl] } } });
   const pub = createPublicClient({ chain, transport: http(cfg.rpcUrl), pollingInterval: 50 }) as PublicClient;
   const wallet = cfg.account ? createWalletClient({ chain, transport: http(cfg.rpcUrl), account: cfg.account }) : undefined;
   const nm = new NonceManager(async () => (cfg.account ? pub.getTransactionCount({ address: cfg.account.address, blockTag: "pending" }) : 0));
@@ -307,9 +307,11 @@ export function createRelayer(cfg: RelayerConfig) {
   }
 
   async function runway() {
-    const r = runwayFrom(await balance().catch(() => 0n), mined, now());
+    const bal = await balance().catch(() => 0n);
+    const r = runwayFrom(bal, mined, now());
     if (r.low && !wasLow) {
-      try { await cfg.alert?.(`relayer runway low: ${promNum(r.days)} days left on chain ${cfg.chainId}; top up the hot wallet (runbook relayer.md)`); } catch {}
+      const add = topUpWei(bal, mined, now());
+      try { await cfg.alert?.(`relayer runway low: ${promNum(r.days)} days left on chain ${cfg.chainId} (${hype(bal)} HYPE); top up the hot wallet with about ${hype(add)} HYPE for ${RUNWAY_TARGET_DAYS} days (runbook relayer.md)`); } catch {}
     }
     wasLow = r.low;
     return r;
@@ -718,7 +720,9 @@ export function createRelayer(cfg: RelayerConfig) {
     const bal = await balance().catch(() => 0n);
     const r = await runway();
     return [
-      "# HELP relayer_balance_wei Hot wallet balance in wei.", "# TYPE relayer_balance_wei gauge", `relayer_balance_wei ${bal}`,
+      "# HELP relayer_balance_wei Hot wallet balance in wei (HYPE, 18 decimals).", "# TYPE relayer_balance_wei gauge", `relayer_balance_wei ${bal}`,
+      "# HELP relayer_balance_hype Hot wallet balance in HYPE.", "# TYPE relayer_balance_hype gauge", `relayer_balance_hype ${hype(bal)}`,
+      "# HELP relayer_topup_hype HYPE that brings the runway to 30 days at the recent pace.", "# TYPE relayer_topup_hype gauge", `relayer_topup_hype ${hype(topUpWei(bal, mined, now()))}`,
       "# HELP relayer_runway_days Balance / (median cost of last 50 mined txs x txs per day over 7 days).", "# TYPE relayer_runway_days gauge", `relayer_runway_days ${promNum(r.days)}`,
       "# HELP relayer_runway_low 1 when runway is under 7 days.", "# TYPE relayer_runway_low gauge", `relayer_runway_low ${r.low ? 1 : 0}`,
       "# HELP relayer_queue_depth Items waiting to be sent, per lane.", "# TYPE relayer_queue_depth gauge",
@@ -737,7 +741,7 @@ export function createRelayer(cfg: RelayerConfig) {
   const app = new Hono();
   app.use("*", cors(cfg.corsOrigins ?? [])); // first: preflights never reach the relay routes
   // Only the JSON body is read. No header (X-Forwarded-For included) is read or stored by the relay routes; the
-  // region gate reads its own country source for open and venueAccount and keeps nothing.
+  // region gate reads its own country source for open and bind and keeps nothing.
   app.post("/v1/relay", async (c) => {
     // Size bound before anything is parsed (r1-relayer-03). main.ts also caps the body at the server.
     const len = Number(c.req.header("content-length") ?? "0");

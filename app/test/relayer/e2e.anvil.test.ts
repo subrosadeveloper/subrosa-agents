@@ -8,10 +8,10 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { createWalletClient, getAddress, http, type Address, type Hex } from "viem";
 import { factoryFor } from "../../src/relayer/env";
-import { art, listToken, CONTRACTS, fund, newHotWallet, newOwner, policy, post, relayer, salt, settle, signOpen, signRevoke, signVenue, signWithdraw, startAnvil, type Chain, type HotWallet, type Stack } from "./helpers";
+import { art, listToken, CONTRACTS, GENERATED_JSON, fund, newHotWallet, newOwner, policy, post, relayer, salt, settle, signOpen, signRevoke, signBind, signWithdraw, startAnvil, type Chain, type HotWallet, type Stack } from "./helpers";
 
-let ch: Chain, s: Stack, hw: HotWallet, usdg: Address, tmp: string;
-const generated = JSON.parse(fs.readFileSync(new URL("../../src/generated/contracts.json", import.meta.url), "utf8"))["31337"].addresses;
+let ch: Chain, s: Stack, hw: HotWallet, usdc: Address, tmp: string;
+const generated = JSON.parse(fs.readFileSync(GENERATED_JSON, "utf8"))["31337"].addresses;
 
 beforeAll(async () => {
   ch = await startAnvil(31337);
@@ -28,18 +28,18 @@ beforeAll(async () => {
   const out = JSON.parse(fs.readFileSync(path.join(tmp, "out.json"), "utf8"));
   const addrs = out.addresses ?? out;
   expect(getAddress(addrs.AgentVaultFactory)).toBe(getAddress(generated.AgentVaultFactory));
-  s = { factory: factoryFor(31337), registry: getAddress(generated.AgentRegistry), token: getAddress(generated.MockUSDG), value: getAddress(generated.MockUSDG), vaultAbi: art("AgentVault").abi, tokenAbi: art("MockUSDG").abi };
-  usdg = s.token;
-  // The deploy lists no asset; the owner Safe lists USDG through the timelock. The relayer pays only for withdrawals
+  s = { factory: factoryFor(31337, GENERATED_JSON), registry: getAddress(generated.AgentRegistry), token: getAddress(generated.MockUSDC), value: getAddress(generated.MockUSDC), vaultAbi: art("AgentVault").abi, tokenAbi: art("MockUSDC").abi };
+  usdc = s.token;
+  // The deploy lists no asset; the owner Safe lists USDC through the timelock. The relayer pays only for withdrawals
   // of listed tokens (r1-relayer-02), so list it here the same way (queue, wait out the delay, apply).
-  if (!((await ch.pub.readContract({ address: s.registry, abi: art("AgentRegistry").abi, functionName: "asset", args: [usdg] })) as any).listed) {
+  if (!((await ch.pub.readContract({ address: s.registry, abi: art("AgentRegistry").abi, functionName: "asset", args: [usdc] })) as any).listed) {
     const owner = (await ch.pub.readContract({ address: s.registry, abi: art("AgentRegistry").abi, functionName: "owner" })) as Address;
     await ch.rpcReq("anvil_impersonateAccount", [owner]); await fund(ch, owner);
     // R2: plus a token to deposit at a vault's address before a relayed open (opens need a vault that holds value)
     const w = createWalletClient({ transport: http(ch.rpc), account: ch.deployer, chain: null as any });
     const hash = await w.deployContract({ abi: art("MockERC20").abi, bytecode: art("MockERC20").bytecode, args: ["Open Deposit", "ODEP", 6], gas: 8_000_000n, account: ch.deployer, chain: null } as any);
     s.value = (await ch.pub.waitForTransactionReceipt({ hash })).contractAddress!;
-    await listToken({ ...ch, deployer: owner }, s, [usdg, s.value], 6);
+    await listToken({ ...ch, deployer: owner }, s, [usdc, s.value], 6);
     await ch.rpcReq("anvil_stopImpersonatingAccount", [owner]);
   }
   hw = newHotWallet(); await fund(ch, hw.account.address);
@@ -49,7 +49,7 @@ afterAll(() => { ch?.kill(); hw?.cleanup(); if (tmp) fs.rmSync(tmp, { recursive:
 const rd = (address: Address, abi: any, functionName: string, args: unknown[] = []) => ch.pub.readContract({ address, abi, functionName, args }) as Promise<any>;
 const facAbi = art("AgentVaultFactory").abi;
 
-test("R11 open -> venueAccount -> revoke -> withdraw, all by signature through the relayer", async () => {
+test("R11 open -> bind HyperCore account -> revoke -> withdraw, all by signature through the relayer", async () => {
   expect(s.factory).toBe(getAddress(generated.AgentVaultFactory)); // factory comes from the generated file
   const r = relayer(ch, s, { account: hw.account });
   const u = newOwner(), agent = newOwner(), dest = newOwner();
@@ -69,18 +69,18 @@ test("R11 open -> venueAccount -> revoke -> withdraw, all by signature through t
   expect(await rd(s.factory, facAbi, "ownerOf", [vault])).toBe(u.address);
   expect((await rd(vault, s.vaultAbi, "policy"))[0]).toBe(agent.address);
 
-  const venue = getAddress(generated.ArcusGateway), acct = ("0x" + "5a".repeat(32)) as Hex;
-  await flow(await signVenue(u, s, vault, venue, acct, 1n, dl));
-  expect(await rd(vault, s.vaultAbi, "venueAccount", [venue])).toBe(acct);
+  const hl = newOwner().address, registrar = newOwner().address;
+  await flow(await signBind(u, s, vault, hl, registrar, 1n, dl));
+  expect(await rd(vault, s.vaultAbi, "hyperCoreBinding")).toEqual([hl, registrar]);
 
   await flow(await signRevoke(u, s, vault, 2n, dl));
   expect((await rd(vault, s.vaultAbi, "policy"))[0]).toBe("0x0000000000000000000000000000000000000000");
 
   const w = (await import("viem")).createWalletClient({ transport: (await import("viem")).http(ch.rpc), account: ch.deployer, chain: null as any });
-  await ch.pub.waitForTransactionReceipt({ hash: await w.writeContract({ address: usdg, abi: s.tokenAbi, functionName: "mint", args: [vault, 1_234_567n], account: ch.deployer, chain: null } as any) });
-  await flow(await signWithdraw(u, s, vault, usdg, dest.address, 2n ** 256n - 1n, 3n, dl)); // max = everything
-  expect(await rd(usdg, s.tokenAbi, "balanceOf", [dest.address])).toBe(1_234_567n);
-  expect(await rd(usdg, s.tokenAbi, "balanceOf", [vault])).toBe(0n);
+  await ch.pub.waitForTransactionReceipt({ hash: await w.writeContract({ address: usdc, abi: s.tokenAbi, functionName: "mint", args: [vault, 1_234_567n], account: ch.deployer, chain: null } as any) });
+  await flow(await signWithdraw(u, s, vault, usdc, dest.address, 2n ** 256n - 1n, 3n, dl)); // max = everything
+  expect(await rd(usdc, s.tokenAbi, "balanceOf", [dest.address])).toBe(1_234_567n);
+  expect(await rd(usdc, s.tokenAbi, "balanceOf", [vault])).toBe(0n);
   expect(await rd(s.factory, facAbi, "nonces", [u.address])).toBe(4n);
   // the owner address never held or spent gas
   expect(await ch.pub.getBalance({ address: u.address })).toBe(0n);

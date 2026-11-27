@@ -3,10 +3,11 @@
 // signature over exactly those fields, so any change makes the call revert.
 import { z } from "zod";
 import { concat, encodeFunctionData, keccak256, numberToHex, recoverTypedDataAddress, type Address, type Hex } from "viem";
-import { openTypedData, revokeTypedData, venueAccountTypedData, withdrawTypedData } from "../../../sdk/src/vault";
+import { bindHyperCoreTypedData, openTypedData, revokeTypedData, withdrawTypedData } from "../../../sdk/src/vault";
 
-export type Kind = "open" | "withdraw" | "revoke" | "venueAccount";
-export const KINDS: Kind[] = ["open", "withdraw", "revoke", "venueAccount"];
+/** bind: the owner names the vault's HyperCore account and its registrar (D47, store-only). */
+export type Kind = "open" | "withdraw" | "revoke" | "bind";
+export const KINDS: Kind[] = ["open", "withdraw", "revoke", "bind"];
 /** Exits: their own lane, ahead of everything, never gated. */
 export const EXIT_KINDS: ReadonlySet<Kind> = new Set<Kind>(["withdraw", "revoke"]);
 export const isExit = (k: Kind) => EXIT_KINDS.has(k);
@@ -26,8 +27,8 @@ export const FACTORY_ABI = [
     inputs: [{ name: "vault", type: "address" }, { name: "token", type: "address" }, { name: "to", type: "address" }, { name: "amount", type: "uint256" }, { name: "deadline", type: "uint256" }, { name: "sig", type: "bytes" }] },
   { type: "function", name: "revokeBySig", stateMutability: "nonpayable", outputs: [],
     inputs: [{ name: "vault", type: "address" }, { name: "deadline", type: "uint256" }, { name: "sig", type: "bytes" }] },
-  { type: "function", name: "setVenueAccountBySig", stateMutability: "nonpayable", outputs: [],
-    inputs: [{ name: "vault", type: "address" }, { name: "venue", type: "address" }, { name: "account", type: "bytes32" }, { name: "deadline", type: "uint256" }, { name: "sig", type: "bytes" }] },
+  { type: "function", name: "bindHyperCoreAccountBySig", stateMutability: "nonpayable", outputs: [],
+    inputs: [{ name: "vault", type: "address" }, { name: "hlAccount", type: "address" }, { name: "registrar", type: "address" }, { name: "deadline", type: "uint256" }, { name: "sig", type: "bytes" }] },
   { type: "function", name: "nonces", stateMutability: "view", inputs: [{ type: "address" }], outputs: [{ type: "uint256" }] },
   { type: "function", name: "ownerOf", stateMutability: "view", inputs: [{ type: "address" }], outputs: [{ type: "address" }] },
   { type: "function", name: "registry", stateMutability: "view", inputs: [], outputs: [{ type: "address" }] },
@@ -50,19 +51,19 @@ export const ARG_SCHEMAS = {
   }),
   withdraw: z.strictObject({ vault: addr, token: addr, to: addr, amount: uint(256), deadline: uint(256) }),
   revoke: z.strictObject({ vault: addr, deadline: uint(256) }),
-  venueAccount: z.strictObject({ vault: addr, venue: addr, account: b32, deadline: uint(256) }),
+  bind: z.strictObject({ vault: addr, hlAccount: addr, registrar: addr, deadline: uint(256) }),
 } as const;
 
 export type Args = {
   open: z.output<typeof ARG_SCHEMAS.open>;
   withdraw: z.output<typeof ARG_SCHEMAS.withdraw>;
   revoke: z.output<typeof ARG_SCHEMAS.revoke>;
-  venueAccount: z.output<typeof ARG_SCHEMAS.venueAccount>;
+  bind: z.output<typeof ARG_SCHEMAS.bind>;
 };
 export type AnyArgs = Args[Kind];
 
 export const RelayBody = z.strictObject({
-  kind: z.enum(["open", "withdraw", "revoke", "venueAccount"]),
+  kind: z.enum(["open", "withdraw", "revoke", "bind"]),
   args: z.unknown(),
   // Exactly 65 bytes: the factory accepts nothing else (ECDSA.sol), and an unbounded string costs CPU (r1-relayer-03).
   sig: z.string().max(132).regex(/^0x[0-9a-fA-F]{130}$/).transform((s) => s as Hex),
@@ -92,9 +93,9 @@ export function encodeCall(kind: Kind, args: AnyArgs, sig: Hex): Hex {
       const a = args as Args["revoke"];
       return encodeFunctionData({ abi: FACTORY_ABI, functionName: "revokeBySig", args: [a.vault, a.deadline, sig] });
     }
-    case "venueAccount": {
-      const a = args as Args["venueAccount"];
-      return encodeFunctionData({ abi: FACTORY_ABI, functionName: "setVenueAccountBySig", args: [a.vault, a.venue, a.account, a.deadline, sig] });
+    case "bind": {
+      const a = args as Args["bind"];
+      return encodeFunctionData({ abi: FACTORY_ABI, functionName: "bindHyperCoreAccountBySig", args: [a.vault, a.hlAccount, a.registrar, a.deadline, sig] });
     }
   }
 }
@@ -105,7 +106,7 @@ export function typedDataFor(kind: Kind, args: AnyArgs, chainId: number, factory
     case "open": { const a = args as Args["open"]; return openTypedData(factory, chainId, a.owner, a.salt, a.policy, nonce, a.deadline); }
     case "withdraw": { const a = args as Args["withdraw"]; return withdrawTypedData(factory, chainId, a.vault, a.token, a.to, a.amount, nonce, a.deadline); }
     case "revoke": { const a = args as Args["revoke"]; return revokeTypedData(factory, chainId, a.vault, nonce, a.deadline); }
-    case "venueAccount": { const a = args as Args["venueAccount"]; return venueAccountTypedData(factory, chainId, a.vault, a.venue, a.account, nonce, a.deadline); }
+    case "bind": { const a = args as Args["bind"]; return bindHyperCoreTypedData(factory, chainId, a.vault, a.hlAccount, a.registrar, nonce, a.deadline); }
   }
 }
 
