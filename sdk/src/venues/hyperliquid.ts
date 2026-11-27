@@ -52,8 +52,27 @@ export function assertFreshAgent(addr: Address, everUsed: Set<string>) {
   if (everUsed.has(addr.toLowerCase())) throw new Error("agent address was used before");
 }
 
-/** Actions an approved agent may sign, per docs. Anything that moves funds to another address is excluded. */
-export const HL_AGENT_ACTIONS = ["order", "cancel", "cancelByCloid", "modify", "batchModify", "scheduleCancel", "updateLeverage", "updateIsolatedMargin", "twapOrder", "twapCancel"] as const;
+/** Actions our agent signer signs: exactly what the adapter sends (place = updateLeverage + order; cancel by oid or
+ *  client id). Everything else is refused before signing (D30/D51), whatever the venue would accept from an agent. */
+export const HL_AGENT_ACTIONS = ["order", "cancel", "cancelByCloid", "updateLeverage"] as const;
+/** Action types (exact names from the official Python and TypeScript SDKs, 2026-11-27) our signer must refuse: every
+ *  transfer, withdrawal and approval, agentSendAsset (an agent moving funds between the user's dexes, D59), staking and
+ *  delegation, vault, sub-account, multisig, deploy and account-setting actions. Pinned by a test; the signer itself
+ *  is an allow-list, so a type missing here is refused all the same. */
+export const HL_REFUSED_ACTIONS = [
+  // transfers and withdrawals
+  "withdraw3", "usdSend", "spotSend", "sendAsset", "agentSendAsset", "usdClassTransfer", "sendToEvmWithData", "subAccountTransfer",
+  "subAccountSpotTransfer", "vaultTransfer", "vaultDistribute", "hip3LiquidatorTransfer", "topUpIsolatedOnlyMargin", "borrowLend",
+  // staking and delegation
+  "cDeposit", "cWithdraw", "tokenDelegate", "claimRewards", "linkStakingUser", "stakingLinkDisableTradingUser", "CValidatorAction", "CSignerAction",
+  "cValidatorAction", "cSignerAction", "validatorL1Stream",
+  // approvals, accounts, multisig, deploys, settings
+  "approveAgent", "approveBuilderFee", "convertToMultiSigUser", "multiSig", "createSubAccount", "subAccountModify", "createVault", "vaultModify",
+  "spotDeploy", "perpDeploy", "evmUserModify", "userDexAbstraction", "agentEnableDexAbstraction", "userSetAbstraction", "agentSetAbstraction",
+  "userPortfolioMargin", "setReferrer", "registerReferrer", "setDisplayName", "spotUser", "gossipPriorityBid", "reserveRequestWeight",
+  // order actions the adapter never sends (refused so the allow-list stays exactly what is used)
+  "modify", "batchModify", "scheduleCancel", "updateIsolatedMargin", "twapOrder", "twapCancel", "noop",
+] as const;
 export const HL_USER_ONLY_ACTIONS = ["withdraw3", "usdSend", "spotSend", "sendAsset", "approveAgent", "approveBuilderFee"] as const;
 
 export const HL_SIGNATURE_CHAIN_ID = "0x66eee" as const;

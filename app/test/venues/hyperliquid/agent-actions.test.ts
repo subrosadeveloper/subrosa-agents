@@ -1,11 +1,11 @@
 // R5: the agent signer can only sign HL_AGENT_ACTIONS; user-signed types throw BEFORE the signer is called.
 import { describe, expect, test } from "bun:test";
 import { signL1Action, ForbiddenActionError } from "../../../src/venues/hyperliquid";
-import { HL_AGENT_ACTIONS } from "../../../../sdk/src/venues/hyperliquid";
+import { HL_AGENT_ACTIONS, HL_REFUSED_ACTIONS } from "../../../../sdk/src/venues/hyperliquid";
 import { freshSigner, mockVenue, MASTER, CLOID } from "./helpers";
 import { HyperliquidAdapter } from "../../../src/venues/hyperliquid";
 
-const USER_SIGNED = ["withdraw3", "usdSend", "spotSend", "sendAsset", "usdClassTransfer", "approveAgent", "approveBuilderFee", "agentSendAsset", "vaultTransfer", "subAccountTransfer", "createSubAccount", "tokenDelegate", "convertToMultiSigUser", "dummy", ""];
+const USER_SIGNED = [...HL_REFUSED_ACTIONS, "AgentSendAsset", "agentsendasset", "dummy", ""];
 
 describe("R5 agent actions only", () => {
   for (const t of USER_SIGNED) {
@@ -15,6 +15,18 @@ describe("R5 agent actions only", () => {
       expect(s.signed).toHaveLength(0);
     });
   }
+  test("D51: agentSendAsset and every staking or delegation action are refused by exact name", async () => {
+    for (const t of ["agentSendAsset", "cDeposit", "cWithdraw", "tokenDelegate", "claimRewards", "linkStakingUser", "stakingLinkDisableTradingUser", "CValidatorAction", "CSignerAction"]) {
+      expect(HL_REFUSED_ACTIONS as readonly string[]).toContain(t);
+      const s = freshSigner();
+      await expect(signL1Action(s, { type: t, token: "HYPE", wei: 1, validator: MASTER, isUndelegate: false, nonce: 1 }, 1, "mainnet")).rejects.toBeInstanceOf(ForbiddenActionError);
+      expect(s.signed).toHaveLength(0);
+    }
+  });
+  test("the allow-list is exactly what the adapter sends, and never overlaps the refused list", () => {
+    expect([...HL_AGENT_ACTIONS].sort()).toEqual(["cancel", "cancelByCloid", "order", "updateLeverage"]);
+    for (const t of HL_AGENT_ACTIONS) expect(HL_REFUSED_ACTIONS as readonly string[]).not.toContain(t);
+  });
   test("missing or non-string type throws", async () => {
     const s = freshSigner();
     await expect(signL1Action(s, {}, 1, "testnet")).rejects.toThrow();
@@ -31,5 +43,7 @@ describe("R5 agent actions only", () => {
     await ad.cancel("TSLA", CLOID); await ad.cancelAll();
     for (const a of ad.posted) expect(HL_AGENT_ACTIONS as readonly string[]).toContain((a as any).type);
     expect(ad.posted.length).toBe(4);
+    // every allowed type is one the adapter really sends
+    expect(new Set(ad.posted.map((a) => (a as any).type))).toEqual(new Set(HL_AGENT_ACTIONS));
   });
 });
