@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
+import { LIST_VERSION } from "../../../sdk/src/geofence";
 test("R7 bun run region boots from the env file and answers closed with no header", async () => {
   const port = 20000 + Math.floor(Math.random() * 20000);
   const app = new URL("../..", import.meta.url).pathname;
@@ -15,6 +16,6 @@ test("R7 bun run region boots from the env file and answers closed with no heade
       try { body = await (await fetch(`http://127.0.0.1:${port}/v1/region`)).text(); } catch { await Bun.sleep(100); }
     }
     expect(JSON.parse(body).allowed).toBe(false);
-    expect(JSON.parse(body).listVersion).toBe("2026-11-11");
+    expect(JSON.parse(body).listVersion).toBe(LIST_VERSION);
   } finally { p.kill(); }
 });

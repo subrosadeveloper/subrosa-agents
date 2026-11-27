@@ -6,14 +6,16 @@
 // Sources (Elysium port spec, 2026-11-27):
 //  - venue union: US, CA, GB, CH, AE, SG
 //  - sanctions: CU, IR, KP, SY, RU, BY, and UA as a whole (refresh from OFAC/UN lists before launch)
+//  - kept from the pre-port list (2026-11-11): CN, VE, SD, MM. The list may only grow; removing a code is the
+//    owner's decision, never a side effect of a venue change.
 // UA stays closed: the sanctioned Crimea, Donetsk and Luhansk regions cannot be told apart by ISO-3166 alpha-2.
-// The entries only Lighter's terms added (CN, VE, SD, MM) left with that venue.
 export const LIST_VERSION = "2026-11-27";
 
 export const RESTRICTED: ReadonlySet<string> = new Set([
   "US", "CA", "GB", "CH", "AE", "SG", // venue union
   "CU", "IR", "KP", "SY", "RU", "BY", // sanctions
   "UA", // sanctioned regions (Crimea, Donetsk, Luhansk) inside one ISO code
+  "CN", "VE", "SD", "MM", // closed before the port; stays closed until the owner decides otherwise
 ]);
 
 // Unknown, malformed, "XX" (unknown), "T1" (Tor) and "" are all closed.

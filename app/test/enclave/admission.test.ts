@@ -51,7 +51,7 @@ describe("the newcomer path", () => {
       expect(r.status).toBe(200);
       const j = (await r.json()) as Record<string, unknown>;
       expect(typeof j.ticket).toBe("string");
-      expect(Object.keys(j).sort()).toEqual([i % 2 ? "publicKeyHex" : "agentAddress", "ticket", "typedData", "validUntilMs"].sort());
+      expect(Object.keys(j).sort()).toEqual(["agentAddress", "ticket", "typedData", "validUntilMs"].sort());
       w.t += 50; // 2 units each: 20 a second is inside the newcomer bucket
     }
     expect(w.sealer.writes).toBe(0);

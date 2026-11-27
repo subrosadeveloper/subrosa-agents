@@ -90,8 +90,8 @@ export class ModelVenue implements VenueConfirmer {
   balanceUsd = new Map<string, number>();
   async confirm(venue: AgentVenue, master: `0x${string}`): Promise<{ ok: boolean; code?: string }> {
     this.calls++;
-    // rhc-spot: the chain read finds no vault policy naming the agent (no actor of the model opens a vault)
-    if (venue === "hl-core") return { ok: false, code: "policy_names_another_agent" };
+    // every W1 venue is a Hyperliquid dex: the venue accepts an approval only from a master that deposited
+    void venue;
     const m = master.toLowerCase();
     if (!this.funded.has(m)) return { ok: false, code: "must_deposit" };
     this.approved.add(m);
@@ -313,10 +313,10 @@ export const GRAMMAR: readonly { who: Who; op: string; w: number }[] = [
   // scripted (the PoC-shaped prefixes)
   { who: "alice", op: "join", w: 0 }, { who: "olive", op: "join", w: 0 }, { who: "nora", op: "join", w: 0 },
   { who: "stranger", op: "floodSources", w: 0 }, { who: "funded", op: "keyedJunk", w: 0 }, { who: "stranger", op: "fillHold", w: 0 },
-  { who: "stranger", op: "askTwice", w: 0 }, { who: "stranger", op: "arcusJunkIndex", w: 0 }, { who: "stranger", op: "rhcSelfActivate", w: 0 },
+  { who: "stranger", op: "askTwice", w: 0 }, { who: "stranger", op: "hugeField", w: 0 }, { who: "stranger", op: "unfundedSelfActivate", w: 0 },
   { who: "stranger", op: "liveNoSlotSpend", w: 0 }, { who: "funded", op: "doubleActivate", w: 0 }, { who: "operator", op: "sealFailsOnce", w: 0 },
 ];
-export const PREFIXES = ["none", "many-sources", "keyed-junk", "fill-and-hold", "approved-fill", "ask-twice", "arcus-junk-index", "rhc-self-activate", "double-activate", "seal-fails-once"] as const;
+export const PREFIXES = ["none", "many-sources", "keyed-junk", "fill-and-hold", "approved-fill", "ask-twice", "huge-field", "unfunded-self-activate", "double-activate", "seal-fails-once"] as const;
 export type Prefix = (typeof PREFIXES)[number];
 export const prefixOf = (seed: number): Prefix => PREFIXES[seed % PREFIXES.length]!;
 
@@ -351,8 +351,8 @@ function prefixSteps(p: Prefix, scale: Scale): Step[] {
       return out;
     }
     case "ask-twice": return [S("stranger", "askTwice", { n: z.askers }), S("clock", "tick", { ms: 1_000 }), S("stranger", "askTwice", { n: 1 })];
-    case "arcus-junk-index": return [S("stranger", "arcusJunkIndex")];
-    case "rhc-self-activate": return [S("stranger", "rhcSelfActivate"), S("stranger", "liveNoSlotSpend", { n: z.spend })];
+    case "huge-field": return [S("stranger", "hugeField")];
+    case "unfunded-self-activate": return [S("stranger", "unfundedSelfActivate"), S("stranger", "liveNoSlotSpend", { n: z.spend })];
     case "double-activate": return [S("funded", "doubleActivate")];
     case "seal-fails-once": return [S("operator", "sealFailsOnce")];
   }
@@ -790,15 +790,16 @@ class Run {
         return;
       }
       case "askTwice": { for (let k = 0; k < st.n!; k++) { const x = this.fresh("stranger"); await this.ask(x, "hl-tradexyz", true); await this.ask(x, "hl-tradexyz", true); } return; }
-      case "arcusJunkIndex": { await this.call(this.fresh("stranger"), "POST", "agents", { venue: "hl-kinetiq", accountIndex: HUGE }, { malformed: "huge array" }); return; }
-      case "rhcSelfActivate": { // a venue with no confirmation: ask, then activate with nothing behind it
-        const x = this.actor("rhc", "stranger");
+      case "hugeField": { // an unknown field carrying a huge array: refused 400, stores nothing
+        await this.call(this.fresh("stranger"), "POST", "agents", { venue: "hl-kinetiq", accountIndex: HUGE }, { malformed: "huge array" }); return; }
+      case "unfundedSelfActivate": { // a master that never deposited: ask, then activate with nothing behind it
+        const x = this.actor("unfunded", "stranger");
         const q = await this.ask(x, "hl-core", true);
         if (q.ok) await this.activate(x, "hl-core");
         return;
       }
       case "liveNoSlotSpend": { // valid signed requests from a master the enclave calls live, in one minute
-        const x = this.actor("rhc", "stranger");
+        const x = this.actor("unfunded", "stranger");
         if (!this.w.isLive(x.master)) return;
         const rec0 = this.w.recoveries;
         let ok = 0;
@@ -899,7 +900,7 @@ class Run {
     const heap = n * BOUNDS.heapItemsPerSeat;
     const items = this.w.heapItems();
     if (items > heap) this.fail("P3", "heap-items", `${items} records in memory for ${n} seats (bound ${heap})`);
-    for (const who of ["rhc"]) { const a = this.actors.get(who); if (a && !this.seats.has(a.master) && this.w.isLive(a.master)) this.fail("P3", "live-without-venue", "a master no venue confirmed is treated as live"); }
+    for (const who of ["unfunded"]) { const a = this.actors.get(who); if (a && !this.seats.has(a.master) && this.w.isLive(a.master)) this.fail("P3", "live-without-venue", "a master no venue confirmed is treated as live"); }
   }
 
   async run(): Promise<RunResult> {

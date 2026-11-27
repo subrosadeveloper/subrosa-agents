@@ -24,7 +24,7 @@ describe("derived agent keys and tickets", () => {
     expect(b.agentId(addr(1), "hl-tradexyz", T0)).toBe(id);
     const others = [a.agentId(addr(2), "hl-tradexyz", T0), a.agentId(addr(1), "hl-core", T0), a.agentId(addr(1), "hl-tradexyz", T0 + 1), other.agentId(addr(1), "hl-tradexyz", T0)];
     expect(new Set([id, ...others]).size).toBe(5);
-    expect(a.agentId(addr(1), "hl-kinetiq", T0)).toMatch(/^[0-9a-f]{64}$/);
+    expect(a.agentId(addr(1), "hl-kinetiq", T0)).toMatch(/^0x[0-9a-f]{40}$/); // every W1 venue is a Hyperliquid agent address
     expect(sealer.writes).toBe(0); // deriving stores nothing
     // the signer the runner gets is the key the seat's id names
     const env = await makeEnv({ sealer: new MemorySealer(ROOT) });

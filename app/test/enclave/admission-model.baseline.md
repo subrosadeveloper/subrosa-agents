@@ -27,6 +27,10 @@ every step. Step numbers are where a violation first shows.
 
 ## By seed
 
+Prefix names are those at 69e66f4. The Elysium port (2026-11-27) renamed two: `arcus-junk-index` is now
+`huge-field` (same oversized field, on a Hyperliquid venue) and `rhc-self-activate` is now `unfunded-self-activate`
+(a master that never deposited asks for and activates a hl-core agent).
+
 | Seed | Prefix | Property | Code | Fact |
 |---|---|---|---|---|
 | 0 | none | P4 | `malformed-stored` | A wrongly typed field changed sealed state (step 78). |
