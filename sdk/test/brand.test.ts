@@ -8,9 +8,17 @@ describe(`brand config: ${brand.name}`, () => {
     expect(brand.fees.builderCode).toBe(false); // a shared builder code would publish the user list
     expect(brand.accounts.subAccountsForSeparation).toBe(false);
     expect(brand.agentKeyDays.hyperliquid).toBeLessThanOrEqual(180);
-    expect(brand.agentKeyDays.arcus).toBeLessThanOrEqual(30);
+    expect(Object.keys(brand.agentKeyDays)).toEqual(["hyperliquid"]); // W1 has one key kind: Hyperliquid agents
+    expect(brand.fees.settle).toBe("USDC on Elysium");
     expect(brand.policy.regimes.holiday.allowNewRisk).toBe(false);
     expect(brand.policy.minLiqBufferPct).toBeGreaterThan(0);
+  });
+  it("serves the W1 venue set only; Elysium spot is named but not enabled (D46)", () => {
+    expect([...brand.policy.venues].sort()).toEqual(["hl-core", "hl-kinetiq", "hl-tradexyz"]);
+    expect(brand.venues.find((v) => v.id === "elysium-spot")?.phase).toBe(2);
+    expect(brand.exec.venues.every((v) => brand.policy.venues.includes(v.id))).toBe(true);
+    const text = JSON.stringify(brand).toLowerCase();
+    for (const w of ["arcus", "lighter", "robinhood", "usdg", "stock token", "chainlink"]) expect(text.includes(w)).toBe(false);
   });
   it("copy uses none of the banned words", () => {
     const text = JSON.stringify(brand).toLowerCase();

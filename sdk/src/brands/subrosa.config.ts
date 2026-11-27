@@ -1,17 +1,17 @@
-// SUBROSA AGENTS: your private agent. One agent per person, plain-language mandates, tokenized stocks and
-// RWA perps, nobody can see it's you or copy what it does.
+// SUBROSA AGENTS: your private agent. One agent per person, plain-language mandates, stock, index and
+// commodity perps on Hyperliquid HIP-3, nobody can see it's you or copy what it does.
 import type { BrandConfig } from "../brand";
 
 export const subrosa: BrandConfig = {
   name: "Subrosa Agents",
   ticker: "", // left blank: no token exists yet (chain-facts.md); fill after an on-chain check
   audience: "retail",
-  promise: "Your private agent for tokenized stocks and RWA perps. Copy-proof by design, and your exit is always one signature away.",
+  promise: "Your private agent for stock, index and commodity perps. Copy-proof by design, and your exit is always one signature away.",
   venues: [
-    { id: "hl-tradexyz", phase: 1, role: "equity, index and commodity perps via approveAgent (trade-only, expiring)" },
-    { id: "arcus", phase: 1, role: "Robinhood Chain RWA perps via a sub-account-scoped Ed25519 key" },
-    { id: "rhc-spot", phase: 2, role: "Stock Token spot through the owner's AgentVault (on-chain caps, oracle slippage floor)" },
-    { id: "lighter-rh", phase: 2, role: "Robinhood Chain perps via an API key that can only withdraw to the owner" },
+    { id: "hl-tradexyz", phase: 1, role: "trade.xyz HIP-3 equity, index and commodity perps via approveAgent (trade-only, expiring)" },
+    { id: "hl-kinetiq", phase: 1, role: "Markets by Kinetiq HIP-3 perps via approveAgent (trade-only, expiring)" },
+    { id: "hl-core", phase: 1, role: "Hyperliquid core perps via approveAgent (trade-only, expiring)" },
+    { id: "elysium-spot", phase: 2, role: "Elysium spot through the owner's AgentVault, once an on-chain price exists (D45)" },
   ],
   accounts: { mastersPerUser: [1, 3], subAccountsForSeparation: false },
   policy: {
@@ -23,7 +23,7 @@ export const subrosa: BrandConfig = {
       weekend: { maxLeverage: 2, sizeMult: 0.25, allowNewRisk: true }, // internal-oracle session: hedges, not size
       holiday: { maxLeverage: 2, sizeMult: 0.25, allowNewRisk: false },
     },
-    venues: ["hl-tradexyz", "arcus", "rhc-spot", "lighter-rh"],
+    venues: ["hl-tradexyz", "hl-kinetiq", "hl-core"],
     markets: ["SPX", "NDX", "NVDA", "TSLA", "AAPL", "MSFT", "AMZN", "META", "GOOGL", "XAU", "XAG", "CL"],
     minOrderUsd: 10,
     maxOrderUsd: 2_500,
@@ -34,13 +34,13 @@ export const subrosa: BrandConfig = {
     drawdownKillPct: 0.2,
     maxOpenPositions: 6,
   },
-  exec: { slices: [1, 4], sizeJitter: 0.3, gapSec: [20, 240], venues: [{ id: "hl-tradexyz", weight: 0.6, maxUsd: 25_000 }, { id: "arcus", weight: 0.4, maxUsd: 25_000 }], minChildUsd: 10 },
+  exec: { slices: [1, 4], sizeJitter: 0.3, gapSec: [20, 240], venues: [{ id: "hl-tradexyz", weight: 1, maxUsd: 25_000 }], minChildUsd: 10 },
   receipts: { epochHours: 24, publicPerformanceDelayDays: 30, aggregateOnly: true },
-  fees: { model: "subscription", builderCode: false, settle: "USDG on Robinhood Chain" },
-  agentKeyDays: { hyperliquid: 30, arcus: 30 },
+  fees: { model: "subscription", builderCode: false, settle: "USDC on Elysium" },
+  agentKeyDays: { hyperliquid: 30 },
   templates: [
-    { id: "weekend-hedge", title: "Weekend hedge", mandate: "When the stock market closes on Friday, hedge my Stock Token exposure with an index perp, then take the hedge off at Monday's pre-market." },
-    { id: "protect", title: "Protect my stocks", mandate: "If any of my stocks falls more than X% from its high, open a short perp on that stock sized to cover half the position." },
-    { id: "quiet-dip", title: "Quiet dip-buying", mandate: "Buy my watchlist in small, irregular pieces when it dips, up to my weekly limit, never at the same time or size twice." },
+    { id: "weekend-hedge", title: "Weekend hedge", mandate: "When the stock market closes on Friday, hedge my stock perp exposure with an index perp, then take the hedge off at Monday's pre-market." },
+    { id: "protect", title: "Protect my stocks", mandate: "If any of my stock perps falls more than X% from its high, open a short perp on that stock sized to cover half the position." },
+    { id: "quiet-dip", title: "Quiet dip-buying", mandate: "Buy perps on my watchlist in small, irregular pieces when it dips, up to my weekly limit, never at the same time or size twice." },
   ],
 };

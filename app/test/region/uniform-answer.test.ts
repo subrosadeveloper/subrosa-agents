@@ -3,7 +3,7 @@ import { ask } from "./helpers";
 import { LIST_VERSION } from "../../../sdk/src/geofence";
 test("R5 every closed reason gives the same body", async () => {
   const bodies = new Set<string>();
-  for (const h of [{ "CF-IPCountry": "US" }, { "CF-IPCountry": "KP" }, { "CF-IPCountry": "MM" }, {}, { "CF-IPCountry": "XX" }, { "CF-IPCountry": "T1" }]) {
+  for (const h of [{ "CF-IPCountry": "US" }, { "CF-IPCountry": "KP" }, { "CF-IPCountry": "UA" }, {}, { "CF-IPCountry": "XX" }, { "CF-IPCountry": "T1" }]) {
     const r = await ask(h as any);
     expect(r.status).toBe(200);
     bodies.add(await r.text());

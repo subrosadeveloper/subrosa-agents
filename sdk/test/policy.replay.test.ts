@@ -3,7 +3,7 @@ import { dispose, type BookState, type Intent, type VenueId } from "../src/polic
 import { brand } from "../src/brands/active";
 import { rng } from "../src/rng";
 
-const venues: VenueId[] = ["hl-tradexyz", "lighter-rh", "arcus", "rhc-spot"];
+const venues: VenueId[] = ["hl-core", "hl-tradexyz", "hl-kinetiq", "elysium-spot"];
 export function randomCase(r: () => number) {
   const pick = <T,>(a: T[]) => a[Math.floor(r() * a.length)];
   const markets = [...brand.policy.markets, "DOGE"];

@@ -1,6 +1,6 @@
-// US equity session clock, in New York time (DST-correct via Intl). RWA perps trade 24/7 on Hyperliquid HIP-3,
-// 04:00-20:00 ET on Arcus, and Chainlink equity feeds on Robinhood Chain are 24/5, so the policy engine sizes
-// risk by regime. Holiday and early-close lists must be refreshed from the NYSE calendar every year.
+// US equity session clock, in New York time (DST-correct via Intl). HIP-3 stock and index perps trade 24/7 on
+// Hyperliquid, but outside NYSE hours their price follows the deployer's own oracle with no cash market behind it,
+// so the policy engine sizes risk by regime (NYSE session, overnight, weekend, holiday). Holiday and early-close lists must be refreshed from the NYSE calendar every year.
 
 export type Regime = "rth" | "pre" | "post" | "overnight" | "weekend" | "holiday";
 
@@ -45,10 +45,4 @@ export function regime(ms: number): Regime {
   if (t.minutes < close) return "rth";
   if (t.minutes < M(20)) return "post";
   return "overnight";
-}
-
-/** Arcus documents RWA trading hours of 04:00-20:00 ET on trading days. */
-export function arcusOpen(ms: number): boolean {
-  const r = regime(ms);
-  return r === "pre" || r === "rth" || r === "post";
 }

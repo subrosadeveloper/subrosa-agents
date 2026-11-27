@@ -1,5 +1,5 @@
 import { describe, it, expect } from "bun:test";
-import { regime, arcusOpen } from "../src/calendar";
+import { regime } from "../src/calendar";
 import { dispose, maxLeverageForBuffer, type BookState, type Intent } from "../src/policy";
 import { plan } from "../src/exec";
 import { rng } from "../src/rng";
@@ -7,8 +7,7 @@ import { seal, open, newRecipientKey, buildTree, proof, verify, leaf, buildEpoch
 import { rootFromSignature, deriveMaster, receiptSecret } from "../src/derive";
 import { surfaceAllowed } from "../src/geofence";
 import { approveAgent, assertFreshAgent } from "../src/venues/hyperliquid";
-import { pickKeyIndex, allowedKeyIndex } from "../src/venues/lighter";
-import { arcusScope } from "../src/venues/arcus";
+import { splitSig } from "../src/sig";
 import type { PolicyConfig } from "../src/policy";
 import type { SliceConfig } from "../src/exec";
 import { privateKeyToAccount } from "viem/accounts";
@@ -26,11 +25,6 @@ describe("session clock (America/New_York, DST-aware)", () => {
     ["2026-07-15T13:45:00Z", "rth"], ["2026-07-15T13:15:00Z", "pre"],
     ["2026-10-30T13:45:00Z", "rth"], ["2026-11-02T14:45:00Z", "rth"], ["2026-11-02T14:15:00Z", "pre"],
   ])("%s -> %s", (t, r) => expect<string>(regime(Z(t))).toBe(r));
-  it("Arcus hours are 04:00-20:00 ET on trading days", () => {
-    expect(arcusOpen(Z("2026-11-09T09:30:00Z"))).toBe(true); //  04:30 ET
-    expect(arcusOpen(Z("2026-11-10T02:00:00Z"))).toBe(false); // 21:00 ET
-    expect(arcusOpen(Z("2026-11-14T15:00:00Z"))).toBe(false); // Saturday
-  });
 });
 
 // fixture limits (independent of any brand config)
@@ -40,13 +34,13 @@ const POLICY: PolicyConfig = {
     post: { maxLeverage: 3, sizeMult: 0.5, allowNewRisk: true }, overnight: { maxLeverage: 2, sizeMult: 0.25, allowNewRisk: true },
     weekend: { maxLeverage: 2, sizeMult: 0.25, allowNewRisk: true }, holiday: { maxLeverage: 2, sizeMult: 0.25, allowNewRisk: false },
   },
-  venues: ["hl-tradexyz", "arcus", "rhc-spot", "lighter-rh"], markets: ["NVDA", "SPX"],
+  venues: ["hl-tradexyz", "hl-kinetiq", "hl-core"], markets: ["NVDA", "SPX"],
   minOrderUsd: 10, maxOrderUsd: 2_500, maxGrossUsd: 25_000, maxMarketUsd: 10_000, dayCapUsd: 10_000,
   minLiqBufferPct: 0.25, drawdownKillPct: 0.2, maxOpenPositions: 6,
 };
 const SLICE: Omit<SliceConfig, "seed" | "accounts"> = {
   slices: [6, 24], sizeJitter: 0.4, gapSec: [8, 120], minChildUsd: 250,
-  venues: [{ id: "hl-tradexyz", weight: 0.55, maxUsd: 3_000_000 }, { id: "lighter-rh", weight: 0.3, maxUsd: 1_500_000 }, { id: "arcus", weight: 0.15, maxUsd: 750_000 }],
+  venues: [{ id: "hl-tradexyz", weight: 0.55, maxUsd: 3_000_000 }, { id: "hl-kinetiq", weight: 0.3, maxUsd: 1_500_000 }, { id: "hl-core", weight: 0.15, maxUsd: 750_000 }],
 };
 
 describe("policy: the agent proposes, code disposes", () => {
@@ -63,7 +57,7 @@ describe("policy: the agent proposes, code disposes", () => {
   });
   it("rejects venues and markets outside the mandate", () => {
     expect(dispose(intent({ market: "DOGE" }), book(), cfg, RTH).reasons).toContain("market_not_allowed");
-    expect(dispose(intent({ venue: "lighter-rh" as any }), book(), { ...cfg, venues: ["hl-tradexyz"] }, RTH).action).toBe("reject");
+    expect(dispose(intent({ venue: "elysium-spot" }), book(), { ...cfg, venues: ["hl-tradexyz"] }, RTH).action).toBe("reject");
   });
   it("shrinks size and leverage on weekends", () => {
     const d = dispose(intent({ notionalUsd: 2_500, leverage: 5 }), book(), cfg, SAT);
@@ -123,7 +117,7 @@ describe("execution slicer", () => {
   });
   it("honours venue capacity", () => {
     const p = plan(4_000_000, cfg, 0);
-    const lr = p.filter((c) => c.venue === "lighter-rh").reduce((a, c) => a + c.usd, 0);
+    const lr = p.filter((c) => c.venue === "hl-kinetiq").reduce((a, c) => a + c.usd, 0);
     expect(Math.round(lr * 100)).toBeLessThanOrEqual(150_000_000);
     expect(() => plan(6_000_000, cfg, 0)).toThrow("capacity");
   });
@@ -196,14 +190,9 @@ describe("venue key scoping", () => {
     expect("agentName" in unnamed.action).toBe(false);
     expect(() => assertFreshAgent(agent, new Set([agent.toLowerCase()]))).toThrow();
   });
-  it("Lighter RH: never a reserved key index", () => {
-    expect(pickKeyIndex([])).toBe(4);
-    expect(pickKeyIndex(Array.from({ length: 153 }, (_, i) => i + 4))).toBe(158);
-    expect([0, 3, 157, 255].some(allowedKeyIndex)).toBe(false);
-  });
-  it("Arcus: one sub-account, bounded expiry", () => {
-    expect(arcusScope(2, 30, 1_000)).toEqual({ subaccount: 2, validUntilSec: 1_000 + 30 * 86400 });
-    expect(() => arcusScope(255, 30)).toThrow("never 255");
-    expect(() => arcusScope(1, 90)).toThrow("within 30");
+  it("splitSig returns r, s and a 27/28 v", () => {
+    expect(splitSig(`0x${"11".repeat(64)}00`).v).toBe("0x1b");
+    expect(splitSig(`0x${"11".repeat(64)}1c`).v).toBe("0x1c");
+    expect(() => splitSig("0x00")).toThrow("65 bytes");
   });
 });

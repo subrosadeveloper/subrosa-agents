@@ -3,7 +3,16 @@
 import { regime as regimeAt, type Regime } from "./calendar";
 
 export type Side = "long" | "short";
-export type VenueId = "hl-tradexyz" | "lighter-rh" | "arcus" | "rhc-spot";
+/** W1 venues are Hyperliquid perps, read and traded from the enclave through the Hyperliquid API (D46): core perps
+ *  (main dex), trade.xyz HIP-3 (dex "xyz") and Markets by Kinetiq HIP-3 (dex "mkts"). "elysium-spot" is the W2 spot
+ *  path through the owner's vault: named here so a mandate can be refused for it, never traded in W1. */
+export type VenueId = "hl-core" | "hl-tradexyz" | "hl-kinetiq" | "elysium-spot";
+export type HlVenue = Exclude<VenueId, "elysium-spot">;
+export const HL_VENUES: readonly HlVenue[] = ["hl-core", "hl-tradexyz", "hl-kinetiq"];
+/** The Hyperliquid perp dex each HL venue trades ("" = the core perp dex). Checked live 2026-11-27 (perpDexs). */
+export const HL_VENUE_DEX: Readonly<Record<HlVenue, string>> = { "hl-core": "", "hl-tradexyz": "xyz", "hl-kinetiq": "mkts" };
+/** W2 venues: parsed and named, refused until enabled (D46). */
+export const W2_VENUES: readonly VenueId[] = ["elysium-spot"];
 
 export interface RegimeLimits { maxLeverage: number; sizeMult: number; allowNewRisk: boolean }
 

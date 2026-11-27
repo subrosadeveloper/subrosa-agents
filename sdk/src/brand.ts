@@ -11,7 +11,7 @@ export interface BrandConfig {
   policy: PolicyConfig;
   exec: Omit<SliceConfig, "seed" | "accounts">;
   receipts: { epochHours: number; publicPerformanceDelayDays: number; aggregateOnly: boolean };
-  fees: { model: "subscription" | "per-account-retainer"; builderCode: false; settle: "USDG on Robinhood Chain" };
-  agentKeyDays: { hyperliquid: number; arcus: number };
+  fees: { model: "subscription" | "per-account-retainer"; builderCode: false; settle: "USDC on Elysium" };
+  agentKeyDays: { hyperliquid: number };
   templates: { id: string; title: string; mandate: string }[];
 }

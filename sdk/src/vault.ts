@@ -44,3 +44,17 @@ export const venueAccountTypedData = (factory: Address, chainId: number, vault: 
   primaryType: "VenueAccount" as const,
   message: { vault, venue, account, nonce, deadline },
 });
+
+/** D47 store-only binding: the owner names the HyperCore account (and the registrar that may record it) for the vault
+ *  at (owner, salt); a relayer submits it, so the owner needs no gas. The factory function this matches is
+ *  bindHyperCoreAccountBySig(owner, salt, hlAccount, registrar, deadline, sig), checked against the owner's nonce.
+ *  Nothing is called on HyperCore from the vault in W1; the W1.5 adapter reads the stored binding. */
+export const bindHyperCoreTypedData = (factory: Address, chainId: number, owner: Address, salt: Hex, hlAccount: Address, registrar: Address, nonce: bigint, deadline: bigint) => ({
+  domain: domain(factory, chainId),
+  types: { BindHyperCore: [{ name: "owner", type: "address" }, { name: "salt", type: "bytes32" }, { name: "hlAccount", type: "address" }, { name: "registrar", type: "address" }, { name: "nonce", type: "uint256" }, { name: "deadline", type: "uint256" }] },
+  primaryType: "BindHyperCore" as const,
+  message: { owner, salt, hlAccount, registrar, nonce, deadline },
+});
+
+/** Elysium chain ids (live-checked 2026-11-27): mainnet 99901, testnet 99801. Gas is native HYPE. */
+export const ELYSIUM_CHAIN_ID = { mainnet: 99901, testnet: 99801 } as const;

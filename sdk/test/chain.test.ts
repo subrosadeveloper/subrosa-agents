@@ -1,6 +1,7 @@
-// End-to-end on a local anvil child process (chain id 4663, random free port): SDK addresses and typed data == the contracts;
-// a relayer opens a vault and exits it with owner signatures; the agent trades inside policy; an epoch of
-// encrypted statements is posted and each holder's proof verifies on-chain.
+// End-to-end on a local anvil child process (chain id 99901, Elysium mainnet; random free port): SDK addresses and
+// typed data == the contracts; a relayer opens a USDC-only vault and exits it with owner signatures (W1: the vault
+// holds USDC and swaps nothing, D45); a signature made for the testnet id 99801 is refused here; an epoch of encrypted
+// statements is posted and each holder's proof verifies on-chain.
 import { describe, it, expect, beforeAll, afterAll, setDefaultTimeout } from "bun:test";
 setDefaultTimeout(120_000);
 import { createWalletClient, createPublicClient, http, keccak256, toHex, type Address, type Hex } from "viem";
@@ -8,7 +9,7 @@ import { privateKeyToAccount } from "viem/accounts";
 import fs from "node:fs";
 import net from "node:net";
 import { spawnAnvil, type AnvilProc } from "../../test-support/spawn-anvil";
-import { vaultAddress, openTypedData, withdrawTypedData, type Policy } from "../src/vault";
+import { vaultAddress, openTypedData, withdrawTypedData, ELYSIUM_CHAIN_ID, type Policy } from "../src/vault";
 import { buildEpoch, newRecipientKey, open as openSealed, type Statement } from "../src/receipts";
 import { rootFromSignature, deriveMaster, receiptSecret } from "../src/derive";
 import { rng } from "../src/rng";
@@ -24,10 +25,11 @@ const freePort = () => new Promise<number>((res, rej) => { const s = net.createS
 let anvil: AnvilProc | undefined;
 const port = await freePort();
 const rpc = `http://127.0.0.1:${port}`;
-anvil = await spawnAnvil(["--chain-id", "4663", "--port", String(port), "--host", "127.0.0.1", "--hardfork", "cancun", "--silent"]); // dies with this process, kills only its own pid
+const CHAIN_ID = ELYSIUM_CHAIN_ID.mainnet, TESTNET_ID = ELYSIUM_CHAIN_ID.testnet;
+anvil = await spawnAnvil(["--chain-id", String(CHAIN_ID), "--port", String(port), "--host", "127.0.0.1", "--hardfork", "cancun", "--silent"]); // dies with this process, kills only its own pid
 afterAll(() => { anvil?.kill(); });
 const transport = http(rpc);
-const chain = { id: 4663, name: "rhc-local", nativeCurrency: { name: "ETH", symbol: "ETH", decimals: 18 }, rpcUrls: { default: { http: [rpc] } } } as const;
+const chain = { id: CHAIN_ID, name: "elysium-local", nativeCurrency: { name: "HYPE", symbol: "HYPE", decimals: 18 }, rpcUrls: { default: { http: [rpc] } } } as const;
 const pub = createPublicClient({ chain, transport, pollingInterval: 20 });
 let A: Address[] = [];
 const wallet = (i: number) => createWalletClient({ chain, transport, pollingInterval: 20, account: A[i] });
@@ -46,8 +48,18 @@ const warp = async (s: number) => { await rawReq("evm_increaseTime", [s]); await
 const now = async () => (await pub.getBlock()).timestamp;
 
 const regAbi = art("AgentRegistry").abi, facAbi = art("AgentVaultFactory").abi, vAbi = art("AgentVault").abi;
-const erc = art("MockERC20").abi, adAbi = art("MockSwapAdapter").abi, aggAbi = art("MockAggregator").abi, boardAbi = art("ReceiptBoard").abi;
-let registry: Address, factory: Address, impl: Address, usdg: Address, nvda: Address, feed: Address, adapter: Address, board: Address;
+const erc = art("MockERC20").abi, boardAbi = art("ReceiptBoard").abi;
+// The USDC mock: MockUSDC once the contracts lane renames it, MockUSDG until then (same 6-decimal ERC-20).
+const USDC_MOCK = fs.existsSync(new URL("./fixtures/contracts-src/mocks/MockUSDC.sol", import.meta.url)) || fs.existsSync(new URL("MockUSDC.sol", forgeOut)) ? "MockUSDC" : "MockUSDG";
+/** A fixed-$1, 6-decimal listing built from the registry ABI's own asset struct, so it survives field changes. */
+function usdcListing(): Record<string, unknown> {
+  const fn = regAbi.find((x: any) => x.type === "function" && x.name === "queueAsset");
+  const comps: { name: string; type: string }[] = fn.inputs[1].components;
+  const v: Record<string, unknown> = {};
+  for (const c of comps) v[c.name] = c.type === "bool" ? false : c.type === "address" ? "0x0000000000000000000000000000000000000000" : c.type.startsWith("bytes") ? "0x" + "00".repeat(Number(c.type.slice(5)) || 32) : 0;
+  return { ...v, listed: true, fixedUsd: true, decimals: 6 };
+}
+let registry: Address, factory: Address, impl: Address, usdc: Address, board: Address;
 
 // the user's wallet derives a fresh master; the agent is a separate (enclave) key
 const userWallet = privateKeyToAccount(("0x" + "42".repeat(32)) as Hex);
@@ -61,23 +73,13 @@ beforeAll(async () => {
   root = rootFromSignature(await userWallet.signMessage({ message: "derive" }));
   master = deriveMaster(root, 0);
   registry = await deploy("AgentRegistry", [A[0], 86400n]);
-  usdg = await deploy("MockUSDG");
-  nvda = await deploy("MockStock", ["NVDA"]);
-  feed = await deploy("MockAggregator", ["NVDA / USD"]);
-  adapter = await deploy("MockSwapAdapter");
+  usdc = await deploy(USDC_MOCK);
   board = await deploy("ReceiptBoard");
-  await send(0, feed, aggAbi, "pushNow", [200n * 10n ** 8n]);
-  await send(0, registry, regAbi, "queueAsset", [usdg, { listed: true, fixedUsd: true, isStock: false, multiplierEmbedded: false, decimals: 6, maxStale: 0, actionGuard: 0, feed: "0x0000000000000000000000000000000000000000" }]);
-  await send(0, registry, regAbi, "queueAsset", [nvda, { listed: true, fixedUsd: false, isStock: true, multiplierEmbedded: true, decimals: 18, maxStale: 93600, actionGuard: 86400, feed }]);
-  await send(0, registry, regAbi, "queueAdapter", [adapter]);
+  await send(0, registry, regAbi, "queueAsset", [usdc, usdcListing()]);
   await warp(86401);
-  for (const t of [usdg, nvda]) await send(1, registry, regAbi, "applyAsset", [t]);
-  await send(1, registry, regAbi, "applyAdapter", [adapter]);
-  await send(0, feed, aggAbi, "pushNow", [200n * 10n ** 8n]);
+  await send(1, registry, regAbi, "applyAsset", [usdc]);
   factory = await deploy("AgentVaultFactory", [registry]);
   impl = await read(factory, facAbi, "implementation");
-  await send(0, nvda, erc, "mint", [adapter, 10n ** 22n]);
-  await send(0, adapter, adAbi, "setRate", [usdg, nvda, 5n * 10n ** 27n]);
 }, 120_000);
 
 describe("vault: counterfactual, gasless, policy-bound", () => {
@@ -85,7 +87,7 @@ describe("vault: counterfactual, gasless, policy-bound", () => {
   it("SDK predicts the vault; it can be funded before it exists", async () => {
     vault = vaultAddress(factory, impl, master.address, SALT);
     expect(await read(factory, facAbi, "vaultOf", [master.address, SALT])).toBe(vault);
-    await send(0, usdg, art("MockUSDG").abi, "mint", [vault, 5_000_000_000n]);
+    await send(0, usdc, art(USDC_MOCK).abi, "mint", [vault, 5_000_000_000n]);
     expect(await pub.getCode({ address: vault })).toBeUndefined();
   });
 
@@ -93,26 +95,23 @@ describe("vault: counterfactual, gasless, policy-bound", () => {
     const policy: Policy = { agent: agentKey.address, agentUntil: (await now()) + 30n * 86400n, dayCapUsd6: 2_000_000_000n, maxTradeUsd6: 1_000_000_000n, maxSlippageBps: 100 };
     const deadline = (await now()) + 3600n;
     const acct = privateKeyToAccount(master.privateKey);
-    const sig = await acct.signTypedData(openTypedData(factory, 4663, master.address, SALT, policy, 0n, deadline) as any);
+    // a signature for the Elysium testnet id names another domain, so it opens nothing on 99901
+    const wrong = await acct.signTypedData(openTypedData(factory, TESTNET_ID, master.address, SALT, policy, 0n, deadline) as any);
+    const refused = await wallet(2).writeContract({ address: factory, abi: facAbi, functionName: "openBySig", args: [master.address, SALT, policy, deadline, wrong], chain, account: A[2], gas: 3_000_000n }).catch(() => null);
+    if (refused) expect((await pub.waitForTransactionReceipt({ hash: refused })).status).toBe("reverted");
+    expect(await pub.getCode({ address: vault })).toBeUndefined();
+    const sig = await acct.signTypedData(openTypedData(factory, CHAIN_ID, master.address, SALT, policy, 0n, deadline) as any);
     await send(2, factory, facAbi, "openBySig", [master.address, SALT, policy, deadline, sig]);
     expect(await read(vault, vAbi, "owner")).toBe(master.address);
     expect(await pub.getBalance({ address: master.address })).toBe(0n);
   });
 
-  it("the agent trades inside policy, and the master exits through a relayer", async () => {
-    // fund the agent key with gas only (it never holds user funds)
-    await pub.waitForTransactionReceipt({ hash: await wallet(0).sendTransaction({ to: agentKey.address, value: 10n ** 18n, account: A[0], chain }) });
-    const agentWallet = createWalletClient({ chain, transport, pollingInterval: 20, account: agentKey });
-    const h = await agentWallet.writeContract({ address: vault, abi: vAbi, functionName: "swap", args: [adapter, usdg, nvda, 1_000_000_000n, "0x"], gas: 1_000_000n });
-    expect((await pub.waitForTransactionReceipt({ hash: h })).status).toBe("success");
-    expect(await read(nvda, erc, "balanceOf", [vault])).toBe(5n * 10n ** 18n);
-    const big = await agentWallet.writeContract({ address: vault, abi: vAbi, functionName: "swap", args: [adapter, usdg, nvda, 1_500_000_000n, "0x"], gas: 1_000_000n }).catch(() => null);
-    if (big) expect((await pub.waitForTransactionReceipt({ hash: big })).status).toBe("reverted");
-
+  it("the master exits its USDC through a relayer, gasless", async () => {
     const to = userWallet.address, deadline = (await now()) + 3600n;
-    const sig = await privateKeyToAccount(master.privateKey).signTypedData(withdrawTypedData(factory, 4663, vault, nvda, to, 2n ** 256n - 1n, 1n, deadline) as any);
-    await send(3, factory, facAbi, "withdrawBySig", [vault, nvda, to, 2n ** 256n - 1n, deadline, sig]);
-    expect(await read(nvda, erc, "balanceOf", [to])).toBe(5n * 10n ** 18n);
+    const sig = await privateKeyToAccount(master.privateKey).signTypedData(withdrawTypedData(factory, CHAIN_ID, vault, usdc, to, 2n ** 256n - 1n, 1n, deadline) as any);
+    await send(3, factory, facAbi, "withdrawBySig", [vault, usdc, to, 2n ** 256n - 1n, deadline, sig]);
+    expect(await read(usdc, erc, "balanceOf", [to])).toBe(5_000_000_000n);
+    expect(await read(usdc, erc, "balanceOf", [vault])).toBe(0n);
   });
 });
 
