@@ -10,6 +10,7 @@ import { buildStatement, memoryNav, type NavMemory, type VenueReader } from "./c
 import type { Holder } from "./holders";
 import type { BundleStore } from "./store";
 import type { EpochBundle, Hex } from "./types";
+import { hype } from "../relayer/runway";
 
 export const DAY_MS = 86_400_000;
 export const RUN_AT_UTC_MS = 15 * 60_000; // 00:15 UTC
@@ -100,7 +101,7 @@ export class StatementsJob {
     const [r, bal] = await Promise.all([c.getTransactionReceipt({ hash: tx }), c.getBalance({ address: this.d.reporter.address })]);
     const cost = r.gasUsed * r.effectiveGasPrice;
     const days = cost > 0n ? Number(bal / cost) : Infinity;
-    if (days < RUNWAY_ALERT_DAYS) this.d.alert(`reporter gas low: about ${days} days of posts left`);
+    if (days < RUNWAY_ALERT_DAYS) this.d.alert(`reporter gas low: about ${days} days of posts left (${hype(bal)} HYPE); top up the reporter with HYPE`);
     return days;
   }
 }

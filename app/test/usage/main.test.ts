@@ -117,8 +117,8 @@ describe("usage main: the chain lines of the report", () => {
   });
 
   test("a wrong chain id or an unreachable RPC is reported as unknown with the reason, never as zero", async () => {
-    const wrong = await main([], { USAGE_RPC_URL: url, USAGE_CHAIN_ID: "46630", USAGE_FACTORY: FACTORY });
-    expect(wrong).toContain("3. Vaults: unknown (chain read failed: rpc chain id 1337, want 46630).");
+    const wrong = await main([], { USAGE_RPC_URL: url, USAGE_CHAIN_ID: "99801", USAGE_FACTORY: FACTORY });
+    expect(wrong).toContain("3. Vaults: unknown (chain read failed: rpc chain id 1337, want 99801).");
     const down = await main([], { USAGE_RPC_URL: "http://127.0.0.1:1", USAGE_CHAIN_ID: "1337", USAGE_FACTORY: FACTORY });
     expect(down.find((l) => l.startsWith("3."))).toMatch(/^3\. Vaults: unknown \(chain read failed: /);
   });

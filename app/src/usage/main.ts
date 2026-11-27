@@ -6,12 +6,13 @@
 //   USAGE_TEAM_WALLETS  team wallets (deployer, signers, ops, test users), left out of vaults, agents and trades
 //   USAGE_TEAM_CHATS    team Telegram chat ids, left out of users
 //   USAGE_DATABASE_URL  postgres:// url of the database that holds bot_links and epoch_bundles (else: unknown)
-//   USAGE_RPC_URL, USAGE_CHAIN_ID  chain reads (else: unknown); USAGE_FACTORY / USAGE_ROUTER override contracts.json
+//   USAGE_RPC_URL, USAGE_CHAIN_ID  chain reads (else: unknown; chain id defaults to Elysium testnet 99801); USAGE_FACTORY / USAGE_ROUTER override contracts.json
 //   USAGE_LOG_CHUNK     blocks per eth_getLogs call (default 10000)
 import fs from "node:fs";
 import zlib from "node:zlib";
 import postgres from "postgres";
 import { createPublicClient, http, parseAbiItem, type Address } from "viem";
+import { ELYSIUM_CHAIN_ID } from "../../../sdk/src/vault";
 import { countAccess, countChain, countDb, countRelayer, parseList, sixLines, type ChainLogs, type Exclusions, type Missing, type Report } from "./report";
 
 const VAULT_OPENED = parseAbiItem("event VaultOpened(address indexed vault, address indexed owner, bytes32 salt)");
@@ -115,7 +116,7 @@ export async function main(argv: string[], env: Record<string, string | undefine
     } catch (e) { r.db = { missing: `database read failed: ${errText(e)}` }; }
   }
   if (env.USAGE_RPC_URL) {
-    const chainId = Number(env.USAGE_CHAIN_ID ?? "46630");
+    const chainId = Number(env.USAGE_CHAIN_ID ?? String(ELYSIUM_CHAIN_ID.testnet));
     let gen: any = {};
     try { gen = JSON.parse(fs.readFileSync(new URL("../generated/contracts.json", import.meta.url), "utf8"))[String(chainId)] ?? {}; } catch { gen = {}; }
     const factory = (env.USAGE_FACTORY ?? gen.addresses?.AgentVaultFactory) as Address | undefined;
