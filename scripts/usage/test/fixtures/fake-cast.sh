@@ -1,10 +1,10 @@
 #!/bin/bash
-# Stand-in for cast in tests: answers read calls from FAKE_CAST_STATE ("<lower address> <ETH> <nonce>" lines) and
+# Stand-in for cast in tests: answers read calls from FAKE_CAST_STATE ("<lower address> <HYPE> <nonce>" lines) and
 # logs every call to FAKE_CAST_LOG. Anything that could sign or send exits 99. No network.
 set -eu
 echo "$*" >> "${FAKE_CAST_LOG:-/dev/null}"
 case "$1" in
-  chain-id) [ "${FAKE_CAST_DOWN:-0}" = 1 ] && exit 1; echo "${FAKE_CAST_CHAIN:-46630}" ;;
+  chain-id) [ "${FAKE_CAST_DOWN:-0}" = 1 ] && exit 1; echo "${FAKE_CAST_CHAIN:-99801}" ;;
   gas-price) echo 10000000 ;;
   to-unit) echo 0.01 ;;
   balance|nonce)

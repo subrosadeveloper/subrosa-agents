@@ -11,7 +11,9 @@
 import type { Address } from "viem";
 
 /** The HIP-3 dexes the product uses, besides the main dex (""). */
-export const HL_EXIT_DEXES = ["xyz"] as const;
+export const HL_EXIT_DEXES = ["xyz", "mkts"] as const;
+/** The names users know them by. */
+export const HL_DEX_NAME: Record<(typeof HL_EXIT_DEXES)[number], string> = { xyz: "trade.xyz", mkts: "Markets by Kinetiq" };
 export const HL_USDC_TOKEN = { mainnet: "USDC:0x6d1e7cde53ba9467b783cb7c530ce054", testnet: "USDC:0xeb62eee3685fc4c43992febcd9e75443" } as const;
 const SIG_CHAIN = "0x66eee";
 const ZERO = "0x0000000000000000000000000000000000000000" as Address;

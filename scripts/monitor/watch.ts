@@ -3,7 +3,7 @@
 // and the enclave's /v1/health, and prints one plain line per event. It never signs, sends a transaction or pauses
 // anything; an optional Telegram message is its only output besides stdout and its state file.
 //
-//   bun scripts/monitor/watch.ts --chain 46630 [--rpc URL] [--once] [--from deploy|<block>] [--to <block>]
+//   bun scripts/monitor/watch.ts --chain 99801 [--rpc URL] [--once] [--from deploy|<block>] [--to <block>]
 //        [--state FILE] [--config FILE] [--interval SECS] [--verbose] [--no-telegram]
 //
 // Telegram: MONITOR_TELEGRAM_BOT_TOKEN and MONITOR_TELEGRAM_CHAT_ID from the environment only (never a file in git).
@@ -13,12 +13,12 @@ import os from "node:os";
 import path from "node:path";
 import { keccak256 } from "./keccak.ts";
 import {
-  checkFeeds, checkHealth, checkRelayer, classify, condition, decode, emptyState, topicsFor,
-  type Alert, type Asset, type Ctx, type FeedReading, type RawLog, type State,
+  checkHealth, checkRelayer, classify, condition, decode, emptyState, topicsFor,
+  type Alert, type Asset, type Ctx, type RawLog, type State,
 } from "./events.ts";
 
 export const ROOT = path.resolve(import.meta.dir, "../..");
-export const DEFAULT_RPC: Record<number, string> = { 46630: "https://rpc.testnet.chain.robinhood.com", 4663: "https://rpc.chain.robinhood.com" };
+export const DEFAULT_RPC: Record<number, string> = { 99801: "https://testnet-rpc.elysium.kinetiq.xyz", 99901: "https://rpc.elysium.kinetiq.xyz" };
 
 export interface Config {
   securityContact: string;
@@ -126,7 +126,7 @@ export function makeCtx(chainId: number, dep: Deployment, listing: Listing, cfg:
   const priceUsd: Ctx["priceUsd"] = {};
   for (const a of listing.assets ?? []) {
     const t = a.token.toLowerCase();
-    assets[t] = { symbol: a.symbol, token: t, decimals: a.decimals, fixedUsd: a.fixedUsd, feed: a.feed.toLowerCase(), maxStale: a.maxStale };
+    assets[t] = { symbol: a.symbol, token: t, decimals: a.decimals, fixedUsd: a.fixedUsd, source: String(a.source ?? ZERO).toLowerCase() };
     names[t] = a.symbol;
     if (a.fixedUsd) priceUsd[t] = 1;
   }
@@ -136,16 +136,14 @@ export function makeCtx(chainId: number, dep: Deployment, listing: Listing, cfg:
   };
 }
 
+const ZERO = "0x0000000000000000000000000000000000000000";
 const sel = (sig: string) => keccak256(sig).slice(0, 10);
 const SEL = {
-  owner: sel("owner()"), pendingOwner: sel("pendingOwner()"), latestRoundData: sel("latestRoundData()"),
-  decimals: sel("decimals()"), priceUsd18: sel("priceUsd18(address)"),
+  owner: sel("owner()"), pendingOwner: sel("pendingOwner()"), priceUsd18: sel("priceUsd18(address)"),
 };
-const STALE_ERR = sel("Stale()").slice(2);
 const addrArg = (a: string) => a.slice(2).toLowerCase().padStart(64, "0");
 const wordAt = (hex: string, i: number) => BigInt("0x" + (hex.slice(2 + i * 64, 2 + i * 64 + 64) || "0"));
 const asAddr = (hex: string) => "0x" + hex.slice(-40).toLowerCase();
-const ZERO = "0x0000000000000000000000000000000000000000";
 
 // ───────────────────────────── one pass ─────────────────────────────
 
@@ -161,7 +159,7 @@ export async function runPass(src: Source, ctx: Ctx, st: State, dep: Deployment,
   const lc = (k: string) => (A[k] ? A[k].toLowerCase() : undefined);
   const owned = ["AgentRegistry", "SubscriptionRouter"].filter((k) => A[k]);
 
-  // Views first: owners (our book's admin is the registry owner), pending 2-step transfers, feed prices.
+  // Views first: owners (our book's admin is the registry owner), pending 2-step transfers, prices of priced assets.
   for (const k of owned) {
     try {
       const owner = asAddr(await src.call(A[k], SEL.owner));
@@ -173,24 +171,13 @@ export async function runPass(src: Source, ctx: Ctx, st: State, dep: Deployment,
       notes.push(`${k} owner ${owner}, pending ${pending === ZERO ? "none" : pending}`);
     } catch (e) { notes.push(`${k} owner read failed: ${(e as Error).message}`); }
   }
-  const feeds: FeedReading[] = [];
+  // W1 lists USDC only (fixed 1 USD, D45). A priced asset listed later is valued for the outflow lines at the
+  // registry's own price (its price source checks staleness on chain); a failed read is a note, never an alert.
   for (const a of Object.values(ctx.assets)) {
-    if (a.fixedUsd || a.feed === ZERO) continue;
-    const r: FeedReading = { token: a.token };
-    try {
-      const d = await src.call(a.feed, SEL.latestRoundData);
-      const dec = Number(wordAt(await src.call(a.feed, SEL.decimals), 0));
-      r.updatedAt = Number(wordAt(d, 3));
-      ctx.priceUsd[a.token] = Number(BigInt.asIntN(256, wordAt(d, 1))) / 10 ** dec;
-      if (lc("AgentRegistry")) {
-        try { await src.call(A.AgentRegistry, SEL.priceUsd18 + addrArg(a.token)); r.chainSaysStale = false; }
-        catch (e) { r.chainSaysStale = (e as Error).message.toLowerCase().includes(STALE_ERR) ? true : undefined; }
-      }
-    } catch (e) { r.error = (e as Error).message; }
-    feeds.push(r);
+    if (a.fixedUsd || !lc("AgentRegistry")) continue;
+    try { ctx.priceUsd[a.token] = Number(wordAt(await src.call(A.AgentRegistry, SEL.priceUsd18 + addrArg(a.token)), 0)) / 1e18; }
+    catch (e) { notes.push(`${a.symbol} price read failed (registry.priceUsd18): ${(e as Error).message}`); }
   }
-  if (feeds.length) alerts.push(...checkFeeds(ctx, st, feeds, now));
-  else notes.push("no listed asset has a price feed on this chain, so feed staleness had nothing to check");
 
   if (cfg.relayerMetricsUrl) {
     try { alerts.push(...checkRelayer(st, await src.fetchText(cfg.relayerMetricsUrl), now)); }
@@ -276,8 +263,8 @@ export const formatLine = (a: Alert, nowIso: string) => `${nowIso} ${a.severity.
 function arg(argv: string[], name: string): string | undefined { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : undefined; }
 
 export async function main(argv: string[]): Promise<number> {
-  const chainId = Number(arg(argv, "--chain") ?? process.env.MONITOR_CHAIN_ID ?? "46630");
-  if (chainId !== 4663 && chainId !== 46630 && chainId !== 31337) { console.error(`unknown chain ${chainId}`); return 2; }
+  const chainId = Number(arg(argv, "--chain") ?? process.env.MONITOR_CHAIN_ID ?? "99801");
+  if (chainId !== 99901 && chainId !== 99801 && chainId !== 31337) { console.error(`unknown chain ${chainId}`); return 2; }
   const cfg = loadConfig(arg(argv, "--config"));
   const { dep, listing } = loadChainFiles(chainId);
   const rpc = arg(argv, "--rpc") ?? process.env.MONITOR_RPC_URL ?? DEFAULT_RPC[chainId];

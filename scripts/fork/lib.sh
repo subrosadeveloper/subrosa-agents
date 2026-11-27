@@ -9,16 +9,13 @@ CURL=/usr/bin/curl
 FORK_OUT="${SUBROSA_FORK_OUT:-$FORK_LIB/out}"
 PID_FILE="$FORK_OUT/anvil.pid"
 RPC_FILE="$FORK_OUT/anvil.rpc"
-FORK_URL="${RHC_RPC_URL:-https://rpc.mainnet.chain.robinhood.com}"
+FORK_URL="${ELYSIUM_RPC_URL:-https://rpc.elysium.kinetiq.xyz}"
 MAXU="$("$CAST" max-uint)"
 
-# ── real Robinhood Chain mainnet addresses (docs: chain-facts, robinhood-chain skill) ──
-USDG=0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168
-TSLA=0x322F0929c4625eD5bAd873c95208D54E1c003b2d
-TSLA_FEED=0x4A1166a659A55625345e9515b32adECea5547C38
-POOL_MANAGER=0x8366a39CC670B4001A1121B8F6A443A643e40951
-LIGHTER=0x94bAB9693Ba2f6358507eFfcbd372b0660AFfF9d   # Lighter proxy: a large real holder of USDG and TSLA
-MULTIPLIER_ROLE=0x92905e8d0e2301ba143215b8d86d63ffd4188143 # holds the Stock Token multiplier role (eth_call proven)
+# ── real Elysium mainnet (99901) addresses (docs/research/elysium-facts.md 3.1, 5, 6.2) ──
+USDC=0xb47c4C8F73F009CC0C0d3f92B388d13E293F0B65          # bridged USDC (6 decimals), the only W1 listing (D45)
+POOL_MANAGER=0xE2e105d3F7209A9DA11f83cCf3E7398a753823F1  # Uniswap v4 PoolManager (adapter deployed, not listed)
+SWAP_ROUTER02=0x2d01411773c8C24805306E89A41F7855C3c4Fe65 # Uniswap v3 SwapRouter02 (adapter deployed, not listed)
 MULTICALL3=0xcA11bde05977b3631167028862bE2a173976CA11
 
 # need_fork <rpc>: only a local anvil on chain 31337
@@ -36,9 +33,18 @@ free_port() { # free_port <first>: the first port from <first> with no listener
   die "no free port from $1"
 }
 
+# mint_usdc <to> <amount>: real USDC on the fork, minted the way the bridge does it: the token's own L2 gateway
+# (read from the token, impersonated) calls bridgeMint. Checked by reading the balance back.
+mint_usdc() {
+  local gw b0; gw="$("$CAST" call "$USDC" 'l2Gateway()(address)' --rpc-url "$RPC")"; b0="$(bal "$USDC" "$1")"
+  impersonate "$gw"
+  tx "$gw" "$USDC" 'bridgeMint(address,uint256)' "$1" "$2" || die "USDC bridgeMint by its gateway $gw failed: $LAST_ERR"
+  [ "$(bal "$USDC" "$1")" = "$(echo "$b0 + $2" | bc)" ] || die "USDC bridgeMint did not credit $1"
+}
+
 anvil_alive() { [ -f "$PID_FILE" ] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null; }
 
-# a fresh funded, impersonated address (never one of anvil's default keys: those carry sweepers on 4663)
+# a fresh funded, impersonated address (never one of anvil's default keys: those carry sweepers on live chains)
 new_actor() {
   local a
   a="$("$CAST" to-check-sum-address "0x$(openssl rand -hex 20)")"

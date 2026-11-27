@@ -1,25 +1,23 @@
-# Gas plan for the mainnet wallet pack (board line 50). Read by make-pack.sh; edit counts here, not in the script.
-# One line per cost:  role|count|label|fallback gas|what it is
+# Gas plan for the Elysium mainnet wallet pack (board line 50). Read by make-pack.sh; edit counts here, not in the script.
+# Gas on Elysium is paid in HYPE. One line per cost:  role|count|label|fallback gas|what it is
 # label: the start of a Step cell in the fork run report (docs/fork-run/fork-run-<date>.md, table | Step | Tx | Gas |).
 #   A label ending in * sums every row that starts with it; otherwise the first matching row is used.
 #   A label starting with "est:" is not in the fork run: the fallback gas is an estimate and the pack says so.
-# fallback gas: the fork run's own number on 2026-11-12, used only when the report is not found (the pack says which).
-deployer|1|deploy.sh (repo script, whole contract set)|10211888|deploy.sh, every contract (once)
-deployer|13|Safe batch: queueAsset TSLA|98377|apply-listings.sh, 13 applies after the delay (queueAsset gas as the proxy: the fork run does not log apply gas)
+# fallback gas: the Elysium fork run's own number on 2026-11-27, used only when the report is not found (the pack says which).
+deployer|1|deploy.sh (repo script, whole contract set)|8278848|deploy.sh, every contract (once)
+deployer|1|Safe batch: queueAsset USDC|92194|apply-listings.sh, the USDC apply after the delay (queueAsset gas as the proxy: the fork run does not log apply gas)
 safe-signer-1|1|est: Safe 1.4.1 createProxyWithNonce, 3 owners|300000|create the 2-of-3 Safe
-safe-signer-1|1|Safe batch:*|1227588|execute the listing queue batch (14 calls)
-safe-signer-1|16|est: Safe execTransaction overhead|100000|signature checks and MultiSend wrapper, per Safe transaction
-safe-signer-1|10|Safe delists TSLA (instant)|33600|emergency: delist every listed asset
-safe-signer-1|1|Safe removes the Lighter venue (instant)|27919|emergency: remove the venue
-safe-signer-1|1|Safe queues a reporter rotation|96079|rotate the statement reporter
-safe-signer-1|2|Safe queues plan 1|72667|queue two subscription plans
-safe-signer-1|1|Safe queues new payees|116688|change payees
-safe-signer-2|10|Safe delists TSLA (instant)|33600|reserve: execute the emergency delists if signer 1 is away
-safe-signer-2|10|est: Safe execTransaction overhead|100000|per Safe transaction
-relayer|100|relayed open (POST /v1/relay kind open)|261031|openBySig, first 100 users
-relayer|200|relayed withdraw|81830|withdrawBySig, 2 per user
-relayer|100|relayed venue account|70324|setVenueAccountBySig, 1 per user
-relayer|100|relayed revoke|46551|revokeBySig, 1 per user
-relayer|100|subscribe by signature|181766|subscription by signature (EIP-3009), 1 per user
-ops|20|est: plain ETH transfer|21000|top-ups to the relayer and reporter
-reporter|90|reporter posts receipt root, epoch 1|100260|daily receipt root, 90 days (key made inside the enclave)
+safe-signer-1|1|Safe batch:*|207002|execute the listing queue batch (queueAsset USDC, openBook)
+safe-signer-1|8|est: Safe execTransaction overhead|100000|signature checks and MultiSend wrapper, per Safe transaction
+safe-signer-1|1|Safe delists USDC (instant)|29960|emergency: delist the listed asset
+safe-signer-1|1|Safe queues a reporter rotation|96035|rotate the statement reporter
+safe-signer-1|2|Safe queues plan 1|72711|queue two subscription plans
+safe-signer-1|1|Safe queues new payees|116732|change payees
+safe-signer-2|1|Safe delists USDC (instant)|29960|reserve: execute the emergency delist if signer 1 is away
+safe-signer-2|2|est: Safe execTransaction overhead|100000|per Safe transaction
+relayer|100|relayed open (POST /v1/relay kind open)|263826|openBySig, first 100 users
+relayer|200|relayed withdraw|80633|withdrawBySig, 2 per user
+relayer|100|relayed bind|78372|bindHyperCoreAccountBySig, 1 per user
+relayer|100|relayed revoke|56247|revokeBySig, 1 per user
+ops|20|est: plain HYPE transfer|21000|top-ups to the relayer and reporter
+reporter|90|reporter posts receipt root, epoch 1|102417|daily receipt root, 90 days (key made inside the enclave)

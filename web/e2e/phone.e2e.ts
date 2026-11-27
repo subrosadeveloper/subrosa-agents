@@ -34,11 +34,11 @@ test("pick a template and save it", async ({ page }) => {
   await connectAndDerive(page);
   await page.getByRole("link", { name: "Mandate" }).click();
   await page.getByLabel("Index to hedge with").selectOption("NDX");
-  await page.locator("#hedge-venue").selectOption("arcus");
+  await expect(page.locator("#hedge-venue")).toHaveText("Venue: Hyperliquid (trade.xyz)");
   await page.getByRole("button", { name: /Save Weekend hedge/ }).click();
   await expect(page.getByRole("status").filter({ hasText: "Saved." })).toBeVisible();
   const post = world.seen.find((s) => s.url.endsWith("/mandate"))!;
-  expect(JSON.parse(post.body)).toEqual({ template: "weekend-hedge", params: { hedgeRatio: 0.5, index: "NDX", venue: "arcus" } });
+  expect(JSON.parse(post.body)).toEqual({ template: "weekend-hedge", params: { hedgeRatio: 0.5, index: "NDX", venue: "hl-tradexyz" } });
   // the page learned the epoch from one 401 stale_ts and sent the call again; the mandate was posted once after that
   expect(world.seen.filter((s) => s.url.endsWith("/mandate")).length).toBeLessThanOrEqual(2);
   expect(await noSideScroll(page)).toBe(true);
@@ -58,7 +58,7 @@ test("exit to a confirmed destination through the relayer", async ({ page }) => 
   await connectAndDerive(page);
   await runExit(page);
   await expect(page.getByText(/Stop the agent on vault .*: done/)).toBeVisible();
-  await expect(page.getByText(/Withdraw USDG from vault .*: done/)).toBeVisible();
+  await expect(page.getByText(/Withdraw USDC from vault .*: done/)).toBeVisible();
   const posts = world.seen.filter((s) => s.url.endsWith("/v1/relay") && s.method === "POST").map((s) => JSON.parse(s.body));
   expect(posts.map((p) => p.kind)).toEqual(["revoke", "withdraw"]);
   expect(posts[1].args.to.toLowerCase()).toBe(DEST);
@@ -72,7 +72,7 @@ test("exit shows the sign again message when the relayer says resign_needed", as
   await runExit(page);
   await expect(page.getByText(/Stop the agent on vault .*did not go through\. sign again; your earlier action did not go through/)).toBeVisible();
   // the later step is still tried
-  await expect(page.getByText(/Withdraw USDG from vault .*: done/)).toBeVisible();
+  await expect(page.getByText(/Withdraw USDC from vault .*: done/)).toBeVisible();
 });
 
 test("exit works with the enclave and the region service down", async ({ page }) => {
@@ -80,7 +80,7 @@ test("exit works with the enclave and the region service down", async ({ page })
   await connectAndDerive(page);
   await runExit(page);
   await expect(page.getByText(/Stop the agent on vault .*: done/)).toBeVisible();
-  await expect(page.getByText(/Withdraw USDG from vault .*: done/)).toBeVisible();
+  await expect(page.getByText(/Withdraw USDC from vault .*: done/)).toBeVisible();
   await expect(page.getByText(/close positions only.*not needed/).first()).toBeVisible();
   expect(world.seen.some((s) => s.url.includes("enclave.e2e.test"))).toBe(true); // it tried, and the exit did not wait
 });
@@ -92,7 +92,7 @@ test("RC20 exit completes with region closed: connect and derive are never gated
   await connectAndDerive(page);
   await runExit(page);
   await expect(page.getByText(/Stop the agent on vault .*: done/)).toBeVisible();
-  await expect(page.getByText(/Withdraw USDG from vault .*: done/)).toBeVisible();
+  await expect(page.getByText(/Withdraw USDC from vault .*: done/)).toBeVisible();
   const posts = world.seen.filter((s) => s.url.endsWith("/v1/relay") && s.method === "POST").map((s) => JSON.parse(s.body));
   expect(posts.map((p) => p.kind)).toEqual(["revoke", "withdraw"]);
 });

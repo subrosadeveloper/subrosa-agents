@@ -53,14 +53,14 @@ for key, m in sorted(marks.items()):
 
 with open(os.path.join(OUT, "README.md"), "w") as f:
     f.write("# Subrosa demo videos\n\nRecorded by `scripts/videos/record.sh` (backend repo): the real web app, production build, against a local\n"
-            "copy of Robinhood Chain (anvil fork, chain id 31337) with the real deployment scripts, the real relayer, region\n"
+            "copy of Elysium (anvil fork, chain id 31337) with the real deployment scripts, the real relayer, region\n"
             "service and enclave API. Test wallet made for the run, no real funds, nothing sent to any real network.\n\n"
             "| Clip | Length | What it shows |\n|---|---|---|\n")
     for kind, name, d, g, title, shows in rows:
         f.write(f"| {kind}/{name}-{kind}.mp4 | {d:.0f} s | {title}: {shows} |\n")
     f.write("\n## Caveats\n\n"
             "- The wallet sheet is a stand-in for the user's wallet app (no WalletConnect project id yet).\n"
-            "- The deposit is a plain USDG transfer from the wallet to the vault's fixed address, as the funding guide describes; the\n"
+            "- The deposit is a plain USDC transfer from the wallet to the vault's fixed address, as the funding guide describes; the\n"
             "  relayer opens only funded vaults. The open is signed by the derived account and sent by the real relayer from the\n"
             "  recording script (cut from the clip): the site has no Open button yet.\n"
             "- After an approval the Agents page shows no expiry: the enclave lists only keys close to expiry.\n"
@@ -68,4 +68,4 @@ with open(os.path.join(OUT, "README.md"), "w") as f:
             "- The statement is real (sealed, Merkle root posted on the fork's ReceiptBoard, proof checked in the browser) but was\n"
             "  built by the recording script, not the statements service; it carries no trades.\n"
             "- Hyperliquid balances are a local stand-in reporting an empty account.\n"
-            "- On-screen tag: \"Demo: local copy of Robinhood Chain, test wallet, no real funds\". Do not show explorer links.\n")
+            "- On-screen tag: \"Demo: local copy of Elysium, test wallet, no real funds\". Do not show explorer links.\n")

@@ -16,7 +16,7 @@ export async function world(chainId = 31337) {
   const log: string[] = [];
   const deps = (over: Partial<ExitDeps> & Record<string, unknown> = {}): Partial<ExitDeps> => ({
     vaultsOf: async (_c, o) => vaults[o] ?? [],
-    balance: async (t) => (t === c.usdg ? 5_000_000n : 0n),
+    balance: async (t) => (t === c.usdc ? 5_000_000n : 0n),
     nonce: async () => 0n,
     relay: vi.fn(async (kind) => { log.push(`relay:${kind}`); return { ok: true, id: "0x1", state: "mined" as const, txHash: ("0x" + "11".repeat(32)) as Hex }; }),
     track: async () => ({ ok: true }),

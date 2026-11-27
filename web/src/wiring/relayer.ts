@@ -1,6 +1,6 @@
 // Relayer client (todo 11). Codes: bad_sig expired nonce_used sim_revert bad_args region busy rpc_down runway_empty,
 // and resign_needed, which means an earlier action in the queue failed and this one was not sent.
-import type { Hex } from "viem";
+import type { Address, Hex } from "viem";
 import { service } from "./env";
 
 export const RESIGN_MESSAGE = "sign again; your earlier action did not go through";
@@ -38,7 +38,13 @@ async function timedJson(url: string, init: RequestInit, ms: number): Promise<{ 
   try { return await Promise.race([work, timeout]); } finally { clearTimeout(t); }
 }
 
-export async function relay(kind: "open" | "withdraw" | "revoke" | "venueAccount", args: unknown, sig: Hex, opts: { timeoutMs?: number } = {}): Promise<RelayResult> {
+/** The relayer's kinds (app/src/relayer/calls.ts). `bind` submits bindHyperCoreAccountBySig: the owner names the vault's
+ *  HyperCore account and its registrar (D47, store-only); args { vault, hlAccount, registrar, deadline }. */
+export type RelayKind = "open" | "withdraw" | "revoke" | "bind";
+export interface BindArgs { vault: Address; hlAccount: Address; registrar: Address; deadline: bigint }
+export const relayBind = (args: BindArgs, sig: Hex, opts: { timeoutMs?: number } = {}) => relay("bind", args, sig, opts);
+
+export async function relay(kind: RelayKind, args: unknown, sig: Hex, opts: { timeoutMs?: number } = {}): Promise<RelayResult> {
   let res: Response, j: { id?: string; state?: string; txHash?: Hex; code?: string; hint?: string };
   try {
     ({ res, j } = (await timedJson(`${service("relayer")}/v1/relay`, { method: "POST", headers: { "content-type": "application/json" }, body: jsonBig({ kind, args, sig }), credentials: "omit", referrerPolicy: "no-referrer" }, opts.timeoutMs ?? RELAYER_FETCH_MS)) as { res: Response; j: typeof j });

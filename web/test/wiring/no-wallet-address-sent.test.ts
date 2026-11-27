@@ -1,7 +1,7 @@
 // R2
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { clear, derive, currentMasters } from "../../src/wiring/session";
-import { approveHl, approveArcus, setMandate, _resetSeenForTests } from "../../src/wiring/approvals";
+import { approveHl, setMandate, _resetSeenForTests } from "../../src/wiring/approvals";
 import { openVault } from "../../src/wiring/vault";
 import { _setClientForTests } from "../../src/wiring/factory";
 import { relay } from "../../src/wiring/relayer";

@@ -22,20 +22,25 @@ master_addr() { printf '%s\n{"op":"addr","indexes":[%s]}\n' "$TEST_SIG" "$1" | "
 setup_local() {
   start_anvil 31337
   /bin/bash "$D_DIR/deploy.sh" 31337 "$RPC" > "$WORK/deploy.log" 2>&1 || fail "deploy: $(tail -3 "$WORK/deploy.log")"
-  FAC="$(deployed_addr 31337 AgentVaultFactory)"; USDG="$(deployed_addr 31337 MockUSDG)"; TSLA="$(deployed_addr 31337 MockTSLA)"
+  FAC="$(deployed_addr 31337 AgentVaultFactory)"
+  USDC="$(deployed_addr 31337 MockUSDC)"
+  # a second token that emits no Transfer log on mint (named with --token, as a user would): a copy of the USDC mock's
+  # code at a fresh address (empty storage, unrestricted mint)
+  TOK2="$("$CAST" to-check-sum-address "0x$(openssl rand -hex 20)")"
+  "$CAST" rpc anvil_setCode "$TOK2" "$("$CAST" code "$USDC" --rpc-url "$RPC")" --rpc-url "$RPC" >/dev/null
   DEPS="$DEPLOY_DIR/31337.json"
 }
 
 setup_fork() {
   start_anvil fork
-  [ "$("$CAST" chain-id --rpc-url "$RPC")" = "4663" ] || fail "fork is not 4663"
+  [ "$("$CAST" chain-id --rpc-url "$RPC")" = "99901" ] || fail "fork is not Elysium 99901"
   use_test_config
   SAFE="$(new_actor)"; DEP="$(new_actor)"
-  fill_owner_fields 4663 "$SAFE"
-  echo 4663 | SUBROSA_ALLOW_DIRTY=1 SUBROSA_ARM=4663 SUBROSA_SENDER="$DEP" /bin/bash "$D_DIR/deploy.sh" 4663 "$RPC" > "$WORK/deploy.log" 2>&1 \
+  fill_owner_fields 99901 "$SAFE"
+  echo 99901 | SUBROSA_ALLOW_DIRTY=1 SUBROSA_ARM=99901 SUBROSA_SENDER="$DEP" /bin/bash "$D_DIR/deploy.sh" 99901 "$RPC" > "$WORK/deploy.log" 2>&1 \
     || fail "fork deploy: $(tail -3 "$WORK/deploy.log")"
-  FAC="$(deployed_addr 4663 AgentVaultFactory)"; DEPS="$DEPLOY_DIR/4663.json"
-  USDG=0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168
+  FAC="$(deployed_addr 99901 AgentVaultFactory)"; DEPS="$DEPLOY_DIR/99901.json"
+  USDC=0xb47c4C8F73F009CC0C0d3f92B388d13E293F0B65 # canonical bridged USDC (elysium-facts 3.1)
 }
 
 # open_vault <master> <label>: the master opens a vault with a live agent (anvil impersonation; no key needed)
@@ -56,12 +61,14 @@ fund_local() {
   send_as "$a" "$1" 'transfer(address,uint256)' "$2" "$3" || fail "transfer"
 }
 
-# fund_fork_usdg <to> <amount>: real USDG on the fork: balance slot written for a fresh actor, who transfers it
-fund_fork_usdg() {
+# fund_fork_usdc <to> <amount>: real USDC on the fork. A fresh actor's balance is written at slot 51 (_balances of the
+# OpenZeppelin upgradeable ERC20 under the Arbitrum bridge token), checked by reading it back; then it transfers.
+fund_fork_usdc() {
   local a slot; a="$(new_actor)"
-  slot="$("$CAST" index address "$a" 1)"
-  "$CAST" rpc anvil_setStorageAt "$USDG" "$slot" "$("$CAST" to-uint256 "$2")" --rpc-url "$RPC" >/dev/null
-  send_as "$a" "$USDG" 'transfer(address,uint256)' "$1" "$2" || fail "fork USDG transfer"
+  slot="$("$CAST" index address "$a" 51)"
+  "$CAST" rpc anvil_setStorageAt "$USDC" "$slot" "$("$CAST" to-uint256 "$2")" --rpc-url "$RPC" >/dev/null
+  [ "$(bal "$USDC" "$a")" = "$2" ] || fail "fork USDC balance slot 51 did not take (bridge token layout changed?)"
+  send_as "$a" "$USDC" 'transfer(address,uint256)' "$1" "$2" || fail "fork USDC transfer"
 }
 
 bal() { cnum "$1" 'balanceOf(address)(uint256)' "$2" --rpc-url "$RPC"; }
@@ -71,13 +78,12 @@ agent_of() { "$CAST" call "$1" 'policy()(address,uint64,uint64,uint64,uint16)' -
 start_mock() {
   local p i=0
   p="$(free_port)"; printf '%s' "$1" > "$WORK/mock-state.json"
-  MOCK_RPC="$RPC" MOCK_FACTORY="$FAC" MOCK_RELAY_FROM="${MOCK_RELAY_FROM:-$(new_actor)}" MOCK_ARCUS_BRIDGE="$ARCUS_BRIDGE_T" \
+  MOCK_RPC="$RPC" MOCK_FACTORY="$FAC" MOCK_RELAY_FROM="${MOCK_RELAY_FROM:-$(new_actor)}" \
     "$BUN" "$X_TEST/mock-venues.ts" "$p" "$WORK/mock-state.json" > "$WORK/mock.log" 2>&1 &
   MOCK_PID=$!; MOCK="http://127.0.0.1:$p"
   while ! curl -s "$MOCK/log" >/dev/null 2>&1; do i=$((i + 1)); [ $i -lt 60 ] || fail "mock did not start"; sleep 0.25; done
 }
-ARCUS_BRIDGE_T=0x14b107cf534239c59571b066cb6497a321da897c
-venue_flags() { printf '%s' "--venues --hl-api $MOCK --arcus-api $MOCK --arcus-chain 4663 --arcus-bridge $ARCUS_BRIDGE_T --lighter-api $MOCK"; }
+venue_flags() { printf '%s' "--venues --hl-api $MOCK"; }
 
 # run_exit <outfile> <confirm text> args...: the account signature and the confirmation come in on stdin
 run_exit() {
@@ -86,15 +92,12 @@ run_exit() {
 }
 last6() { printf '%s' "$1" | cut -c37-42; }
 
-# venue_world: local chain, master 0 with a funded vault and money at all three venues (mock APIs). Lighter's L1
-# contract is a stub that accepts any call and answers 0 (no Lighter contract exists on a local chain).
+# venue_world: local chain, master 0 with a funded vault and money on Hyperliquid (mock API).
 venue_world() {
   setup_local
   M0="$(master_addr 0)"; m0="$(lower "$M0")"
-  V0="$(open_vault "$M0" w0)"; fund_local "$USDG" "$V0" 25000000
-  STUB="$("$CAST" to-check-sum-address "0x$(openssl rand -hex 20)")"
-  "$CAST" rpc anvil_setCode "$STUB" 0x600060005260206000f3 --rpc-url "$RPC" >/dev/null
-  start_mock "{\"hl\":{\"$m0\":\"12.5\"},\"arcus\":{\"$m0\":{\"1\":\"20.5\"}},\"lighter\":{\"$m0\":{\"index\":77,\"collateral\":\"5.25\"}}}"
+  V0="$(open_vault "$M0" w0)"; fund_local "$USDC" "$V0" 25000000
+  start_mock "{\"hl\":{\"$m0\":\"12.5\"}}"
   DEST="$(new_actor)"; USER="$(new_actor)"
-  VFLAGS="$(venue_flags) --lighter-contract $STUB"
+  VFLAGS="$(venue_flags)"
 }

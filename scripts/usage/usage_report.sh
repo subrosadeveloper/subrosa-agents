@@ -5,7 +5,7 @@
 #                                           [--access-log FILE]... [--from-block N]
 # Save service logs with time first, e.g.  docker logs --timestamps <relayer container> > relayer.log 2>&1
 # The env file (server-only, never committed) holds USAGE_OWN_IPS, USAGE_TEAM_WALLETS, USAGE_TEAM_CHATS,
-# USAGE_DATABASE_URL, USAGE_RPC_URL, USAGE_CHAIN_ID (46630 or 4663); see app/src/usage/main.ts for the rest.
+# USAGE_DATABASE_URL, USAGE_RPC_URL, USAGE_CHAIN_ID (99801 or 99901); see app/src/usage/main.ts for the rest.
 # Output: a header, notes, then the owner's six lines. A missing source prints "unknown (why)".
 set -eu
 HERE="$(cd "$(dirname "$0")" && pwd -P)"

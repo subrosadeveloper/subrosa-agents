@@ -6,7 +6,7 @@
 import { isAddress, type Address, type Hex } from "viem";
 import { revokeTypedData, withdrawTypedData } from "../../../sdk/src/vault";
 import { withdraw3TypedData } from "../../../sdk/src/venues/hyperliquid";
-import { HL_EXIT_DEXES, parseHlState, sendAssetTypedData, usdUnits, type HlDexState } from "./exit-hl";
+import { HL_DEX_NAME, HL_EXIT_DEXES, parseHlState, sendAssetTypedData, usdUnits, type HlDexState } from "./exit-hl";
 import { ChainMismatch, contractsFor, tokensFor } from "./contracts";
 import { callData, ownerNonce, publicClient, tokenBalance, vaultsOf } from "./factory";
 import { hlApi, hlMainnet } from "./env";
@@ -29,7 +29,7 @@ export interface ExitDeps {
   receipt(chainId: number, hash: Hex): Promise<"success" | "reverted">;
   /** Best effort: ask the enclave to stop opening risk. Exit proceeds whatever this does. */
   reduceOnly(m: Master): Promise<void>;
-  /** ER-1: one Hyperliquid dex of the account ("" = main, "xyz" = trade.xyz). Throws when it cannot be read. */
+  /** ER-1: one Hyperliquid dex of the account ("" = main, "xyz" = trade.xyz, "mkts" = Markets by Kinetiq). Throws when it cannot be read. */
   hlState(master: Address, dex: string): Promise<HlDexState>;
   /** Moves USDC from a HIP-3 dex to the main dex. Signed by the master; the destination is the master itself. */
   hlSendAsset(m: Master, sourceDex: string, amountUsd: string): Promise<void>;
@@ -237,7 +237,7 @@ async function* hlSteps(d: ExitDeps, m: Master, destination: Address): AsyncGene
     detail: `${usd(h)} USDC is held by open positions. Close them on Hyperliquid (the agent can no longer trade), then run the exit again.` });
   let moved = false;
   for (const dex of HL_EXIT_DEXES) {
-    const name = `Hyperliquid ${dex} (trade.xyz)`, id = `move:${dex}:${m.address}`, label = `Move USDC from ${name} to the main Hyperliquid account ${acct}`;
+    const name = `Hyperliquid ${dex} (${HL_DEX_NAME[dex]})`, id = `move:${dex}:${m.address}`, label = `Move USDC from ${name} to the main Hyperliquid account ${acct}`;
     let st: HlDexState;
     try { st = await d.hlState(m.address, dex); } catch { yield { id, group: "venue", label, status: "failed", detail: `${name} could not be read. Run the exit again.` }; continue; }
     const h = held(st);
@@ -247,7 +247,7 @@ async function* hlSteps(d: ExitDeps, m: Master, destination: Address): AsyncGene
     try { await d.hlSendAsset(m, dex, st.withdrawable); moved = true; yield { id, group: "venue", label, status: "ok" }; }
     catch (e) { yield { id, group: "venue", label, status: "failed", detail: (e as Error).message }; }
   }
-  const idh = `hl:${m.address}`, lh = `Withdraw from Hyperliquid (trade.xyz) ${acct}`;
+  const idh = `hl:${m.address}`, lh = `Withdraw from Hyperliquid ${acct}`;
   try {
     const st = await d.hlState(m.address, "");
     if (!moved) { const h = held(st); if (h > 0n) yield marginStep("", "the main Hyperliquid account", h); }

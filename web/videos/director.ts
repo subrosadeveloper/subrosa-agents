@@ -99,7 +99,7 @@ const INIT = String.raw`
   const boot = () => {
     document.head.appendChild(css);
     document.documentElement.classList.add(mobile ? "vw-m" : "vw-d");
-    const t = document.createElement("div"); t.id = "vw-tag"; t.textContent = "Demo: local copy of Robinhood Chain, test wallet, no real funds"; root().appendChild(t);
+    const t = document.createElement("div"); t.id = "vw-tag"; t.textContent = "Demo: local copy of Elysium, test wallet, no real funds"; root().appendChild(t);
     if (!mobile) {
       const c = document.createElement("div"); c.id = "vw-cursor";
       c.innerHTML = '<svg viewBox="0 0 24 24" width="26" height="26"><path d="M3 2l7 19 2.6-7.4L20 11z" fill="#1d1a1f" stroke="#fff" stroke-width="1.6" stroke-linejoin="round"/></svg>';

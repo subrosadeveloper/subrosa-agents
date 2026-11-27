@@ -4,17 +4,23 @@ import type { ServiceState, Statement, VenueKey } from "../types";
 
 export interface StatusKey { venue: string; state: "pending" | "active" | "expired"; validUntilMs: number | null; expiresSoon: boolean }
 
-const VENUE_NAME: Record<string, VenueKey["venue"]> = { "hl-tradexyz": "Hyperliquid (trade.xyz)", arcus: "Arcus" };
+// One agent key covers the whole Hyperliquid account (core, trade.xyz and Kinetiq dexes): every sdk Hyperliquid venue id
+// lands on the one Hyperliquid card.
+const VENUE_NAME: Record<string, VenueKey["venue"]> = { "hl-core": "Hyperliquid", "hl-tradexyz": "Hyperliquid", "hl-kinetiq": "Hyperliquid" };
+const RANK: Record<StatusKey["state"], number> = { active: 2, pending: 1, expired: 0 };
 
-/** Every key the enclave holds for this account; rhc-spot is a vault policy agent, not a venue key, and is not listed. */
+/** Every key the enclave holds for this account, one per card; a vault policy agent is not a venue key and is not
+ *  listed. When several venue ids land on one card, the most usable key is shown (active, then pending, then expired;
+ *  then the later expiry). */
 export function keysFromStatus(account: number, keys: StatusKey[] | undefined): VenueKey[] {
-  const out: VenueKey[] = [];
+  const best = new Map<VenueKey["venue"], StatusKey>();
   for (const k of keys ?? []) {
     const venue = VENUE_NAME[k.venue];
     if (!venue) continue;
-    out.push({ id: `${account}-${k.venue}`, venue, account, scope: "", expiresAtMs: k.state === "pending" ? null : k.validUntilMs, status: k.state, expiresSoon: k.expiresSoon });
+    const had = best.get(venue);
+    if (!had || RANK[k.state] > RANK[had.state] || (RANK[k.state] === RANK[had.state] && (k.validUntilMs ?? 0) > (had.validUntilMs ?? 0))) best.set(venue, k);
   }
-  return out;
+  return [...best].map(([venue, k]) => ({ id: `${account}-hl`, venue, account, scope: "", expiresAtMs: k.state === "pending" ? null : k.validUntilMs, status: k.state, expiresSoon: k.expiresSoon }));
 }
 
 /** The service's answer to a status or approval call, as a state the pages can say in plain words. `status` is the

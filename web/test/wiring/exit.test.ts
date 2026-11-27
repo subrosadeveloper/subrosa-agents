@@ -13,7 +13,7 @@ const opts = (extra = {}) => ({ destination: DEST, confirmedDestination: DEST, .
 describe("R5 exit.order", () => {
   it("revokes first, then withdraws, then venue steps, then key revokes", async () => {
     const w = await world();
-    const steps = finals(await collect(exitAll(w.ms, opts({ deps: w.deps(), keyExpiries: [{ venue: "Arcus", expiresAtMs: 1_800_000_000_000 + 86_400_000 }] }))));
+    const steps = finals(await collect(exitAll(w.ms, opts({ deps: w.deps(), keyExpiries: [{ venue: "Hyperliquid", expiresAtMs: 1_800_000_000_000 + 86_400_000 }] }))));
     const groupsInOrder = steps.map((s) => s.id.split(":")[0]);
     expect(groupsInOrder).toEqual(["revoke", "revoke", "withdraw", "withdraw", "close", "hl", "close", "hl", "keyrevoke"]);
     expect(w.log.filter((l) => l.startsWith("relay"))).toEqual(["relay:revoke", "relay:revoke", "relay:withdraw", "relay:withdraw"]);

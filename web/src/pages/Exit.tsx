@@ -33,6 +33,7 @@ export function Exit({ state }: { state: AppState }) {
     <>
       <h1>Exit and revoke</h1>
       <p>This works in every region and in every state: with the relayer down, with the kill switch on, and with no mandate set.</p>
+      <p id="exit-time">Your vault on Elysium pays out to the address you type. If you then move those funds back from Elysium to HyperEVM over the canonical bridge, that takes about 24 hours. Nothing here can make it faster, and nothing here can stop it.</p>
       {act && (
         <section aria-labelledby="dest">
           <h2 id="dest">Where your funds go</h2>

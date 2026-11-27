@@ -30,8 +30,8 @@ cat > "$FORK_FILE" <<'EOF'
 | Step | Tx | Gas | Result |
 |---|---|---|---|
 | deploy.sh (repo script, whole contract set) | - | 10000000 | pass |
-| Safe batch: queueAsset TSLA 0x1 | `aa` | 100000 | pass |
-| Safe batch: queueAsset AAPL 0x2 | `bb` | 100000 | pass |
+| Safe batch: queueAsset USDC 0x1 | `aa` | 100000 | pass |
+| Safe batch: openBook subrosa-receipts-v1 | `bb` | 100000 | pass |
 EOF
 run_pack() { # run_pack <stdin file> <args...>
   local f="$1"; shift
@@ -58,7 +58,7 @@ ok "8 keystores mode 600 in a 700 dir; only the relayer (asked for) has a passwo
 for r in $ROLES; do
   [ "$(grep -cE "^$r 0x[0-9a-fA-F]{40}\$" "$WORK/stdout")" = "1" ] || fail "no address line for $r"
 done
-grep -vE '^(Subrosa mainnet wallets \(chain 4663\)\. Keystores: .*|[a-z0-9-]+ 0x[0-9a-fA-F]{40}|Wrote \(public addresses only\):|  /.*|  \(no PDF.*|Next: .*)$|^$' "$WORK/stdout" \
+grep -vE '^(Subrosa mainnet wallets \(chain 99901\)\. Keystores: .*|[a-z0-9-]+ 0x[0-9a-fA-F]{40}|Wrote \(public addresses only\):|  /.*|  \(no PDF.*|Next: .*)$|^$' "$WORK/stdout" \
   && fail "unexpected stdout line"
 ok "stdout is role and address lines plus paths"
 
@@ -108,10 +108,10 @@ for n in "$(id -un)" "$(git config --get user.name || true)"; do
 done
 ok "no password and no 32-byte hex value in stdout, stderr, $(ls "$OUT" | wc -l | tr -d ' ') pack files or the PDF; no names"
 
-# Gas table: deployer = 1 x 10,000,000 + 13 x 100,000 = 11,300,000 gas -> 0.0113 ETH at 1 gwei, margin 1.
-grep -qE '^\| deployer \| 0x[0-9a-fA-F]{40} \| .* \| 11300000 \| 0\.0113 \|$' "$OUT/wallets.md" || fail "deployer gas row: $(grep '^| deployer' "$OUT/wallets.md")"
+# Gas table: deployer = 1 x 10,000,000 + 1 x 100,000 = 10,100,000 gas -> 0.0101 HYPE at 1 gwei, margin 1.
+grep -qE '^\| deployer \| 0x[0-9a-fA-F]{40} \| .* \| 10100000 \| 0\.0101 \|$' "$OUT/wallets.md" || fail "deployer gas row: $(grep '^| deployer' "$OUT/wallets.md")"
 grep -qE '^\| treasury \| 0x[0-9a-fA-F]{40} \| .* \| 0 \| 0 \|$' "$OUT/wallets.md" || fail "treasury should need 0"
-grep -qE '^\| reporter \| printed by the enclave at first start \| .* \| 9023400 \| 0\.0091 \|$' "$OUT/wallets.md" \
+grep -qE '^\| reporter \| printed by the enclave at first start \| .* \| 9217530 \| 0\.0093 \|$' "$OUT/wallets.md" \
   || fail "reporter row: $(grep '^| reporter' "$OUT/wallets.md")"
 grep -q 'report not found' "$OUT/wallets.md" || fail "rows missing from the given fork file are not marked as recorded numbers"
 ok "gas table: count x fork-run gas x price x margin, rounded up; reporter is a funding line only"
@@ -150,7 +150,7 @@ ok "a missing role is made alone on the next run"
 # doctor.sh mainnet reads the pack (unreachable RPC: no chain touched).
 HOME="$TH" /bin/bash "$ROOT/scripts/deploy/doctor.sh" mainnet http://127.0.0.1:1 > "$WORK/doctor.log" 2>&1 \
   || fail "doctor mainnet failed: $(cat "$WORK/doctor.log")"
-grep -q '== mainnet wallets (chain 4663): 8 roles' "$WORK/doctor.log" || fail "doctor did not read the pack"
+grep -qE '== mainnet wallets \(chain [0-9]+\): 8 roles' "$WORK/doctor.log" || fail "doctor did not read the pack"
 grep -q 'relayer 0x[0-9a-fA-F]*  address matches' "$WORK/doctor.log" || fail "relayer not opened: $(cat "$WORK/doctor.log")"
 [ "$(grep -c 'opens at its prompt' "$WORK/doctor.log")" = "7" ] || fail "prompt-only roles not listed"
 mv "$KS/subrosa-mainnet-safe-signer-3" "$WORK/moved"
@@ -165,6 +165,16 @@ grep -q 'FAIL relayer: no keystore' "$WORK/doctor.log" || fail "missing relayer 
 grep -qE '0x[0-9a-fA-F]{64}' "$WORK/doctor.log" && fail "a 32-byte hex value in doctor output"
 mv "$WORK/relayer" "$KS/subrosa-mainnet-relayer"
 ok "doctor.sh mainnet: opens only saved-password roles, warns on a moved signer 2/3, fails on a missing bot keystore"
+# The live Elysium set exists: no run without --rotation, nothing in it is touched; --rotation writes the pack dir only.
+LIVE="$TH/.subrosa/elysium-mainnet-keystores"; mkdir -p "$LIVE"; printf 'stand-in, not a key\n' > "$LIVE/subrosa-elysium-deployer"
+before="$(ls -l "$KS" | md5)"; live_sum="$(md5 -q "$LIVE/subrosa-elysium-deployer")"
+SUBROSA_PDF=none run_pack "$WORK/empty" --gas-gwei 1 && fail "ran while the live Elysium set exists, without --rotation"
+grep -q 'already exist in .*elysium-mainnet-keystores; nothing was made or changed' "$WORK/stderr" || fail "live-set refusal not said: $(cat "$WORK/stderr")"
+[ "$(ls -l "$KS" | md5)" = "$before" ] && [ "$(md5 -q "$LIVE/subrosa-elysium-deployer")" = "$live_sum" ] && [ "$(ls "$LIVE")" = "subrosa-elysium-deployer" ] || fail "a refused run changed a keystore"
+SUBROSA_PDF=none run_pack "$WORK/empty" --gas-gwei 1 --rotation || fail "--rotation re-run failed: $(cat "$WORK/stderr")"
+[ "$(grep -c '(kept, already made)' "$WORK/stdout")" = "8" ] && [ "$(md5 -q "$LIVE/subrosa-elysium-deployer")" = "$live_sum" ] && [ "$(ls "$LIVE")" = "subrosa-elysium-deployer" ] || fail "--rotation touched the live set or remade a keystore"
+rm -rf "$LIVE"
+ok "with the live Elysium set present: refused without --rotation (nothing changed); --rotation never writes the live set"
 # Static: bash 3.2 only, absolute cast path, the password never on a command line, nothing signs or sends.
 M="$W_DIR/make-pack.sh"
 case "$(/bin/bash --version | head -1)" in *"version 3.2."*) ;; *) fail "/bin/bash is not 3.2" ;; esac

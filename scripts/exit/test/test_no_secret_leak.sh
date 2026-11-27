@@ -13,7 +13,7 @@ SUBROSA_EXIT_SENDER="$USER" run_exit "$WORK/r1" "$(last6 "$DEST")" --to "$DEST" 
 printf '%s\n' "$TEST_SIG" | /bin/bash "$DERIVE_SH" --count 3 > "$WORK/d1" 2>&1 || fail "derive.sh"
 kill "$PS_PID" 2>/dev/null || true; wait "$PS_PID" 2>/dev/null || true
 [ "$(grep -c . "$WORK/ps.snap")" -gt 100 ] || fail "ps sampler saw too little"
-grep -q 'sent: arcus withdrawal' "$WORK/r1" || fail "flow did not run: $(cat "$WORK/r1")"
+grep -q 'sent: hyperliquid accepted' "$WORK/r1" || fail "flow did not run: $(cat "$WORK/r1")"
 files="$WORK/r1 $WORK/d1 $WORK/ps.snap $(find "$SUBROSA_EXIT_OUT" -type f) $(find "${TMPDIR:-/tmp}" -type f -newer "$WORK/marker" 2>/dev/null | grep -v "^$WORK/" || true)"
 sigl="$(lower "${TEST_SIG#0x}")"
 for f in $files; do

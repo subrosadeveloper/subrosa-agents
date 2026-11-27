@@ -1,16 +1,17 @@
 #!/bin/bash
-# Every Subrosa transaction on a local copy of Robinhood Chain mainnet (4663), against the real USDG, Stock Tokens,
-# Chainlink feeds, Uniswap pools and Lighter. Ends with "N of N passed" and a markdown report.
+# Every Subrosa transaction on a local copy of Elysium mainnet (99901), against the real bridged USDC, Safe-less
+# impersonated owners and the deployed (not listed) Uniswap adapters. Ends with "N of N passed" and a markdown report.
 #   /bin/bash scripts/fork/run.sh [--report-dir DIR] [--again] [--stop]
 #     (no flag)  start a fresh fork on a free port from 18545 (or SUBROSA_FORK_PORT), deploy with scripts/deploy/*.sh, list, run every step;
 #                the fork stays up afterwards (pid in scripts/fork/out/anvil.pid; stop it with scripts/fork/down.sh)
 #     --again    reuse the running fork: revert to the snapshot taken right after deploy + listing, run every step again
 #     --stop     stop the fork (by its recorded pid) when the run ends
-# Safety: anvil runs with --chain-id 31337 (signatures made here cannot be replayed on 4663); every send goes to that
+# Safety: anvil runs with --chain-id 31337 (signatures made here cannot be replayed on 99901); every send goes to that
 # local anvil only (need_fork); every sender is a fresh impersonated address or a throwaway key made for this run and
-# kept in shell variables only. Anvil's default accounts are never used (they carry sweepers on 4663).
-# Fork-only relaxation (also printed in the report): stock feeds are listed with maxStale 7 days instead of 26 h, because
-# the registry's real 2-day timelock is warped on a chain whose feeds cannot move. Everything else is the 4663 config.
+# kept in shell variables only. Anvil's default accounts are never used (they carry sweepers on live chains).
+# W1 on Elysium lists USDC only at a fixed 1 USD and no adapter or venue (D45: no oracle on the chain), so vault swaps
+# are refused here by design. USDC comes from the token's own L2 gateway (impersonated) calling bridgeMint, the way a
+# HyperEVM deposit arrives; every step is a real transaction or an eth_call check.
 set -eu
 . "$(cd "$(dirname "$0")" && pwd -P)/lib.sh"
 AGAIN=0; STOP=0; REPORT_DIR="$FORK_OUT"
@@ -59,17 +60,17 @@ setup() {
   need_fork "$RPC"
   blk="$(grep -o 'Block number: *[0-9]*' "$FORK_OUT/logs/anvil.log" | head -1 | awk '{print $NF}')"
   FORK_BLOCK="${blk:-unknown}"
-  step_check "fork up: chain 31337, 4663 state at block $FORK_BLOCK" \
-    '[ "$("$CAST" codesize $USDG --rpc-url $RPC)" != 0 ] && [ "$("$CAST" codesize $POOL_MANAGER --rpc-url $RPC)" != 0 ] && [ "$("$CAST" codesize $MULTICALL3 --rpc-url $RPC)" != 0 ] && echo "USDG, PoolManager, Multicall3 have code; pid $(cat $PID_FILE), $RPC"'
+  step_check "fork up: chain 31337, 99901 state at block $FORK_BLOCK" \
+    '[ "$("$CAST" codesize $USDC --rpc-url $RPC)" != 0 ] && [ "$(rd $USDC "decimals()(uint8)")" = 6 ] && [ "$("$CAST" codesize $POOL_MANAGER --rpc-url $RPC)" != 0 ] && [ "$("$CAST" codesize $MULTICALL3 --rpc-url $RPC)" != 0 ] && echo "USDC (6 decimals), PoolManager, Multicall3 have code; pid $(cat $PID_FILE), $RPC"'
 
   SAFE="$(new_actor)"; DEP="$(new_actor)"; REPORTER="$(new_actor)"
   OPS="$(new_actor)"; TREAS="$(new_actor)"; PERKS="$(new_actor)"; BURN="$(new_actor)"
   "$JQ" --arg s "$SAFE" --arg o "$OPS" --arg t "$TREAS" --arg p "$PERKS" --arg b "$BURN" \
-    '.chainId=31337 | .safe=$s | .payees={ops:$o,treasury:$t,perks:$p,burn:$b}' "$CONTRACTS/script/config/4663.json" > "$CONFIG_DIR/31337.json"
+    '.chainId=31337 | .safe=$s | .payees={ops:$o,treasury:$t,perks:$p,burn:$b}' "$CONTRACTS/script/config/99901.json" > "$CONFIG_DIR/31337.json"
+  # the 99901 listing (USDC only), with verifiedBy filled and the receipt book the owner adds before mainnet
   "$JQ" --arg r "$REPORTER" --arg a "$(openssl rand -hex 32)" \
-    'del(.stockSession) | (.assets[] |= (.verifiedBy = "fork-run" | if .isStock then .maxStale = 604800 else . end)) | .book.reporter=$r | .book.attestation=$a' \
-    "$CONTRACTS/script/listings/4663.json" > "$LISTINGS_DIR/31337.json"
-
+    '(.assets[] |= (.verifiedBy = "fork-run")) | .book = {salt: "subrosa-receipts-v1", reporter: $r, attestation: $a, rotationDelay: 604800}' \
+    "$CONTRACTS/script/listings/99901.json" > "$LISTINGS_DIR/31337.json"
   if SUBROSA_SENDER="$DEP" /bin/bash "$D_SCRIPTS/deploy.sh" 31337 "$RPC" > "$FORK_OUT/logs/deploy1.log" 2>&1; then
     local n; n="$(grep -c ': deploy' "$FORK_OUT/logs/deploy1.log" || true)"
     LAST_GAS="$(deploy_gas)"
@@ -97,7 +98,7 @@ setup() {
     row ok "apply-listings.sh after +2 days" "$(grep 'done:' "$FORK_OUT/logs/apply1.log" | tail -1)"
   else row FAIL "apply-listings.sh" "$(tail -2 "$FORK_OUT/logs/apply1.log" | tr '\n' ' ')"; return 1; fi
   step_check "registry state after apply" \
-    '[ "$(rd $REG "isAdapter(address)(bool)" $V4)" = true ] && [ "$(rd $REG "isAdapter(address)(bool)" $V3)" = true ] && [ "$(rd $REG "isVenue(address)(bool)" $LGW)" = true ] && [ "$(rd $REG "isAdapter(address)(bool)" $ZX)" = false ] && [ "$(rd $REG "isVenue(address)(bool)" $AGW)" = false ] && echo "V4 + V3 adapters and LighterGateway live; 0x adapter and ArcusGateway not listed; TSLA \$$(rd $REG "priceUsd18(address)(uint256)" $TSLA | cut -c1-5)…"'
+    '[ "$("$CAST" call $REG "asset(address)((bool,bool,uint8,address))" $USDC --rpc-url $RPC | tr -d "( ")" = "true,true,6,$ZERO)" ] && [ "$(rd $REG "priceUsd18(address)(uint256)" $USDC)" = 1000000000000000000 ] && [ "$(rd $REG "isAdapter(address)(bool)" $V4)" = false ] && [ "$(rd $REG "isAdapter(address)(bool)" $V3)" = false ] && echo "USDC listed at a fixed 1 USD; the v4 and v3 adapters are deployed but not listed (D45)"'
   BOOK="$(rd "$BOARD" 'bookId(address,bytes32)(bytes32)' "$SAFE" "$("$CAST" keccak subrosa-receipts-v1)")"
   step_check "receipt book opened by the Safe" 'eq "$("$CAST" call $BOARD "books(bytes32)(address,address,bytes32,uint64,uint64)" $BOOK --rpc-url $RPC | sed -n 2p)" $REPORTER && echo "reporter set, rotation delay 7 days"'
 
@@ -118,11 +119,12 @@ load_addrs() {
   REG="$(deployed_addr 31337 AgentRegistry)"; FAC="$(deployed_addr 31337 AgentVaultFactory)"
   BOARD="$(deployed_addr 31337 ReceiptBoard)"; ROUTER="$(deployed_addr 31337 SubscriptionRouter)"
   V4="$(deployed_addr 31337 UniswapV4Adapter)"; V3="$(deployed_addr 31337 UniswapV3Adapter)"
-  ZX="$(deployed_addr 31337 ZeroExAdapter)"; LGW="$(deployed_addr 31337 LighterGateway)"; AGW="$(deployed_addr 31337 ArcusGateway)"
+  ZX="$(deployed_addr 31337 ZeroExAdapter)" # empty on Elysium: 0x is not confirmed there (config allowanceHolder unset)
 }
 
 # ───────────────────────────── signing helpers (throwaway fork keys, never printed) ─────────────────────────────
 POL_T='(address,uint64,uint64,uint64,uint16)'
+DEAD=0x000000000000000000000000000000000000dEaD
 newkey() { openssl rand -hex 32 | sed 's/^/0x/'; }
 addr_of() { "$CAST" wallet address --private-key "$1"; }
 sign_digest() { "$CAST" wallet sign --no-hash --private-key "$1" "$2"; }
@@ -138,29 +140,26 @@ sig_withdraw() { # <pk> <owner> <vault> <token> <to> <amount> <deadline>
 sig_revoke() { # <pk> <owner> <vault> <deadline>
   sign_digest "$1" "$(fac_digest 'f(bytes32,address,uint256,uint256)' "$(rd "$FAC" 'REVOKE_TYPEHASH()(bytes32)')" "$3" "$(fnonce "$2")" "$4")"
 }
-sig_venue() { # <pk> <owner> <vault> <venue> <account> <deadline>
-  sign_digest "$1" "$(fac_digest 'f(bytes32,address,address,bytes32,uint256,uint256)' "$(rd "$FAC" 'VENUE_TYPEHASH()(bytes32)')" "$3" "$4" "$5" "$(fnonce "$2")" "$6")"
+sig_bind() { # <pk> <owner> <vault> <hlAccount> <registrar> <deadline>: BindHyperCore, the owner's shared nonce
+  sign_digest "$1" "$(fac_digest 'f(bytes32,address,address,address,uint256,uint256)' "$(rd "$FAC" 'BIND_TYPEHASH()(bytes32)')" "$3" "$4" "$5" "$(fnonce "$2")" "$6")"
 }
-lighter_account() { printf '0x%s000000000000000000000000' "$(lower "${1#0x}")"; }
-fund() { # fund <token> <to> <amount>: a real transfer from a large real holder (impersonated)
-  impersonate "$LIGHTER"; tx "$LIGHTER" "$1" 'transfer(address,uint256)' "$2" "$3"
-}
+fund() { mint_usdc "$1" "$2"; } # fund <to> <amount>: real USDC, bridge-minted by its gateway
+bound() { "$CAST" call "$1" 'hyperCoreBinding()(address,address)' --rpc-url "$RPC" | tr '\n' ',' | sed 's/,$//'; }
 policy_agent() { "$CAST" call "$1" 'policy()(address,uint64,uint64,uint64,uint16)' --rpc-url "$RPC" | sed -n 1p; }
 
 # ───────────────────────────── exercise: every user and admin transaction ─────────────────────────────
 exercise() {
   local now dl
-  area "Funding (impersonated real holders)"
-  impersonate "$LIGHTER"
+  area "Funding (real USDC, fresh holders)"
   OWNER_A_PK="$(newkey)"; OWNER_A="$(addr_of "$OWNER_A_PK")"; impersonate "$OWNER_A"
   OWNER_B_PK="$(newkey)"; OWNER_B="$(addr_of "$OWNER_B_PK")"; impersonate "$OWNER_B"
   OWNER_C_PK="$(newkey)"; OWNER_C="$(addr_of "$OWNER_C_PK")"; impersonate "$OWNER_C"
   AGENT="$(new_actor)"; AGENT2="$(new_actor)"; RELAY_EOA="$(new_actor)"; STRANGER="$(new_actor)"
-  step_tx "USDG 100,000 from the Lighter proxy to owner A" 'eq "$(bal $USDG $OWNER_A)" 100000000000 && echo "owner A holds 100,000 USDG"' -- "$LIGHTER" "$USDG" 'transfer(address,uint256)' "$OWNER_A" 100000000000 || true
-  impersonate "$LIGHTER"
-  step_tx "TSLA 2 from the Lighter proxy to owner A" 'eq "$(bal $TSLA $OWNER_A)" 2000000000000000000 && echo "owner A holds 2 TSLA"' -- "$LIGHTER" "$TSLA" 'transfer(address,uint256)' "$OWNER_A" 2000000000000000000
-  step_tx "USDG 1,000 from the Lighter proxy to owner B" 'eq "$(bal $USDG $OWNER_B)" 1000000000 && echo ok' -- "$LIGHTER" "$USDG" 'transfer(address,uint256)' "$OWNER_B" 1000000000
-  step_tx "USDG 60,000 from the Lighter proxy to owner C" 'eq "$(bal $USDG $OWNER_C)" 60000000000 && echo ok' -- "$LIGHTER" "$USDG" 'transfer(address,uint256)' "$OWNER_C" 60000000000
+  HOLDER="$(new_actor)"; GW="$("$CAST" call "$USDC" 'l2Gateway()(address)' --rpc-url "$RPC")"; impersonate "$GW"
+  step_tx "the USDC gateway bridge-mints 161,000 USDC to a fresh holder (as a HyperEVM deposit would)" 'eq "$(bal $USDC $HOLDER)" 161000000000 && echo "gateway $GW; symbol $(rd $USDC "symbol()(string)")"' -- "$GW" "$USDC" 'bridgeMint(address,uint256)' "$HOLDER" 161000000000
+  step_tx "USDC 100,000 from the holder to owner A" 'eq "$(bal $USDC $OWNER_A)" 100000000000 && echo "owner A holds 100,000 USDC"' -- "$HOLDER" "$USDC" 'transfer(address,uint256)' "$OWNER_A" 100000000000
+  step_tx "USDC 1,000 from the holder to owner B" 'eq "$(bal $USDC $OWNER_B)" 1000000000 && echo ok' -- "$HOLDER" "$USDC" 'transfer(address,uint256)' "$OWNER_B" 1000000000
+  step_tx "USDC 60,000 from the holder to owner C" 'eq "$(bal $USDC $OWNER_C)" 60000000000 && echo ok' -- "$HOLDER" "$USDC" 'transfer(address,uint256)' "$OWNER_C" 60000000000
 
   area "Vault create"
   now="$(now_ts)"; dl=$((now + 3600))
@@ -180,92 +179,79 @@ exercise() {
 
   area "First money"
   SALT_C="$("$CAST" keccak fork-c)"; VC="$(rd "$FAC" 'vaultOf(address,bytes32)(address)' "$OWNER_C" "$SALT_C")"
-  step_tx "(a) plain transfer of 1 USDG into the EMPTY predicted vault address" 'eq "$("$CAST" codesize $VC --rpc-url $RPC)" 0 && eq "$(bal $USDG $VC)" 1000000 && echo "no code yet, 1 USDG held"' \
-    -- "$OWNER_C" "$USDG" 'transfer(address,uint256)' "$VC" 1000000
-  step_tx "(a) open on top of the early money" 'eq "$(bal $USDG $VC)" 1000000 && eq "$(rd $VC "headroomUsd6()(uint256)")" 5000000000 && echo "1 USDG kept, headroom untouched at 5,000"' \
+  step_tx "(a) plain transfer of 1 USDC into the EMPTY predicted vault address" 'eq "$("$CAST" codesize $VC --rpc-url $RPC)" 0 && eq "$(bal $USDC $VC)" 1000000 && echo "no code yet, 1 USDC held"' \
+    -- "$OWNER_C" "$USDC" 'transfer(address,uint256)' "$VC" 1000000
+  step_tx "(a) open on top of the early money" 'eq "$(bal $USDC $VC)" 1000000 && eq "$(rd $VC "headroomUsd6()(uint256)")" 5000000000 && echo "1 USDC kept, headroom untouched at 5,000"' \
     -- "$OWNER_C" "$FAC" "open(bytes32,$POL_T)" "$SALT_C" "$POL"
-  step_tx "(a) tiny deposit: 1 unit (0.000001 USDG)" 'eq "$(bal $USDG $VC)" 1000001 && echo "balance 1.000001"' -- "$OWNER_C" "$USDG" 'transfer(address,uint256)' "$VC" 1
-  step_tx "(a) large deposit: 50,000 USDG" 'eq "$(bal $USDG $VC)" 50001000001 && eq "$(rd $VC "headroomUsd6()(uint256)")" 5000000000 && echo "balance 50,001.000001; headroom unchanged"' \
-    -- "$OWNER_C" "$USDG" 'transfer(address,uint256)' "$VC" 50000000000
-  local c0; c0="$(bal $USDG $OWNER_C)"
-  step_tx "(a) owner withdraws everything (max) incl. the pre-open money" 'eq "$(bal $USDG $VC)" 0 && eq "$(bal $USDG $OWNER_C)" "$(echo "$c0 + 50001000001" | bc)" && echo "all 50,001.000001 back, to the unit"' \
-    -- "$OWNER_C" "$VC" 'withdraw(address,address,uint256)' "$USDG" "$OWNER_C" "$MAXU"
-  step_tx "(b) first deposit only: 1,000 USDG into vault A" 'eq "$(bal $USDG $VA)" 1000000000 && echo "vault A 1,000 USDG"' -- "$OWNER_A" "$USDG" 'transfer(address,uint256)' "$VA" 1000000000
-  step_tx "deposit a Stock Token: 1 TSLA into vault A" 'eq "$(bal $TSLA $VA)" 1000000000000000000 && echo "vault A 1 TSLA"' -- "$OWNER_A" "$TSLA" 'transfer(address,uint256)' "$VA" 1000000000000000000
-  step_tx "deposit 500 USDG into vault B" 'eq "$(bal $USDG $VB)" 500000000 && echo ok' -- "$OWNER_B" "$USDG" 'transfer(address,uint256)' "$VB" 500000000
+  step_tx "(a) tiny deposit: 1 unit (0.000001 USDC)" 'eq "$(bal $USDC $VC)" 1000001 && echo "balance 1.000001"' -- "$OWNER_C" "$USDC" 'transfer(address,uint256)' "$VC" 1
+  step_tx "(a) large deposit: 50,000 USDC" 'eq "$(bal $USDC $VC)" 50001000001 && eq "$(rd $VC "headroomUsd6()(uint256)")" 5000000000 && echo "balance 50,001.000001; headroom unchanged"' \
+    -- "$OWNER_C" "$USDC" 'transfer(address,uint256)' "$VC" 50000000000
+  local c0; c0="$(bal $USDC $OWNER_C)"
+  step_tx "(a) owner withdraws everything (max) incl. the pre-open money" 'eq "$(bal $USDC $VC)" 0 && eq "$(bal $USDC $OWNER_C)" "$(echo "$c0 + 50001000001" | bc)" && echo "all 50,001.000001 back, to the unit"' \
+    -- "$OWNER_C" "$VC" 'withdraw(address,address,uint256)' "$USDC" "$OWNER_C" "$MAXU"
+  step_tx "(b) first deposit only: 1,000 USDC into vault A" 'eq "$(bal $USDC $VA)" 1000000000 && echo "vault A 1,000 USDC"' -- "$OWNER_A" "$USDC" 'transfer(address,uint256)' "$VA" 1000000000
+  step_tx "deposit 500 USDC into vault B" 'eq "$(bal $USDC $VB)" 500000000 && echo ok' -- "$OWNER_B" "$USDC" 'transfer(address,uint256)' "$VB" 500000000
 
-  area "Swap path (real pools, real feeds)"
-  local K4 t0 u0 h0
-  K4="$("$CAST" abi-encode 'f((address,address,uint24,int24,address))' "($TSLA,$USDG,3000,60,$ZERO)")"
-  t0="$(bal $TSLA $VA)"; u0="$(bal $USDG $VA)"
-  step_tx "agent swaps 25 USDG -> TSLA (Uniswap v4 adapter)" '[ "$(bal $TSLA $VA)" -gt "$t0" ] && eq "$(bal $USDG $VA)" "$((u0 - 25000000))" && eq "$(rd $VA "headroomUsd6()(uint256)")" 4975000000 && echo "+$(( $(bal $TSLA $VA) - t0 )) TSLA wei; headroom 4,975"' \
-    -- "$AGENT" "$VA" 'swap(address,address,address,uint256,bytes)' "$V4" "$USDG" "$TSLA" 25000000 "$K4"
-  t0="$(bal $TSLA $VA)"; u0="$(bal $USDG $VA)"
-  step_tx "agent swaps 0.05 TSLA -> USDG (Uniswap v3 adapter, fee 3000)" '[ "$(bal $USDG $VA)" -gt "$u0" ] && eq "$(bal $TSLA $VA)" "$(echo "$t0 - 50000000000000000" | bc)" && echo "+$(( $(bal $USDG $VA) - u0 )) USDG units"' \
-    -- "$AGENT" "$VA" 'swap(address,address,address,uint256,bytes)' "$V3" "$TSLA" "$USDG" 50000000000000000 "$("$CAST" abi-encode 'f(uint24)' 3000)"
-  expect_revert "stranger calls swap" 'NotAgent()' "$STRANGER" "$VA" 'swap(address,address,address,uint256,bytes)' "$V4" "$USDG" "$TSLA" 25000000 "$K4"
-  expect_revert "swap over maxTrade (2,500 > 2,000)" 'TradeTooLarge()' "$AGENT" "$VA" 'swap(address,address,address,uint256,bytes)' "$V4" "$USDG" "$TSLA" 2500000000 "$K4"
-  expect_revert "swap through the unlisted 0x adapter" 'NotAdapter()' "$AGENT" "$VA" 'swap(address,address,address,uint256,bytes)' "$ZX" "$USDG" "$TSLA" 25000000 0x
-  expect_revert "swap to an unlisted token (QCOM)" 'NotListed()' "$AGENT" "$VA" 'swap(address,address,address,uint256,bytes)' "$V4" "$USDG" 0x0f17206447090e464C277571124dD2688E48AEA9 25000000 "$K4"
-  step_tx "owner sets slippage 0 (a real pool loss must trip)" 'echo "maxSlippageBps 0"' -- "$OWNER_A" "$VA" "setPolicy($POL_T)" "($AGENT,$((now + 2592000)),5000000000,2000000000,0)"
-  local out; out="$("$CAST" call --from "$AGENT" --rpc-url "$RPC" "$VA" 'swap(address,address,address,uint256,bytes)' "$V4" "$USDG" "$TSLA" 25000000 "$K4" 2>&1 || true)"
-  case "$out" in *Slippage*|*BelowMinOut*|*"$("$CAST" sig 'Slippage()')"*|*"$("$CAST" sig 'BelowMinOut()')"*) row ok "swap with a 0 bps floor" "reverts (pool fee + spread below the oracle floor)";; *) row FAIL "swap with a 0 bps floor" "did not trip: $(echo "$out" | tail -1 | cut -c1-120)";; esac
-  step_tx "owner sets day cap 30 USDG (cap = max trade)" 'eq "$(rd $VA "headroomUsd6()(uint256)")" 0 && echo "headroom 0 (about 45 USD already used today)"' -- "$OWNER_A" "$VA" "setPolicy($POL_T)" "($AGENT,$((now + 2592000)),30000000,30000000,300)" || true
-  expect_revert "swap over the day cap" 'DayCapHit()' "$AGENT" "$VA" 'swap(address,address,address,uint256,bytes)' "$V4" "$USDG" "$TSLA" 25000000 "$K4"
-  step_tx "owner restores the policy" 'eq "$(policy_agent $VA)" $AGENT && echo ok' -- "$OWNER_A" "$VA" "setPolicy($POL_T)" "$POL"
+  area "Agent limits (W1: no adapter listed, D45)"
+  expect_revert "stranger calls swap" 'NotAgent()' "$STRANGER" "$VA" 'swap(address,address,address,uint256,bytes)' "$V4" "$USDC" "$DEAD" 25000000 0x
+  expect_revert "agent swaps through the deployed, unlisted v4 adapter" 'NotAdapter()' "$AGENT" "$VA" 'swap(address,address,address,uint256,bytes)' "$V4" "$USDC" "$DEAD" 25000000 0x
+  expect_revert "agent swaps through the deployed, unlisted v3 adapter" 'NotAdapter()' "$AGENT" "$VA" 'swap(address,address,address,uint256,bytes)' "$V3" "$USDC" "$DEAD" 25000000 0x
+  expect_revert "agent withdraws" 'NotOwner()' "$AGENT" "$VA" 'withdraw(address,address,uint256)' "$USDC" "$AGENT" 1
 
-  area "Venue funding (Lighter, real contract)"
-  local LACC_A l0; LACC_A="$(lighter_account "$OWNER_A")"
-  step_tx "owner sets the Lighter account (direct)" 'eq "$(rd $VA "venueAccount(address)(bytes32)" $LGW)" $LACC_A && echo ok' -- "$OWNER_A" "$VA" 'setVenueAccount(address,bytes32)' "$LGW" "$LACC_A"
-  local LACC_B; LACC_B="$(lighter_account "$OWNER_B")"; SIG="$(sig_venue "$OWNER_B_PK" "$OWNER_B" "$VB" "$LGW" "$LACC_B" "$dl")"
-  step_tx "setVenueAccountBySig (relayed)" 'eq "$(rd $VB "venueAccount(address)(bytes32)" $LGW)" $LACC_B && echo ok' -- "$RELAY_EOA" "$FAC" 'setVenueAccountBySig(address,address,bytes32,uint256,bytes)' "$VB" "$LGW" "$LACC_B" "$dl" "$SIG"
-  l0="$(bal $USDG $LIGHTER)"; u0="$(bal $USDG $VA)"
-  step_tx "agent fundVenue 5 USDG -> Lighter" 'eq "$(bal $USDG $LIGHTER)" "$((l0 + 5000000))" && eq "$(bal $USDG $VA)" "$((u0 - 5000000))" && echo "Lighter proxy +5 USDG, credited to owner A"' \
-    -- "$AGENT" "$VA" 'fundVenue(address,address,uint256)' "$LGW" "$USDG" 5000000
-  expect_revert "fundVenue below Lighter's 1 USDG minimum" 'BelowMinimum()' "$AGENT" "$VA" 'fundVenue(address,address,uint256)' "$LGW" "$USDG" 500000
-  expect_revert "fundVenue to unlisted ArcusGateway" 'NotVenue()' "$AGENT" "$VA" 'fundVenue(address,address,uint256)' "$AGW" "$USDG" 5000000
-  expect_revert "fundVenue with TSLA (USDG only)" 'UsdgOnly()' "$AGENT" "$VA" 'fundVenue(address,address,uint256)' "$LGW" "$TSLA" 10000000000000000
-  expect_revert "fundVenue with no account set (vault C)" 'NoVenueAccount()' "$AGENT" "$VC" 'fundVenue(address,address,uint256)' "$LGW" "$USDG" 5000000
+  area "HyperCore binding (store-only, D47)"
+  local HL_A HL_B REGR BT u0 nB
+  HL_A="$(new_actor)"; HL_B="$(new_actor)"; REGR="$(new_actor)"
+  BT="$("$CAST" keccak 'HyperCoreAccountBound(address,address)')"
+  step_check "BIND_TYPEHASH is BindHyperCore(address vault,address hlAccount,address registrar,uint256 nonce,uint256 deadline)" \
+    'eq "$(rd $FAC "BIND_TYPEHASH()(bytes32)")" "$("$CAST" keccak "BindHyperCore(address vault,address hlAccount,address registrar,uint256 nonce,uint256 deadline)")" && echo ok'
+  u0="$(bal $USDC $VA)"
+  step_tx "owner binds a HyperCore account (direct)" 'eq "$(rd $VA "hlAccount()(address)")" $HL_A && eq "$(rd $VA "hlRegistrar()(address)")" $REGR && eq "$(bound $VA)" "$HL_A,$REGR" && eq "$(bal $USDC $VA)" $u0 && "$CAST" receipt $LAST_TX --json --rpc-url $RPC | "$JQ" -e --arg t $BT "[.logs[].topics[0]] | index(\$t) != null" >/dev/null && echo "bound, HyperCoreAccountBound emitted, no funds moved"' \
+    -- "$OWNER_A" "$VA" 'bindHyperCoreAccount(address,address)' "$HL_A" "$REGR"
+  expect_revert "bind with only the account set" 'BadBinding()' "$OWNER_A" "$VA" 'bindHyperCoreAccount(address,address)' "$HL_A" "$ZERO"
+  expect_revert "bind with only the registrar set" 'BadBinding()' "$OWNER_A" "$VA" 'bindHyperCoreAccount(address,address)' "$ZERO" "$REGR"
+  expect_revert "stranger binds" 'NotOwner()' "$STRANGER" "$VA" 'bindHyperCoreAccount(address,address)' "$STRANGER" "$STRANGER"
+  expect_revert "agent binds" 'NotOwner()' "$AGENT" "$VA" 'bindHyperCoreAccount(address,address)' "$AGENT" "$AGENT"
+  nB="$(fnonce "$OWNER_B")"
+  SIG="$(sig_bind "$OWNER_B_PK" "$OWNER_B" "$VB" "$HL_B" "$REGR" "$dl")"
+  step_tx "bindHyperCoreAccountBySig (relayed, the owner's shared nonce)" 'eq "$(bound $VB)" "$HL_B,$REGR" && eq "$(fnonce $OWNER_B)" $((nB + 1)) && echo "bound; owner B nonce $nB -> $((nB + 1))"' \
+    -- "$RELAY_EOA" "$FAC" 'bindHyperCoreAccountBySig(address,address,address,uint256,bytes)' "$VB" "$HL_B" "$REGR" "$dl" "$SIG"
+  expect_revert "bindHyperCoreAccountBySig replayed" 'BadSigner()' "$RELAY_EOA" "$FAC" 'bindHyperCoreAccountBySig(address,address,address,uint256,bytes)' "$VB" "$HL_B" "$REGR" "$dl" "$SIG"
+  SIG="$(sig_bind "$OWNER_A_PK" "$OWNER_B" "$VB" "$STRANGER" "$STRANGER" "$dl")"
+  expect_revert "bindHyperCoreAccountBySig signed by another key" 'BadSigner()' "$RELAY_EOA" "$FAC" 'bindHyperCoreAccountBySig(address,address,address,uint256,bytes)' "$VB" "$STRANGER" "$STRANGER" "$dl" "$SIG"
+  SIG="$(sig_bind "$OWNER_B_PK" "$OWNER_B" "$VB" "$HL_A" "$REGR" $((now - 1)))"
+  expect_revert "bindHyperCoreAccountBySig past deadline" 'Expired()' "$RELAY_EOA" "$FAC" 'bindHyperCoreAccountBySig(address,address,address,uint256,bytes)' "$VB" "$HL_A" "$REGR" $((now - 1)) "$SIG"
+  # one nonce per owner across every signed action: the next withdraw signature takes the nonce after the binding
+  SIG="$(sig_withdraw "$OWNER_B_PK" "$OWNER_B" "$VB" "$USDC" "$OWNER_B" 1 "$dl")"
+  step_tx "a withdraw signed after the binding uses the next shared nonce" 'eq "$(fnonce $OWNER_B)" $((nB + 2)) && echo "owner B nonce $((nB + 2))"' \
+    -- "$RELAY_EOA" "$FAC" 'withdrawBySig(address,address,address,uint256,uint256,bytes)' "$VB" "$USDC" "$OWNER_B" 1 "$dl" "$SIG"
 
   area "Withdraw"
-  local a0; a0="$(bal $USDG $OWNER_A)"; u0="$(bal $USDG $VA)"
-  step_tx "owner withdraws 100 USDG (direct)" 'eq "$(bal $USDG $OWNER_A)" "$((a0 + 100000000))" && eq "$(bal $USDG $VA)" "$((u0 - 100000000))" && echo ok' -- "$OWNER_A" "$VA" 'withdraw(address,address,uint256)' "$USDG" "$OWNER_A" 100000000
-  local b0; b0="$(bal $USDG $OWNER_B)"
-  SIG="$(sig_withdraw "$OWNER_B_PK" "$OWNER_B" "$VB" "$USDG" "$OWNER_B" 200000000 "$dl")"
-  step_tx "withdrawBySig 200 USDG (relayed)" 'eq "$(bal $USDG $OWNER_B)" "$((b0 + 200000000))" && echo ok' -- "$RELAY_EOA" "$FAC" 'withdrawBySig(address,address,address,uint256,uint256,bytes)' "$VB" "$USDG" "$OWNER_B" 200000000 "$dl" "$SIG"
-  expect_revert "stranger withdraws" 'NotOwner()' "$STRANGER" "$VA" 'withdraw(address,address,uint256)' "$USDG" "$STRANGER" 1
-  expect_revert "agent withdraws" 'NotOwner()' "$AGENT" "$VA" 'withdraw(address,address,uint256)' "$USDG" "$AGENT" 1
-  SIG="$(sig_withdraw "$OWNER_A_PK" "$OWNER_B" "$VB" "$USDG" "$STRANGER" 1 "$dl")"
-  expect_revert "withdrawBySig signed by another key" 'BadSigner()' "$RELAY_EOA" "$FAC" 'withdrawBySig(address,address,address,uint256,uint256,bytes)' "$VB" "$USDG" "$STRANGER" 1 "$dl" "$SIG"
-
-  area "Corporate action pause (real TSLA issuer role)"
-  impersonate "$MULTIPLIER_ROLE"
-  now="$(now_ts)"
-  step_tx "issuer schedules a TSLA 2:1 multiplier change in 1 h" 'eq "$(rd $TSLA "effectiveAt()(uint256)")" $((now + 3600)) && echo "effectiveAt now+1h"' -- "$MULTIPLIER_ROLE" "$TSLA" 'updateMultiplier(uint256,uint256)' 2000000000000000000 $((now + 3600))
-  expect_revert "registry prices TSLA inside the guard window" 'CorporateAction()' "$STRANGER" "$REG" 'priceUsd18(address)' "$TSLA"
-  expect_revert "agent swap into TSLA is paused" 'CorporateAction()' "$AGENT" "$VA" 'swap(address,address,address,uint256,bytes)' "$V4" "$USDG" "$TSLA" 25000000 "$K4"
-  t0="$(bal $TSLA $OWNER_A)"
-  step_tx "owner withdraws 0.1 TSLA during the pause (exit never gated)" 'eq "$(bal $TSLA $OWNER_A)" "$(echo "$t0 + 100000000000000000" | bc)" && echo ok' -- "$OWNER_A" "$VA" 'withdraw(address,address,uint256)' "$TSLA" "$OWNER_A" 100000000000000000
-  step_check "USDG-only paths still work in the pause" '[ "$(rd $REG "priceUsd18(address)(uint256)" $USDG)" = 1000000000000000000 ] && echo "USDG priced 1.0"'
+  local a0; a0="$(bal $USDC $OWNER_A)"; u0="$(bal $USDC $VA)"
+  step_tx "owner withdraws 100 USDC (direct)" 'eq "$(bal $USDC $OWNER_A)" "$((a0 + 100000000))" && eq "$(bal $USDC $VA)" "$((u0 - 100000000))" && echo ok' -- "$OWNER_A" "$VA" 'withdraw(address,address,uint256)' "$USDC" "$OWNER_A" 100000000
+  local b0; b0="$(bal $USDC $OWNER_B)"
+  SIG="$(sig_withdraw "$OWNER_B_PK" "$OWNER_B" "$VB" "$USDC" "$OWNER_B" 200000000 "$dl")"
+  step_tx "withdrawBySig 200 USDC (relayed)" 'eq "$(bal $USDC $OWNER_B)" "$((b0 + 200000000))" && echo ok' -- "$RELAY_EOA" "$FAC" 'withdrawBySig(address,address,address,uint256,uint256,bytes)' "$VB" "$USDC" "$OWNER_B" 200000000 "$dl" "$SIG"
+  expect_revert "stranger withdraws" 'NotOwner()' "$STRANGER" "$VA" 'withdraw(address,address,uint256)' "$USDC" "$STRANGER" 1
+  SIG="$(sig_withdraw "$OWNER_A_PK" "$OWNER_B" "$VB" "$USDC" "$STRANGER" 1 "$dl")"
+  expect_revert "withdrawBySig signed by another key" 'BadSigner()' "$RELAY_EOA" "$FAC" 'withdrawBySig(address,address,address,uint256,uint256,bytes)' "$VB" "$USDC" "$STRANGER" 1 "$dl" "$SIG"
 
   area "Revoke, agent add, close"
-  step_tx "owner revokes the agent (direct)" 'eq "$(policy_agent $VA)" $ZERO && [ "$(rd $VA "agentLive()(bool)")" = false ] && echo "agent zero, not live"' -- "$OWNER_A" "$VA" 'revoke()'
-  expect_revert "revoked agent tries fundVenue" 'NotAgent()' "$AGENT" "$VA" 'fundVenue(address,address,uint256)' "$LGW" "$USDG" 5000000
+  step_tx "owner revokes the agent (direct); the HyperCore binding is cleared" 'eq "$(policy_agent $VA)" $ZERO && [ "$(rd $VA "agentLive()(bool)")" = false ] && eq "$(rd $VA "hlAccount()(address)")" $ZERO && eq "$(rd $VA "hlRegistrar()(address)")" $ZERO && echo "agent zero, not live; hlAccount and hlRegistrar zero"' -- "$OWNER_A" "$VA" 'revoke()'
+  expect_revert "revoked agent tries a swap" 'NotAgent()' "$AGENT" "$VA" 'swap(address,address,address,uint256,bytes)' "$V4" "$USDC" "$DEAD" 5000000 0x
   SIG="$(sig_revoke "$OWNER_B_PK" "$OWNER_B" "$VB" "$dl")"
-  step_tx "revokeBySig (relayed)" 'eq "$(policy_agent $VB)" $ZERO && echo ok' -- "$RELAY_EOA" "$FAC" 'revokeBySig(address,uint256,bytes)' "$VB" "$dl" "$SIG"
+  step_tx "revokeBySig (relayed); the HyperCore binding is cleared" 'eq "$(policy_agent $VB)" $ZERO && eq "$(rd $VB "hlAccount()(address)")" $ZERO && eq "$(rd $VB "hlRegistrar()(address)")" $ZERO && echo "agent zero; binding cleared"' -- "$RELAY_EOA" "$FAC" 'revokeBySig(address,uint256,bytes)' "$VB" "$dl" "$SIG"
   now="$(now_ts)"
   step_tx "owner adds a new agent, live for 1 hour" 'eq "$(policy_agent $VA)" $AGENT2 && [ "$(rd $VA "agentLive()(bool)")" = true ] && echo "agent 2 live"' -- "$OWNER_A" "$VA" "setPolicy($POL_T)" "($AGENT2,$((now + 3600)),5000000000,2000000000,300)"
-  l0="$(bal $USDG $LIGHTER)"
-  step_tx "new agent funds Lighter 2 USDG" 'eq "$(bal $USDG $LIGHTER)" "$((l0 + 2000000))" && echo ok' -- "$AGENT2" "$VA" 'fundVenue(address,address,uint256)' "$LGW" "$USDG" 2000000
-  expect_revert "old agent stays out" 'NotAgent()' "$AGENT" "$VA" 'fundVenue(address,address,uint256)' "$LGW" "$USDG" 2000000
+  expect_revert "new agent passes the agent check (stops at the unlisted adapter)" 'NotAdapter()' "$AGENT2" "$VA" 'swap(address,address,address,uint256,bytes)' "$V4" "$USDC" "$DEAD" 2000000 0x
+  expect_revert "old agent stays out" 'NotAgent()' "$AGENT" "$VA" 'swap(address,address,address,uint256,bytes)' "$V4" "$USDC" "$DEAD" 2000000 0x
+  step_tx "owner binds again after the revoke" 'eq "$(bound $VA)" "$HL_A,$REGR" && echo ok' -- "$OWNER_A" "$VA" 'bindHyperCoreAccount(address,address)' "$HL_A" "$REGR"
+  step_tx "owner clears the binding with (0, 0)" 'eq "$(bound $VA)" "$ZERO,$ZERO" && echo "cleared"' -- "$OWNER_A" "$VA" 'bindHyperCoreAccount(address,address)' "$ZERO" "$ZERO"
   warp 3700
-  expect_revert "agent key dead after agentUntil (+1 h)" 'AgentExpired()' "$AGENT2" "$VA" 'fundVenue(address,address,uint256)' "$LGW" "$USDG" 2000000
-  a0="$(bal $USDG $OWNER_A)"; u0="$(bal $USDG $VA)"
-  step_tx "close: withdraw all USDG (max)" 'eq "$(bal $USDG $VA)" 0 && eq "$(bal $USDG $OWNER_A)" "$((a0 + u0))" && echo "$u0 units back"' -- "$OWNER_A" "$VA" 'withdraw(address,address,uint256)' "$USDG" "$OWNER_A" "$MAXU"
-  t0="$(bal $TSLA $VA)"
-  step_tx "close: withdraw all TSLA (max)" 'eq "$(bal $TSLA $VA)" 0 && echo "$t0 TSLA wei back"' -- "$OWNER_A" "$VA" 'withdraw(address,address,uint256)' "$TSLA" "$OWNER_A" "$MAXU"
+  expect_revert "agent key dead after agentUntil (+1 h)" 'AgentExpired()' "$AGENT2" "$VA" 'swap(address,address,address,uint256,bytes)' "$V4" "$USDC" "$DEAD" 2000000 0x
+  a0="$(bal $USDC $OWNER_A)"; u0="$(bal $USDC $VA)"
+  step_tx "close: withdraw all USDC (max)" 'eq "$(bal $USDC $VA)" 0 && eq "$(bal $USDC $OWNER_A)" "$((a0 + u0))" && echo "$u0 units back"' -- "$OWNER_A" "$VA" 'withdraw(address,address,uint256)' "$USDC" "$OWNER_A" "$MAXU"
   step_tx "close: revoke" 'eq "$(policy_agent $VA)" $ZERO && echo "vault A empty, no agent"' -- "$OWNER_A" "$VA" 'revoke()'
-  step_tx "withdraw on an empty vault (max) is a no-op, not a revert" 'eq "$(bal $USDG $VA)" 0 && echo ok' -- "$OWNER_A" "$VA" 'withdraw(address,address,uint256)' "$USDG" "$OWNER_A" "$MAXU"
+  step_tx "withdraw on an empty vault (max) is a no-op, not a revert" 'eq "$(bal $USDC $VA)" 0 && echo ok' -- "$OWNER_A" "$VA" 'withdraw(address,address,uint256)' "$USDC" "$OWNER_A" "$MAXU"
 
   app_paths
 
@@ -287,7 +273,7 @@ exercise() {
 
   area "Subscriptions"
   local P1="(20000000,2592000,true)"
-  step_tx "Safe queues plan 1 (20 USDG / 30 days)" 'echo queued' -- "$SAFE" "$ROUTER" 'queuePlan(uint8,(uint96,uint32,bool))' 1 "$P1"
+  step_tx "Safe queues plan 1 (20 USDC / 30 days)" 'echo queued' -- "$SAFE" "$ROUTER" 'queuePlan(uint8,(uint96,uint32,bool))' 1 "$P1"
   step_tx "Safe queues plan 2 (to be cancelled)" 'echo queued' -- "$SAFE" "$ROUTER" 'queuePlan(uint8,(uint96,uint32,bool))' 2 "(5000000,86400,true)"
   expect_revert "apply plan before 2 days" 'TooEarly()' "$STRANGER" "$ROUTER" 'applyPlan(uint8)' 1
   step_tx "Safe cancels queued plan 2" 'echo cancelled' -- "$SAFE" "$ROUTER" 'cancelQueuedPlan(uint8)' 2
@@ -298,26 +284,27 @@ exercise() {
   expect_revert "queueDelay below 1 day" 'BadDelay()' "$SAFE" "$REG" 'queueDelay(uint64)' 3600
   step_tx "Safe queues registry delay 3 days" 'eq "$(rd $REG "pendingDelay()(uint64)")" 259200 && echo "eta +2 days"' -- "$SAFE" "$REG" 'queueDelay(uint64)' 259200
   expect_revert "apply delay early" 'TooEarly()' "$STRANGER" "$REG" 'applyDelay()'
-  step_tx "Safe queues the 0x adapter (removed below)" 'echo queued' -- "$SAFE" "$REG" 'queueAdapter(address)' "$ZX"
+  step_tx "Safe queues the v4 adapter (removed below)" 'echo queued' -- "$SAFE" "$REG" 'queueAdapter(address)' "$V4"
   warp 172800
   step_tx "anyone applies the delay after eta" 'eq "$(rd $REG "delay()(uint64)")" 259200 && echo "delay 3 days"' -- "$STRANGER" "$REG" 'applyDelay()'
   step_tx "Safe queues delay 2 days again" 'echo queued' -- "$SAFE" "$REG" 'queueDelay(uint64)' 172800
   step_tx "Safe cancels the queued delay" 'eq "$(rd $REG "pendingDelayEta()(uint64)")" 0 && echo ok' -- "$SAFE" "$REG" 'cancelQueuedDelay()'
   expect_revert "apply a cancelled delay" 'NotQueued()' "$STRANGER" "$REG" 'applyDelay()'
-  step_tx "Safe removes the queued 0x adapter (instant)" 'eq "$(rd $REG "pendingAdapter(address)(uint64)" $ZX)" 0 && echo "removal is instant"' -- "$SAFE" "$REG" 'removeAdapter(address)' "$ZX"
-  expect_revert "apply a removed adapter" 'NotQueued()' "$STRANGER" "$REG" 'applyAdapter(address)' "$ZX"
-  step_tx "Safe removes the Lighter venue (instant)" '[ "$(rd $REG "isVenue(address)(bool)" $LGW)" = false ] && echo ok' -- "$SAFE" "$REG" 'removeVenue(address)' "$LGW"
-  step_tx "Safe delists TSLA (instant)" 'echo delisted' -- "$SAFE" "$REG" 'delistAsset(address)' "$TSLA"
+  step_tx "Safe removes the queued v4 adapter (instant)" 'eq "$(rd $REG "pendingAdapter(address)(uint64)" $V4)" 0 && echo "removal is instant"' -- "$SAFE" "$REG" 'removeAdapter(address)' "$V4"
+  expect_revert "apply a removed adapter" 'NotQueued()' "$STRANGER" "$REG" 'applyAdapter(address)' "$V4"
+  step_tx "Safe delists USDC (instant)" '[ "$("$CAST" call $REG "asset(address)((bool,bool,uint8,address))" $USDC --rpc-url $RPC | tr -d "( " | cut -d, -f1)" = false ] && echo "USDC no longer listed"' -- "$SAFE" "$REG" 'delistAsset(address)' "$USDC"
+  local bD; bD="$(bal $USDC $OWNER_B)"; u0="$(bal $USDC $VB)"
+  step_tx "owner withdraws after the delist (exit never gated)" 'eq "$(bal $USDC $VB)" 0 && eq "$(bal $USDC $OWNER_B)" $((bD + u0)) && echo "$u0 units back with USDC delisted"' -- "$OWNER_B" "$VB" 'withdraw(address,address,uint256)' "$USDC" "$OWNER_B" "$MAXU"
   area "Subscriptions"
   step_tx "anyone applies plan 1 after 2 days" 'echo "plan 1 active"' -- "$STRANGER" "$ROUTER" 'applyPlan(uint8)' 1
   expect_revert "apply cancelled plan 2" 'NotQueued()' "$STRANGER" "$ROUTER" 'applyPlan(uint8)' 2
   step_tx "anyone applies the new payees" 'eq "$(rd $ROUTER "ops()(address)")" $NEWOPS && echo ok' -- "$STRANGER" "$ROUTER" 'applyPayees()'
   local TAG o0 t0s p0 b0s; TAG="$("$CAST" keccak sub-acct-1)"
-  step_tx "subscriber approves the router (USDG)" 'echo ok' -- "$OWNER_C" "$USDG" 'approve(address,uint256)' "$ROUTER" 60000000
-  o0="$(bal $USDG $NEWOPS)"; t0s="$(bal $USDG $TREAS)"; p0="$(bal $USDG $PERKS)"; b0s="$(bal $USDG $BURN)"; now="$(now_ts)"
-  step_tx "subscribe: pay plan 1 x 2 periods (40 USDG)" 'eq "$(bal $USDG $NEWOPS)" $((o0 + 32000000)) && eq "$(bal $USDG $TREAS)" $((t0s + 4000000)) && eq "$(bal $USDG $PERKS)" $((p0 + 2000000)) && eq "$(bal $USDG $BURN)" $((b0s + 2000000)) && [ "$(rd $ROUTER "paidUntil(bytes32)(uint64)" $TAG)" -ge $((now + 5184000)) ] && echo "split 32 / 4 / 2 / 2 USDG; paid 60 days"' \
+  step_check "the router pays in USDC" 'eq "$(rd $ROUTER "usdc()(address)")" $USDC && echo "router.usdc() = $USDC"'
+  step_tx "subscriber approves the router (USDC)" 'echo ok' -- "$OWNER_C" "$USDC" 'approve(address,uint256)' "$ROUTER" 60000000
+  o0="$(bal $USDC $NEWOPS)"; t0s="$(bal $USDC $TREAS)"; p0="$(bal $USDC $PERKS)"; b0s="$(bal $USDC $BURN)"; now="$(now_ts)"
+  step_tx "subscribe: pay plan 1 x 2 periods (40 USDC)" 'eq "$(bal $USDC $NEWOPS)" $((o0 + 32000000)) && eq "$(bal $USDC $TREAS)" $((t0s + 4000000)) && eq "$(bal $USDC $PERKS)" $((p0 + 2000000)) && eq "$(bal $USDC $BURN)" $((b0s + 2000000)) && [ "$(rd $ROUTER "paidUntil(bytes32)(uint64)" $TAG)" -ge $((now + 5184000)) ] && echo "split 32 / 4 / 2 / 2 USDC; paid 60 days"' \
     -- "$OWNER_C" "$ROUTER" 'pay(bytes32,uint8,uint8,uint256)' "$TAG" 1 2 40000000
-  pay_by_auth
   expect_revert "pay 13 periods" 'BadPeriods()' "$OWNER_C" "$ROUTER" 'pay(bytes32,uint8,uint8,uint256)' "$TAG" 1 13 1000000000
   step_tx "Safe deactivates plan 1 (subscription closed for new payments)" 'echo ok' -- "$SAFE" "$ROUTER" 'deactivatePlan(uint8)' 1
   expect_revert "pay a deactivated plan" 'BadPlan()' "$OWNER_C" "$ROUTER" 'pay(bytes32,uint8,uint8,uint256)' "$TAG" 1 1 20000000
@@ -343,30 +330,6 @@ exercise() {
   expect_revert "cancelled pending owner accepts" 'NotPendingOwner()' "$OTHER" "$REG" 'acceptOwnership()'
 }
 name_of() { case "$(lower "$1")" in "$(lower "$REG")") echo AgentRegistry;; "$(lower "$ROUTER")") echo SubscriptionRouter;; *) echo "$1";; esac; }
-
-# EIP-3009 receiveWithAuthorization signed by the subscriber against USDG's own DOMAIN_SEPARATOR() on this chain
-pay_by_auth() {
-  local TAG2 salt nonce ds th sh dg sig r s v vb now o0
-  TAG2="$("$CAST" keccak sub-acct-2)"; salt="$("$CAST" keccak sub-salt-1)"
-  nonce="$(rd "$ROUTER" 'authNonce(bytes32,uint8,uint8,bytes32)(bytes32)' "$TAG2" 1 1 "$salt")"
-  ds="$(rd "$USDG" 'DOMAIN_SEPARATOR()(bytes32)')"
-  local ds31337 ds4663
-  ds31337="$("$CAST" keccak "$("$CAST" abi-encode 'f(bytes32,bytes32,bytes32,uint256,address)' "$("$CAST" keccak 'EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)')" "$("$CAST" keccak 'Global Dollar')" "$("$CAST" keccak 1)" 31337 "$USDG")")"
-  ds4663="$("$CAST" keccak "$("$CAST" abi-encode 'f(bytes32,bytes32,bytes32,uint256,address)' "$("$CAST" keccak 'EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)')" "$("$CAST" keccak 'Global Dollar')" "$("$CAST" keccak 1)" 4663 "$USDG")")"
-  if [ "$(lower "$ds")" = "$(lower "$ds31337")" ]; then USDG_DOMAIN="USDG DOMAIN_SEPARATOR follows block.chainid (31337 on the fork)"
-  elif [ "$(lower "$ds")" = "$(lower "$ds4663")" ]; then USDG_DOMAIN="USDG DOMAIN_SEPARATOR stays the 4663 value on the fork (cached)"
-  else USDG_DOMAIN="USDG DOMAIN_SEPARATOR matches neither 31337 nor 4663"; fi
-  th="$("$CAST" keccak 'ReceiveWithAuthorization(address from,address to,uint256 value,uint256 validAfter,uint256 validBefore,bytes32 nonce)')"
-  now="$(now_ts)"
-  sh="$("$CAST" keccak "$("$CAST" abi-encode 'f(bytes32,address,address,uint256,uint256,uint256,bytes32)' "$th" "$OWNER_C" "$ROUTER" 20000000 0 $((now + 3600)) "$nonce")")"
-  dg="$("$CAST" keccak "0x1901${ds#0x}${sh#0x}")"
-  sig="$(sign_digest "$OWNER_C_PK" "$dg")"
-  r="0x$(printf '%s' "$sig" | cut -c3-66)"; s="0x$(printf '%s' "$sig" | cut -c67-130)"; vb="$(printf '%s' "$sig" | cut -c131-132)"; v="$("$CAST" to-dec "0x$vb")"
-  o0="$(bal $USDG "$("$CAST" call $ROUTER 'ops()(address)' --rpc-url $RPC)")"
-  step_tx "subscribe by signature (EIP-3009, relayer pays gas)" '[ "$(rd $ROUTER "paidUntil(bytes32)(uint64)" $TAG2)" -gt $now ] && eq "$(bal $USDG $(rd $ROUTER "ops()(address)"))" $((o0 + 16000000)) && echo "20 USDG split; $USDG_DOMAIN"' \
-    -- "$RELAY_EOA" "$ROUTER" 'payWithAuthorization(bytes32,uint8,uint8,address,uint256,uint256,bytes32,uint8,bytes32,bytes32)' "$TAG2" 1 1 "$OWNER_C" 0 $((now + 3600)) "$salt" "$v" "$r" "$s"
-  expect_revert "replay the same authorization" 'ANY' "$RELAY_EOA" "$ROUTER" 'payWithAuthorization(bytes32,uint8,uint8,address,uint256,uint256,bytes32,uint8,bytes32,bytes32)' "$TAG2" 1 1 "$OWNER_C" 0 $((now + 3600)) "$salt" "$v" "$r" "$s" || true
-}
 
 # ───────────────────────────── the app's own chain paths: relayer service and exit script ─────────────────────────────
 relay_post() { "$CURL" -sS --max-time 20 -X POST -H 'content-type: application/json' -H 'cf-ipcountry: DE' -d "$1" "$RELAYER_URL/v1/relay"; }
@@ -395,7 +358,7 @@ app_paths() {
   area "App: relayer service (app/src/relayer) on the fork"
   local port i RADDR
   port="$(free_port 18645)"; RELAYER_URL="http://127.0.0.1:$port"
-  "$BUN" "$FORK_LIB/relayer.ts" "$port" "$RPC" "$FAC" "$USDG,$TSLA" > "$FORK_OUT/logs/relayer.out" 2> "$FORK_OUT/logs/relayer.log" &
+  "$BUN" "$FORK_LIB/relayer.ts" "$port" "$RPC" "$FAC" "$USDC" > "$FORK_OUT/logs/relayer.out" 2> "$FORK_OUT/logs/relayer.log" &
   RELAYER_PID=$!
   i=0; while ! "$CURL" -s "$RELAYER_URL/v1/health" >/dev/null 2>&1; do i=$((i + 1)); [ $i -lt 60 ] || break; sleep 0.5; done
   RADDR="$(head -1 "$FORK_OUT/logs/relayer.out")"
@@ -403,22 +366,23 @@ app_paths() {
   step_check "relayer up (real createRelayer, fresh in-memory hot wallet)" '[ "$("$CURL" -s $RELAYER_URL/v1/health | "$JQ" -r .chainId)" = 31337 ] && echo "chain 31337, signer mounted"'
   local OWNER_D_PK OWNER_D SALT_D VD now dl pol sig d0
   OWNER_D_PK="$(newkey)"; OWNER_D="$(addr_of "$OWNER_D_PK")"; impersonate "$OWNER_D"
-  impersonate "$LIGHTER"; tx "$LIGHTER" "$USDG" 'transfer(address,uint256)' "$OWNER_D" 50000000 || true
+  fund "$OWNER_D" 50000000 || true
   SALT_D="$("$CAST" keccak fork-d)"; VD="$(rd "$FAC" 'vaultOf(address,bytes32)(address)' "$OWNER_D" "$SALT_D")"
-  step_tx "first money for the relayed open: 10 USDG into the predicted vault" 'eq "$(bal $USDG $VD)" 10000000 && echo ok' -- "$OWNER_D" "$USDG" 'transfer(address,uint256)' "$VD" 10000000
+  step_tx "first money for the relayed open: 10 USDC into the predicted vault" 'eq "$(bal $USDC $VD)" 10000000 && echo ok' -- "$OWNER_D" "$USDC" 'transfer(address,uint256)' "$VD" 10000000
   now="$(now_ts)"; dl=$((now + 3600))
   pol="($AGENT,$((now + 2592000)),5000000000,2000000000,300)"
   sig="$(sig_open "$OWNER_D_PK" "$OWNER_D" "$SALT_D" "$pol" "$dl")"
   relay_step "relayed open (POST /v1/relay kind open)" \
     "{\"kind\":\"open\",\"args\":{\"owner\":\"$OWNER_D\",\"salt\":\"$SALT_D\",\"deadline\":\"$dl\",\"policy\":{\"agent\":\"$AGENT\",\"agentUntil\":\"$((now + 2592000))\",\"dayCapUsd6\":\"5000000000\",\"maxTradeUsd6\":\"2000000000\",\"maxSlippageBps\":300}},\"sig\":\"$sig\"}" \
     'eq "$(rd $FAC "ownerOf(address)(address)" $VD)" $OWNER_D && echo "vault $VD"'
-  d0="$(bal $USDG $OWNER_D)"
-  sig="$(sig_withdraw "$OWNER_D_PK" "$OWNER_D" "$VD" "$USDG" "$OWNER_D" 4000000 "$dl")"
-  relay_step "relayed withdraw 4 USDG" "{\"kind\":\"withdraw\",\"args\":{\"vault\":\"$VD\",\"token\":\"$USDG\",\"to\":\"$OWNER_D\",\"amount\":\"4000000\",\"deadline\":\"$dl\"},\"sig\":\"$sig\"}" \
-    'eq "$(bal $USDG $OWNER_D)" $((d0 + 4000000)) && echo ok'
-  sig="$(sig_venue "$OWNER_D_PK" "$OWNER_D" "$VD" "$LGW" "$(lighter_account "$OWNER_D")" "$dl")"
-  relay_step "relayed venue account" "{\"kind\":\"venueAccount\",\"args\":{\"vault\":\"$VD\",\"venue\":\"$LGW\",\"account\":\"$(lighter_account "$OWNER_D")\",\"deadline\":\"$dl\"},\"sig\":\"$sig\"}" \
-    'eq "$(rd $VD "venueAccount(address)(bytes32)" $LGW)" $(lighter_account $OWNER_D) && echo ok'
+  d0="$(bal $USDC $OWNER_D)"
+  sig="$(sig_withdraw "$OWNER_D_PK" "$OWNER_D" "$VD" "$USDC" "$OWNER_D" 4000000 "$dl")"
+  relay_step "relayed withdraw 4 USDC" "{\"kind\":\"withdraw\",\"args\":{\"vault\":\"$VD\",\"token\":\"$USDC\",\"to\":\"$OWNER_D\",\"amount\":\"4000000\",\"deadline\":\"$dl\"},\"sig\":\"$sig\"}" \
+    'eq "$(bal $USDC $OWNER_D)" $((d0 + 4000000)) && echo ok'
+  local HL_D REG_D; HL_D="$(new_actor)"; REG_D="$(new_actor)"
+  sig="$(sig_bind "$OWNER_D_PK" "$OWNER_D" "$VD" "$HL_D" "$REG_D" "$dl")"
+  relay_step "relayed bind (POST /v1/relay kind bind)" "{\"kind\":\"bind\",\"args\":{\"vault\":\"$VD\",\"hlAccount\":\"$HL_D\",\"registrar\":\"$REG_D\",\"deadline\":\"$dl\"},\"sig\":\"$sig\"}" \
+    'eq "$(bound $VD)" "$HL_D,$REG_D" && echo "bound by bindHyperCoreAccountBySig"'
   sig="$(sig_revoke "$OWNER_D_PK" "$OWNER_D" "$VD" "$dl")"
   relay_step "relayed revoke" "{\"kind\":\"revoke\",\"args\":{\"vault\":\"$VD\",\"deadline\":\"$dl\"},\"sig\":\"$sig\"}" 'eq "$(policy_agent $VD)" $ZERO && echo ok'
   local res; res="$(relay_post "{\"kind\":\"revoke\",\"args\":{\"vault\":\"$VD\",\"deadline\":\"$dl\"},\"sig\":\"$sig\"}" 2>&1 || true)"
@@ -437,26 +401,24 @@ app_paths() {
   done
   V0="$(rd "$FAC" 'vaultOf(address,bytes32)(address)' "$M0" "$("$CAST" keccak exit-vault)")"
   V1="$(rd "$FAC" 'vaultOf(address,bytes32)(address)' "$M1" "$("$CAST" keccak exit-vault)")"
-  impersonate "$LIGHTER"
-  tx "$LIGHTER" "$USDG" 'transfer(address,uint256)' "$V0" 30000000 || true
-  tx "$LIGHTER" "$TSLA" 'transfer(address,uint256)' "$V0" 30000000000000000 || true
-  tx "$LIGHTER" "$USDG" 'transfer(address,uint256)' "$V1" 12000000 || true
-  step_check "exit vaults for derived masters 0 and 1 funded with real USDG + TSLA" '[ "$(bal $USDG $V0)" = 30000000 ] && [ "$(bal $TSLA $V0)" = 30000000000000000 ] && [ "$(bal $USDG $V1)" = 12000000 ] && echo ok'
-  run_exit() { local o="$1" c="$2"; shift 2; printf '%s\n%s\n' "$EXIT_SIG" "$c" | /bin/bash "$X/exit.sh" --chain 31337 --rpc "$RPC" --deployments "$DEPLOY_DIR/31337.json" --usdg "$USDG" "$@" > "$o" 2>&1; }
+  fund "$V0" 30000000 || true
+  fund "$V1" 12000000 || true
+  step_check "exit vaults for derived masters 0 and 1 funded with real USDC" '[ "$(bal $USDC $V0)" = 30000000 ] && [ "$(bal $USDC $V1)" = 12000000 ] && echo ok'
+  run_exit() { local o="$1" c="$2"; shift 2; printf '%s\n%s\n' "$EXIT_SIG" "$c" | /bin/bash "$X/exit.sh" --chain 31337 --rpc "$RPC" --deployments "$DEPLOY_DIR/31337.json" --usdc "$USDC" "$@" > "$o" 2>&1; }
   local L6; L6="$(printf '%s' "$DEST" | cut -c37-42)"
-  if run_exit "$FORK_OUT/logs/exit-dry.log" "" --to "$DEST" --index 0 && [ "$(bal $USDG $V0)" = 30000000 ]; then row ok "exit.sh dry run (master 0)" "$(grep -c . "$FORK_OUT/logs/exit-dry.log") lines, nothing sent"
+  if run_exit "$FORK_OUT/logs/exit-dry.log" "" --to "$DEST" --index 0 && [ "$(bal $USDC $V0)" = 30000000 ]; then row ok "exit.sh dry run (master 0)" "$(grep -c . "$FORK_OUT/logs/exit-dry.log") lines, nothing sent"
   else row FAIL "exit.sh dry run" "$(tail -2 "$FORK_OUT/logs/exit-dry.log" | tr '\n' ' ')"; fi
-  if SUBROSA_EXIT_SENDER="$USER" run_exit "$FORK_OUT/logs/exit-self.log" "$L6" --to "$DEST" --index 0 --token "$TSLA" --execute --self-submit \
-    && [ "$(bal $USDG $V0)" = 0 ] && [ "$(bal $TSLA $V0)" = 0 ] && [ "$(bal $USDG $DEST)" = 30000000 ] && [ "$(bal $TSLA $DEST)" = 30000000000000000 ] && eq "$(policy_agent $V0)" $ZERO >/dev/null; then
-    row ok "exit.sh --execute --self-submit (master 0)" "30 USDG + 0.03 TSLA to the destination, agent revoked"
+  if SUBROSA_EXIT_SENDER="$USER" run_exit "$FORK_OUT/logs/exit-self.log" "$L6" --to "$DEST" --index 0 --execute --self-submit \
+    && [ "$(bal $USDC $V0)" = 0 ] && [ "$(bal $USDC $DEST)" = 30000000 ] && eq "$(policy_agent $V0)" $ZERO >/dev/null; then
+    row ok "exit.sh --execute --self-submit (master 0)" "30 USDC to the destination, agent revoked"
   else row FAIL "exit.sh --self-submit" "$(tail -3 "$FORK_OUT/logs/exit-self.log" | tr '\n' ' ')"; fi
-  if SUBROSA_EXIT_SENDER="$USER" run_exit "$FORK_OUT/logs/exit-again.log" "$L6" --to "$DEST" --index 0 --token "$TSLA" --execute --self-submit && grep -q "nothing left" "$FORK_OUT/logs/exit-again.log"; then
+  if SUBROSA_EXIT_SENDER="$USER" run_exit "$FORK_OUT/logs/exit-again.log" "$L6" --to "$DEST" --index 0 --execute --self-submit && grep -q "nothing left" "$FORK_OUT/logs/exit-again.log"; then
     row ok "exit.sh run again (master 0)" "nothing left"
   else row FAIL "exit.sh run again" "$(tail -2 "$FORK_OUT/logs/exit-again.log" | tr '\n' ' ')"; fi
-  local d1; d1="$(bal $USDG $DEST)"
+  local d1; d1="$(bal $USDC $DEST)"
   if run_exit "$FORK_OUT/logs/exit-relayer.log" "$L6" --to "$DEST" --index 1 --execute --relayer "$RELAYER_URL" \
-    && [ "$(bal $USDG $V1)" = 0 ] && [ "$(bal $USDG $DEST)" = "$((d1 + 12000000))" ] && eq "$(policy_agent $V1)" $ZERO >/dev/null; then
-    row ok "exit.sh --execute --relayer (master 1, through the fork relayer)" "12 USDG out, agent revoked"
+    && [ "$(bal $USDC $V1)" = 0 ] && [ "$(bal $USDC $DEST)" = "$((d1 + 12000000))" ] && eq "$(policy_agent $V1)" $ZERO >/dev/null; then
+    row ok "exit.sh --execute --relayer (master 1, through the fork relayer)" "12 USDC out, agent revoked"
   else row FAIL "exit.sh --relayer" "$(tail -3 "$FORK_OUT/logs/exit-relayer.log" | tr '\n' ' ')"; fi
 }
 
@@ -468,15 +430,12 @@ report() {
     echo
     echo "**$PASS of $TOTAL passed.** Started $STARTED, ended $(date -u '+%Y-%m-%d %H:%M UTC')."
     echo
-    echo "- Fork: anvil, Robinhood Chain mainnet (4663) state at block $FORK_BLOCK, run as chain id 31337 with --hardfork cancun."
-    echo "- Deployed with the repo's own scripts/deploy/deploy.sh, queue-listings.sh and apply-listings.sh (config = config/4663.json"
-    echo "  with fresh impersonated Safe/payees; listings = listings/4663.json with verifiedBy \"fork-run\")."
-    echo "- Real contracts used: USDG, TSLA Stock Token and its issuer multiplier role, Chainlink TSLA/USD proxy, Uniswap v4"
-    echo "  PoolManager and v3 SwapRouter02 pools, Lighter. Balances come from impersonating the Lighter proxy (a real holder)."
-    echo "- Fork-only relaxation: stock feeds listed with maxStale 7 days (604800) instead of 26 h, because the registry's real"
-    echo "  2-day timelock is warped on a chain whose feeds cannot move. All other values are the mainnet config."
+    echo "- Fork: anvil, Elysium mainnet (99901) state at block $FORK_BLOCK, run as chain id 31337 with --hardfork cancun."
+    echo "- Deployed with the repo's own scripts/deploy/deploy.sh, queue-listings.sh and apply-listings.sh (config = config/99901.json"
+    echo "  with fresh impersonated Safe/payees; listings = listings/99901.json, USDC only, with verifiedBy \"fork-run\" and a receipt book)."
+    echo "- Real contracts used: bridged USDC (0xb47c...0B65), the Uniswap v4 PoolManager and v3 SwapRouter02 the adapters are built"
+    echo "  against (deployed, not listed: D45). USDC: bridge-minted by the token's own L2 gateway (impersonated), as a deposit would arrive."
     echo "- Senders: fresh impersonated addresses and throwaway keys made for this run. Anvil's default accounts are never used."
-    echo "- ${USDG_DOMAIN:-USDG domain not checked}."
     echo "- Expected-failure rows are eth_call checks (no transaction): their tx and gas columns are empty."
     echo
     for a in $(cut -f1 "$ROWS" | awk '!s[$0]++' | tr ' ' '_'); do

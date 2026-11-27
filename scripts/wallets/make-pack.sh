@@ -1,8 +1,12 @@
 #!/bin/bash
-# make-pack.sh: the owner makes the Subrosa MAINNET wallets once, on his own machine (board line 50). /bin/bash 3.2.
+# make-pack.sh: makes a set of Subrosa Elysium MAINNET (99901) wallets on the owner's machine (board line 50). bash 3.2.
+#
+# The live Elysium mainnet wallets already exist (made 2026-11-27 in ~/.subrosa/elysium-mainnet-keystores). This script
+# is kept for a future rotation: it refuses to run while that set exists unless --rotation is given, and it never
+# overwrites an existing keystore anywhere (an existing one is kept, or the run stops).
 #
 #   /bin/bash scripts/wallets/make-pack.sh --gas-gwei <price> [--margin 3] [--floor 0.002]
-#        [--save-password relayer[,ops,...]] [--out DIR] [--fork-run FILE]
+#        [--save-password relayer[,ops,...]] [--out DIR] [--fork-run FILE] [--rotation]
 #
 # For each role below it makes one encrypted Foundry keystore, ~/.subrosa/mainnet-keystores/subrosa-mainnet-<role>
 # (dir 700, file 600). The password is typed at a hidden prompt (twice) and handed to cast through its CAST_PASSWORD
@@ -13,16 +17,17 @@
 #
 # stdout carries only "<role> <address>" lines and the paths written. Nothing signs, sends or reads a chain.
 # Writes (no secrets in any of them):
-#   <out>/wallets.md      role, address, what it pays for, mainnet ETH to fund (gas table below)
+#   <out>/wallets.md      role, address, what it pays for, HYPE to fund on Elysium (gas table below)
 #   <out>/wallets.pdf     the same, if Google Chrome or cupsfilter is on this machine
 #   <out>/safe-owners.txt the three Safe signer addresses for the 2-of-3 Safe
 #   <out>/addresses.env   <role>=<address>, also copied to the keystore dir for doctor.sh mainnet
 # <out> defaults to ~/Subrosa-Wallet-Pack-<date>.
 #
 # Gas table: scripts/wallets/gas-plan.txt lists each cost as a count times a step of the fork run report
-# (../docs/fork-run/fork-run-<date>.md, newest, or --fork-run FILE). ETH = gas x --gas-gwei x --margin, rounded up to
-# 0.0001, and at least --floor for any wallet that sends. The margin covers the L1 data fee, which a local fork does
-# not charge. Read today's price with: ~/.foundry/bin/cast gas-price --rpc-url https://rpc.mainnet.chain.robinhood.com
+# (../docs/fork-run/fork-run-<date>.md, newest, or --fork-run FILE). HYPE = gas x --gas-gwei x --margin, rounded up to
+# 0.0001, and at least --floor for any wallet that sends. The margin is headroom for gas price moves (Elysium charges
+# no L1 data fee today, but a local fork could not show one). Read today's price with:
+#   ~/.foundry/bin/cast gas-price --rpc-url https://rpc.elysium.kinetiq.xyz
 #
 # The statement reporter key is made inside the enclave (reporter/v1); the pack lists only its funding line.
 set -eu
@@ -33,15 +38,16 @@ ROOT="$(cd "$HERE/../.." && pwd -P)"
 PLAN="$HERE/gas-plan.txt"
 KSDIR="$HOME/.subrosa/mainnet-keystores"
 PREFIX="subrosa-mainnet"
-CHAIN=4663
+CHAIN=99901
+LIVE_DIR="$HOME/.subrosa/elysium-mainnet-keystores" # the live set (made 2026-11-27); never written by this script
 CHROME="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 CUPS="/usr/sbin/cupsfilter"
 TODAY="$(date +%Y-%m-%d)"
 
 stop() { printf 'STOP: %s\n' "$*" >&2; exit 1; }
-usage() { stop "usage: make-pack.sh --gas-gwei <price> [--margin 3] [--floor 0.002] [--save-password role[,role]] [--out DIR] [--fork-run FILE]"; }
+usage() { stop "usage: make-pack.sh --gas-gwei <price> [--margin 3] [--floor 0.002] [--save-password role[,role]] [--out DIR] [--fork-run FILE] [--rotation]"; }
 
-GWEI=""; MARGIN=3; FLOOR=0.002; SAVE=""; OUT="$HOME/Subrosa-Wallet-Pack-$TODAY"; FORK=""
+GWEI=""; MARGIN=3; FLOOR=0.002; SAVE=""; OUT="$HOME/Subrosa-Wallet-Pack-$TODAY"; FORK=""; ROTATION=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --gas-gwei) [ $# -ge 2 ] || usage; GWEI="$2"; shift 2 ;;
@@ -50,6 +56,7 @@ while [ $# -gt 0 ]; do
     --save-password) [ $# -ge 2 ] || usage; SAVE="$(printf '%s' "$2" | tr ',' ' ')"; shift 2 ;;
     --out) [ $# -ge 2 ] || usage; OUT="$2"; shift 2 ;;
     --fork-run) [ $# -ge 2 ] || usage; FORK="$2"; shift 2 ;;
+    --rotation) ROTATION=1; shift ;;
     *) usage ;;
   esac
 done
@@ -57,16 +64,20 @@ num() { printf '%s' "$1" | grep -Eq '^[0-9]+(\.[0-9]+)?$'; }
 [ -n "$GWEI" ] || usage
 num "$GWEI" || stop "--gas-gwei must be a number (gwei), got $GWEI"
 num "$MARGIN" || stop "--margin must be a number"
-num "$FLOOR" || stop "--floor must be a number (ETH)"
+num "$FLOOR" || stop "--floor must be a number (HYPE)"
 [ -x "$CAST" ] || stop "Foundry's cast not found at $CAST (install Foundry first)"
 [ -f "$PLAN" ] || stop "gas plan not found: $PLAN"
+if [ "$ROTATION" != 1 ] && ls "$LIVE_DIR" 2>/dev/null | grep -q '^subrosa-elysium-'; then
+  stop "the Elysium mainnet wallets already exist in $LIVE_DIR; nothing was made or changed. This script is for a future rotation: run it again with --rotation (it writes $KSDIR, never $LIVE_DIR)"
+fi
+case "$KSDIR" in "$LIVE_DIR"|"$LIVE_DIR/") stop "refusing to write keystores into the live set $LIVE_DIR" ;; esac
 
 # role|what it pays for. Keystore roles; the reporter is added to the table only.
 ROLES="deployer|Deploy.s.sol stages and the permissionless apply* calls; owns nothing after deploy
 safe-signer-1|Creates the 2-of-3 Safe and executes its transactions (queue batch, delists, rotations)
 safe-signer-2|Signs Safe transactions off-chain; gas only if it executes instead of signer 1
 safe-signer-3|Spare Safe signer, signs off-chain; keep it off this machine
-relayer|Relayer hot wallet: openBySig, withdrawBySig, revokeBySig, setVenueAccountBySig, subscriptions by signature
+relayer|Relayer hot wallet: openBySig, withdrawBySig, revokeBySig, bindHyperCoreAccountBySig
 ops|payees.ops; the funding hub that tops up the relayer and the reporter
 treasury|payees.treasury; receives fees only
 perks|payees.perks; receives fees only"
@@ -108,12 +119,12 @@ while IFS='|' read -r role count label fallback what; do
   case "$label" in
     est:*) g="$fallback"; basis="estimate: ${label#est: }" ;;
     *) g="$(gas_of "$label")"
-       if [ -n "$g" ]; then basis="fork run: $label"; else g="$fallback"; basis="fork run (recorded 2026-11-12, report not found): $label"; fi ;;
+       if [ -n "$g" ]; then basis="fork run: $label"; else g="$fallback"; basis="fork run (recorded 2026-11-27, report not found): $label"; fi ;;
   esac
   printf '%s|%s|%s x %s gas (%s)|%s\n' "$role" "$((count * g))" "$count" "$g" "$basis" "$what" >> "$COSTS"
 done < "$PLAN"
 
-eth_for() { # eth_for <role>: ETH to fund, rounded up to 0.0001, floor for any role that sends
+hype_for() { # hype_for <role>: HYPE to fund, rounded up to 0.0001, floor for any role that sends
   awk -F'|' -v r="$1" -v gw="$GWEI" -v m="$MARGIN" -v fl="$FLOOR" '
     $1 == r { g += $2 }
     END { if (g == 0) { print "0"; exit }
@@ -155,6 +166,7 @@ while IFS='|' read -r role what <&4; do
     [ -n "$a" ] || stop "$ks exists but its address is not in $OLD; read it with: $CAST wallet address --keystore $ks"
     printf '%s %s (kept, already made)\n' "$role" "$a"
   else
+    [ ! -e "$ks" ] || stop "$ks exists: never overwritten"
     PW=""
     ask_password "$role"
     out="$(CAST_PASSWORD="$PW" "$CAST" wallet new "$KSDIR" "$PREFIX-$role" 2>&1)" || { PW=""; stop "cast could not make the $role keystore"; }
@@ -178,13 +190,13 @@ cp "$ADDR" "$OUT/addresses.env"; cp "$ADDR" "$OLD"; chmod 600 "$OUT/addresses.en
 
 # --- Safe owners ---------------------------------------------------------------------------------------------------------
 cat > "$OUT/safe-owners.txt" <<EOF
-Subrosa Safe on Robinhood Chain mainnet (chain $CHAIN): Safe 1.4.1, threshold 2 of 3.
+Subrosa Safe on Elysium mainnet (chain $CHAIN): Safe 1.4.1, threshold 2 of 3.
 Owners:
 $(addr_of safe-signer-1)
 $(addr_of safe-signer-2)
 $(addr_of safe-signer-3)
 Created by safe-signer-1 through SafeProxyFactory 0x4e1DCf7AD4e460CfD30791CCC4F9c8a4f820ec67 (SafeL2 0x29fcB43b46531BcA003ddC8FCB67FFE91900C762).
-Put the new Safe address into contracts/script/config/4663.json "safe".
+Put the new Safe address into contracts/script/config/99901.json "safe" (and safeOwners, safeThreshold 2).
 EOF
 
 # --- summary -------------------------------------------------------------------------------------------------------------
@@ -192,25 +204,25 @@ MD="$OUT/wallets.md"
 total=0
 {
   printf '# Subrosa mainnet wallets\n\n'
-  printf 'Robinhood Chain mainnet, chain id %s. Made %s. This file holds public addresses only: no keys, no passwords.\n\n' "$CHAIN" "$TODAY"
-  printf 'Gas price %s gwei, margin x%s, at least %s ETH for any wallet that sends.\n\n' "$GWEI" "$MARGIN" "$FLOOR"
-  printf '| Role | Address | Pays for | Gas (units) | Fund with (ETH) |\n|---|---|---|---|---|\n'
+  printf 'Elysium mainnet, chain id %s. Gas is paid in HYPE. Made %s. This file holds public addresses only: no keys, no passwords.\n\n' "$CHAIN" "$TODAY"
+  printf 'Gas price %s gwei, margin x%s, at least %s HYPE for any wallet that sends.\n\n' "$GWEI" "$MARGIN" "$FLOOR"
+  printf '| Role | Address | Pays for | Gas (units) | Fund with (HYPE) |\n|---|---|---|---|---|\n'
   printf '%s\n%s\n' "$ROLES" "$REPORTER_LINE" | while IFS='|' read -r role what; do
     a="$(addr_of "$role")"; [ -n "$a" ] || a="printed by the enclave at first start"
-    printf '| %s | %s | %s | %s | %s |\n' "$role" "$a" "$what" "$(gas_for "$role")" "$(eth_for "$role")"
+    printf '| %s | %s | %s | %s | %s |\n' "$role" "$a" "$what" "$(gas_for "$role")" "$(hype_for "$role")"
   done
   printf '| **total** | | | %s | **%s** |\n\n' \
     "$(awk -F'|' '{ g += $2 } END { print g + 0 }' "$COSTS")" \
-    "$(printf '%s\n%s\n' "$ROLES" "$REPORTER_LINE" | cut -d'|' -f1 | while read -r r; do eth_for "$r"; done | awk '{ t += $1 } END { printf "%.4f", t }')"
+    "$(printf '%s\n%s\n' "$ROLES" "$REPORTER_LINE" | cut -d'|' -f1 | while read -r r; do hype_for "$r"; done | awk '{ t += $1 } END { printf "%.4f", t }')"
   printf '## Safe (2 of 3)\n\n'
   printf 'Owners: %s, %s, %s. Threshold 2. See safe-owners.txt.\n\n' "$(addr_of safe-signer-1)" "$(addr_of safe-signer-2)" "$(addr_of safe-signer-3)"
   printf '## Where the gas numbers come from\n\n'
-  if [ -n "$FORK" ] && [ -f "$FORK" ]; then printf 'Fork run report: %s.\n\n' "$(basename "$FORK")"; else printf 'Fork run report not found: the numbers recorded from the 2026-11-12 fork run are used.\n\n'; fi
+  if [ -n "$FORK" ] && [ -f "$FORK" ]; then printf 'Fork run report: %s.\n\n' "$(basename "$FORK")"; else printf 'Fork run report not found: the numbers recorded from the 2026-11-27 Elysium fork run are used.\n\n'; fi
   while IFS='|' read -r role g basis what; do printf -- '- %s: %s, %s\n' "$role" "$what" "$basis"; done < "$COSTS"
   printf '\n## Keep safe\n\n'
   printf -- '- Each keystore is encrypted; whoever has a keystore and its password controls that wallet.\n'
   printf -- '- Move safe-signer-2 and safe-signer-3 to their holders (MetaMask: Import account, JSON file) and off this machine.\n'
-  printf -- '- treasury and perks only receive fees: they need no ETH.\n'
+  printf -- '- treasury and perks only receive fees: they need no HYPE.\n'
 } > "$MD"
 chmod 600 "$MD"
 

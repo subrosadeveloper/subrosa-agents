@@ -7,7 +7,7 @@
 setup_local
 M0="$(master_addr 0)"
 V0="$(open_vault "$M0" u0)"; V1="$(open_vault "$M0" u1)"
-fund_local "$USDG" "$V0" 25000000; fund_local "$USDG" "$V1" 7000000; fund_local "$TSLA" "$V1" 3000000000000000000
+fund_local "$USDC" "$V0" 25000000; fund_local "$USDC" "$V1" 7000000; fund_local "$TOK2" "$V1" 3000000000000000000
 DEST="$(new_actor)"; USER="$(new_actor)"; STRANGER="$(new_actor)"
 
 T="$("$CAST" keccak 'Transfer(address,address,uint256)' | cut -c3-)"
@@ -18,14 +18,14 @@ send_as "$STRANGER" "$JUNK" 'poke()' || fail "junk emit"
 "$CAST" rpc anvil_setCode "$JUNK" 0x600160005260206000f3 --rpc-url "$RPC" >/dev/null   # answers 1 to every call
 J="$(lower "$JUNK")"
 
-run_exit "$WORK/dry" "" --to "$DEST" --token "$TSLA" --index 0 || fail "dry run: $(cat "$WORK/dry")"
+run_exit "$WORK/dry" "" --to "$DEST" --token "$TOK2" --index 0 || fail "dry run: $(cat "$WORK/dry")"
 grep -qi "unlisted.*$J.*--token" "$WORK/dry" || fail "the dry run does not list the unlisted token with the flag to withdraw it: $(cat "$WORK/dry")"
 grep -qi "would: withdraw.*$J" "$WORK/dry" && fail "the dry run plans a withdrawal of an unlisted token: $(cat "$WORK/dry")"
 ok "dry run: the unlisted token is listed with '--token', no withdrawal planned"
 
-rc=0; SUBROSA_EXIT_SENDER="$USER" run_exit "$WORK/self" "$(last6 "$DEST")" --to "$DEST" --token "$TSLA" --index 0 --execute --self-submit || rc=$?
+rc=0; SUBROSA_EXIT_SENDER="$USER" run_exit "$WORK/self" "$(last6 "$DEST")" --to "$DEST" --token "$TOK2" --index 0 --execute --self-submit || rc=$?
 grep -qi "do: .*withdraw.*$J" "$WORK/self" && fail "--execute withdrew an unlisted token by default: $(cat "$WORK/self")"
-[ "$(bal "$USDG" "$DEST")" = 32000000 ] && [ "$(bal "$TSLA" "$DEST")" = 3000000000000000000 ] || fail "real tokens did not reach --to: $(cat "$WORK/self")"
+[ "$(bal "$USDC" "$DEST")" = 32000000 ] && [ "$(bal "$TOK2" "$DEST")" = 3000000000000000000 ] || fail "real tokens did not reach --to: $(cat "$WORK/self")"
 [ "$rc" = 0 ] || fail "the run failed (exit $rc) only because of an unlisted token: $(cat "$WORK/self")"
 ok "execute: no junk withdrawal sent, both vaults' real tokens reached --to, exit 0"
 

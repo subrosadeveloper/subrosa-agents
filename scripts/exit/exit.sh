@@ -1,17 +1,19 @@
 #!/bin/bash
 # Take everything out of your Subrosa strategy accounts with nothing of ours running: only your wallet, a public RPC
-# and (with --venues) the venues' own public APIs. Default is a DRY RUN that changes nothing.
+# and (with --venues) Hyperliquid's own public API. Default is a DRY RUN that changes nothing.
 #
-#   /bin/bash scripts/exit/exit.sh --chain 4663 --rpc https://rpc.mainnet.chain.robinhood.com --to 0xYOUR_WALLET \
+#   /bin/bash scripts/exit/exit.sh --chain 99901 --rpc https://rpc.elysium.kinetiq.xyz --to 0xYOUR_WALLET \
 #       [--index 0 --index 1 | --count 3] [--sign-with ledger] [--venues] \
-#       [--execute (--self-submit --wallet ledger | --relayer URL | --direct)] [--top-up-gas]
+#       [--execute (--self-submit --wallet ledger | --relayer URL | --direct)] [--top-up-gas] [--from-block N]
 #
-# Per strategy account (master): find its vaults (factory logs), revoke the agent, withdraw every token to --to,
-# then with --venues: Hyperliquid (main and xyz dexes: a master-signed sendAsset xyz -> main, then withdraw3 to --to), Arcus and Lighter withdrawals (they pay only the master itself),
-# and finally sweep whatever the master holds to --to. Every step reads chain or venue state first and skips what
-# is already done, so it is safe to run again; a second run after a full exit prints "nothing left" (exit 0). A read
-# that fails (RPC or venue error) prints "could not check ..., run again" and exits 2; a failed step exits 1.
-# Tokens: every token the registry ever listed, USDG, the vault's own swap outputs and each --token ADDR are withdrawn.
+# Per strategy account (master): find its vaults on Elysium (factory logs), revoke the agent, withdraw every token to
+# --to, then with --venues: Hyperliquid (main, xyz and mkts dexes: a master-signed sendAsset dex -> main, then withdraw3 to
+# --to), and finally sweep whatever the master holds on Elysium to --to. Gas on Elysium is paid in HYPE. Every step
+# reads chain or venue state first and skips what is already done, so it is safe to run again; a second run after a
+# full exit prints "nothing left" (exit 0). A read that fails (RPC or venue error) prints "could not check ...,
+# run again" and exits 2; a failed step exits 1. Moving funds from Elysium back to HyperEVM over the canonical bridge
+# takes about 24 hours after this run.
+# Tokens: every token the registry ever listed, USDC, the vault's own swap outputs and each --token ADDR are withdrawn.
 # Any other token sent to a vault (anyone can send one) is only listed; --token ADDR or --include-unlisted withdraws
 # it, after every listed token of every account. --vault ADDR limits the run to that vault (repeatable).
 set -eu
@@ -19,8 +21,7 @@ set -eu
 
 CHAIN=""; RPC=""; TO=""; INDEXES=""; COUNT=""; VAULTS=""; TOKENS=""; DEPLOYMENTS=""; FACTORY=""; FROM_BLOCK=""
 CHUNK=5000000; MODE=""; WALLET=""; RELAYER=""; EXECUTE=0; VENUES=0; TOPUP=0; SIGN_WITH=""; OUT="${SUBROSA_EXIT_OUT:-$HOME/subrosa-exit}"
-HL_API=""; HL_TESTNET=0; HL_DEXES="xyz"; ARCUS_API=""; ARCUS_BRIDGE=""; ARCUS_CHAIN=""; ARCUS_ACCOUNTS="0 1 2 3 4 5 6 7 8 9"
-LIGHTER_API=""; LIGHTER_CONTRACT=""; USDG=""; UNLISTED=0
+HL_API=""; HL_TESTNET=0; HL_DEXES="xyz mkts"; USDC=""; UNLISTED=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --chain) CHAIN="${2:-}"; shift 2 ;;
@@ -47,21 +48,15 @@ while [ $# -gt 0 ]; do
     --out) OUT="${2:-}"; shift 2 ;;
     --hl-api) HL_API="${2:-}"; shift 2 ;;
     --hl-testnet) HL_TESTNET=1; shift ;;
-    --arcus-api) ARCUS_API="${2:-}"; shift 2 ;;
-    --arcus-bridge) ARCUS_BRIDGE="${2:-}"; shift 2 ;;
-    --arcus-chain) ARCUS_CHAIN="${2:-}"; shift 2 ;;
-    --arcus-accounts) ARCUS_ACCOUNTS="${2:-}"; shift 2 ;;
-    --lighter-api) LIGHTER_API="${2:-}"; shift 2 ;;
-    --lighter-contract) LIGHTER_CONTRACT="${2:-}"; shift 2 ;;
-    --usdg) USDG="${2:-}"; shift 2 ;;
-    -h|--help) sed -n '2,16p' "$0"; exit 0 ;;
+    --usdc) USDC="${2:-}"; shift 2 ;;
+    -h|--help) sed -n '2,18p' "$0"; exit 0 ;;
     *) die "unknown option $1 (see --help)" ;;
   esac
 done
 
 # ── inputs ──
-is_uint "$CHAIN" || die "--chain is required (4663 mainnet, 46630 testnet)"
-[ -n "$RPC" ] || die "--rpc is required (public RPC: https://rpc.mainnet.chain.robinhood.com)"
+is_uint "$CHAIN" || die "--chain is required (99901 Elysium, 99801 Elysium testnet)"
+[ -n "$RPC" ] || die "--rpc is required (public RPC: https://rpc.elysium.kinetiq.xyz, testnet https://testnet-rpc.elysium.kinetiq.xyz)"
 [ -n "$TO" ] || die "--to is required: the wallet address that receives everything (never defaulted)"
 is_addr "$TO" || die "--to is not an address: $TO"
 [ "$(lower "$TO")" != "$ZERO" ] || die "--to cannot be the zero address"
@@ -112,23 +107,28 @@ early_unknown() { say "could not check $1 ($(tr '\n' ' ' < "$R3_TMP" | cut -c1-1
 if [ -z "$FACTORY" ]; then
   [ -f "$DEPLOYMENTS" ] || die "no deployments file $DEPLOYMENTS: pass --factory 0x... (the AgentVaultFactory address on the explorer)"
   FACTORY="$("$JQ" -r '.addresses.AgentVaultFactory // .AgentVaultFactory // empty' "$DEPLOYMENTS")"
-  [ -n "$USDG" ] || USDG="$("$JQ" -r '.addresses.USDG // .addresses.MockUSDG // empty' "$DEPLOYMENTS")"
+  [ -n "$USDC" ] || USDC="$("$JQ" -r '.addresses.USDC // .addresses.MockUSDC // empty' "$DEPLOYMENTS")"
 fi
 is_addr "$FACTORY" || die "factory address missing"
 rc=0; rd_uint "$CAST" codesize "$FACTORY" --rpc-url "$RPC" || rc=$?
 [ "$rc" = 0 ] || early_unknown "the factory $FACTORY"
 [ "$RV" != 0 ] || die "no contract at factory $FACTORY on chain $CHAIN"
-# Address-filtered log queries scan from block 0 by default (a few dozen queries on the public RPC). The block in the
-# deployments file is not used: on Arbitrum-style chains a recorded block.number is the L1 number, not this chain's.
-[ -n "$FROM_BLOCK" ] || FROM_BLOCK=0
+# Log scans start at the factory's deploy block from the deployments record (blocks.AgentVaultFactory, the chain's own
+# receipt block), never at 0 on a real chain: Elysium makes about 6 to 7 blocks a second, so a scan from 0 would walk
+# millions of empty blocks. Without a record (--factory alone), pass --from-block: the factory's creation block on
+# the explorer. Only the local test chain 31337 may start at 0.
+if [ -z "$FROM_BLOCK" ] && [ -f "$DEPLOYMENTS" ]; then
+  FROM_BLOCK="$("$JQ" -r '.blocks.AgentVaultFactory // empty' "$DEPLOYMENTS")"
+  [ "$FROM_BLOCK" != 0 ] || FROM_BLOCK=""
+fi
+if [ -z "$FROM_BLOCK" ]; then
+  [ "$CHAIN" = 31337 ] || die "no deploy block for the factory in $DEPLOYMENTS: pass --from-block N (the block the factory was created at, shown on the explorer)"
+  FROM_BLOCK=0
+fi
 is_uint "$FROM_BLOCK" || die "--from-block must be a block number"
-[ -n "$USDG" ] || { [ "$CHAIN" != 4663 ] || USDG="0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168"; }
+# canonical bridged USDC on Elysium (docs/research/elysium-facts.md 3.1)
+[ -n "$USDC" ] || { [ "$CHAIN" != 99901 ] || USDC="0xb47c4C8F73F009CC0C0d3f92B388d13E293F0B65"; }
 if [ "$HL_TESTNET" = 1 ]; then : "${HL_API:=https://api.hyperliquid-testnet.xyz}"; else : "${HL_API:=https://api.hyperliquid.xyz}"; fi
-: "${ARCUS_CHAIN:=$CHAIN}"
-if [ "$ARCUS_CHAIN" = 46630 ]; then : "${ARCUS_API:=https://api.testnet.arcus.xyz}"; else : "${ARCUS_API:=https://api.arcus.xyz}"; fi
-[ "$ARCUS_CHAIN" != 4663 ] || : "${ARCUS_BRIDGE:=0x14b107cf534239c59571b066cb6497a321da897c}"
-: "${LIGHTER_API:=https://api.rh.lighter.xyz}"
-: "${LIGHTER_CONTRACT:=0x94bAB9693Ba2f6358507eFfcbd372b0660AFfF9d}"
 
 PLANNED=0; DONE=0; STUCK=0; WAITING=0
 # FAILED counts steps that went wrong on chain or at the relayer. Each one used to stop the whole run; now the other
@@ -184,7 +184,7 @@ if is_addr "$REGISTRY"; then
 fi
 
 # received_tokens <holder> [since block]: every token that can be at the holder: ever-listed tokens, the vault's own
-# Swapped outputs, --token, USDG, and (when the window since its vault opened is short enough for the public RPC's
+# Swapped outputs, --token, USDC, and (when the window since its vault opened is short enough for the public RPC's
 # 30,000-block limit on unfiltered queries) any token sent to it. Each candidate's balance is then read directly.
 # Listed and named tokens come first; Transfer-log-only candidates (anyone can emit such a log) come after them, so a
 # stranger's junk contract at a low address never runs before the real tokens. Those are printed as "u:<addr>"
@@ -193,7 +193,7 @@ TRANSFER_WINDOW=1500000
 received_tokens() {
   local since="${2:-}" trusted c
   trusted="$({ rpc_logs "$FROM_BLOCK" "$LATEST" "[\"$T_SWAPPED\"]" "$1" | "$JQ" -r '.topics[2]' | sed 's/^0x000000000000000000000000/0x/'
-    for t in $EVER_LISTED $TOKENS $USDG; do printf '%s\n' "$t"; done; } | tr 'A-F' 'a-f' | sort -u)"
+    for t in $EVER_LISTED $TOKENS $USDC; do printf '%s\n' "$t"; done; } | tr 'A-F' 'a-f' | sort -u)"
   printf '%s\n' "$trusted"
   if [ -n "$since" ] && [ $((LATEST - since)) -le "$TRANSFER_WINDOW" ]; then
     for c in $(rpc_logs "$since" "$LATEST" "[\"$T_TRANSFER\",null,\"$(pad32 "$1")\"]" | "$JQ" -r 'select((.topics|length)==3) | .address' | tr 'A-F' 'a-f' | sort -u); do
@@ -266,7 +266,7 @@ master_tx() {
       "$CAST" send "$m" --value "$(printf '%s-%s\n' "$need" "$bal" | /usr/bin/bc)" $SEND_ARGS --rpc-url "$RPC" > /dev/null || {
         note "  STUCK: the gas top-up to master $m failed; the next steps still run"; STUCK=$((STUCK + 1)); FAILED=$((FAILED + 1)); return 1; }
     else
-      note "  STUCK: master $m needs about $need wei of ETH for gas (has $bal). Send it from your wallet, or add --top-up-gas --wallet ..."
+      note "  STUCK: master $m needs about $need wei of HYPE for gas (has $bal). Send it from your wallet, or add --top-up-gas --wallet ..."
       STUCK=$((STUCK + 1)); return 1
     fi
   fi
@@ -451,71 +451,6 @@ hl_step() { # Hyperliquid: every dex. xyz -> main by sendAsset (master-signed, t
   else note "  STUCK: hyperliquid answered: $HL_RES"; STUCK=$((STUCK + 1)); fi
 }
 
-arcus_step() { # Arcus: wallet-signed withdraw; Arcus pays only the master's own address, the sweep then moves it
-  local i="$1" m="$2" a res fc units st body rc
-  [ -n "$ARCUS_BRIDGE" ] || { note "  arcus: pass --arcus-bridge (BridgeVault from docs.arcus.xyz submit-withdrawal page)"; return 0; }
-  for a in $ARCUS_ACCOUNTS; do
-    rc=0; api "$ARCUS_API/v1/account?address=$m&accountIndex=$a" || rc=$?
-    # the documented "never deposited" answer is HTTP 404 {"error":"no activity"}; anything else is unknown
-    if [ "$rc" = 3 ] && [ "$API_CODE" = 404 ] && [ "$(jget "$AV" '.error // empty')" = "no activity" ]; then
-      [ "$a" != 0 ] || note "  ok:   no arcus sub-account 0 for $m"; continue
-    fi
-    [ "$rc" = 0 ] || { unknown "arcus sub-account $a of $m (HTTP $API_CODE)"; continue; }
-    fc="$(jget "$AV" '.freeCollateral // empty')"
-    [ -n "$fc" ] || { unknown "arcus sub-account $a of $m (no freeCollateral in the answer)"; continue; }
-    units="$(dec_units "$fc" 9)"
-    [ "${#units}" -ge 10 ] || { [ "$a" != 0 ] || note "  ok:   arcus sub-account $a free collateral $fc (below the 1 USDG minimum)"; continue; }
-    st="$OUT/$CHAIN/state/arcus-$(lower "$m")-$a"
-    if recent "$st" 21600; then note "  wait: arcus sub-account $a withdrawal sent $(sed -n 2p "$st"), still processing"; WAITING=$((WAITING + 1)); continue; fi
-    plan "arcus withdraw $fc USDG from sub-account $a to the master $m (close open positions first to free all of it)"
-    [ "$EXECUTE" = 1 ] || continue
-    signed .body "{\"op\":\"arcus\",\"index\":$i,\"expect\":\"$m\",\"params\":{\"chainId\":$ARCUS_CHAIN,\"bridgeVault\":\"$ARCUS_BRIDGE\",\"accountIndex\":$a,\"amount\":\"$units\",\"nonce\":\"$(date +%s)000000000\"}}" \
-      || { sign_fail "the arcus withdrawal of sub-account $a"; continue; }
-    body="$SV"
-    res="(no answer)"
-    if res="$("$CURL" -sS --max-time 30 -X POST -H 'content-type: application/json' -d "$body" "$ARCUS_API/v1/withdraw" 2>&1)"; then :; fi
-    if [ -n "$(jget "$res" '.withdrawalId // empty')" ]; then
-      printf '%s\n%s\n' "$(date +%s)" "$(date -u '+%Y-%m-%d %H:%M UTC') id $(printf '%s' "$res" | "$JQ" -r .withdrawalId)" > "$st"
-      note "  sent: arcus withdrawal $(printf '%s' "$res" | "$JQ" -r .withdrawalId)"; DONE=$((DONE + 1))
-    else note "  STUCK: arcus answered: $res"; STUCK=$((STUCK + 1)); fi
-  done
-}
-
-lighter_step() { # Lighter RH: L1 withdraw request from the master (pays only the owner), then claim the pending balance
-  local i="$1" m="$2" acct col units st rc=0 code
-  api "$LIGHTER_API/api/v1/account?by=l1_address&value=$m" || rc=$?
-  acct=""; code=""
-  if [ "$rc" = 0 ] || [ "$rc" = 3 ]; then code="$(jget "$AV" '.code // empty')"; fi
-  if [ "$code" = 21100 ]; then note "  ok:   no lighter account for $m" # the documented "account not found"
-  elif [ "$rc" != 0 ]; then unknown "the lighter account of $m (HTTP $API_CODE)"
-  else
-    acct="$(jget "$AV" '.accounts[0].index // .accounts[0].account_index // empty')"
-    col="$(jget "$AV" '.accounts[0].collateral // empty')"
-    if [ -z "$acct" ] || [ -z "$col" ]; then unknown "the lighter account of $m (no account or collateral in the answer)"
-    else
-      units="$(dec_units "$col" 6)"
-      st="$OUT/$CHAIN/state/lighter-$(lower "$m")"
-      if [ "${#units}" -lt 7 ]; then note "  ok:   lighter account $acct collateral $col (below the 1 USDG minimum)"
-      elif recent "$st" 86400 && ok_receipt "$(sed -n 3p "$st")"; then note "  wait: lighter withdrawal requested $(sed -n 2p "$st"), Lighter is processing it"; WAITING=$((WAITING + 1))
-      else
-        plan "lighter withdraw $col USDG from account $acct to the master $m (close open positions first)"
-        if [ "$EXECUTE" = 1 ] && master_tx "$i" "$m" "$LIGHTER_CONTRACT" "$("$CAST" calldata 'withdraw(uint48,uint16,uint8,uint64)' "$acct" 3 0 "$units")"; then
-          printf '%s\n%s\n%s\n' "$(date +%s)" "$(date -u '+%Y-%m-%d %H:%M UTC')" "$LAST_TX" > "$st"
-        fi
-      fi
-    fi
-  fi
-  rc=0; rd_uint "$CAST" codesize "$LIGHTER_CONTRACT" --rpc-url "$RPC" || rc=$?
-  if [ "$rc" != 0 ]; then unknown "the Lighter contract $LIGHTER_CONTRACT"; return 0; fi
-  if [ "$RV" = 0 ]; then note "  ok:   no Lighter contract on chain $CHAIN, so no pending balance"; return 0; fi
-  rc=0; rd_uint "$CAST" call "$LIGHTER_CONTRACT" 'getPendingBalance(address,uint16)(uint128)' "$m" 3 --rpc-url "$RPC" || rc=$?
-  if [ "$rc" != 0 ]; then unknown "the Lighter pending balance of $m (getPendingBalance failed at the RPC)"; return 0; fi
-  if [ "$RV" != 0 ]; then
-    plan "claim $RV USDG units Lighter has ready for $m"
-    [ "$EXECUTE" = 1 ] && master_tx "$i" "$m" "$LIGHTER_CONTRACT" "$("$CAST" calldata 'withdrawPendingBalance(address,uint16,uint128)' "$m" 3 "$RV")" || true
-  fi
-}
-
 sweep_step() { # <index> <master> [since]: whatever the master itself holds (venue payouts land here) goes to --to
   local i="$1" m="$2" t bal
   for t in $(received_tokens "$m" "${3:-}"); do
@@ -551,14 +486,14 @@ for m in $MASTERS; do
     [ -n "$v" ] || continue
     since=""
     if [ -n "${ob:-}" ]; then
-      since=$(( $("$CAST" to-dec "$ob") - 200000 )); [ "$since" -ge 0 ] || since=0
+      since=$(( $("$CAST" to-dec "$ob") - 200000 )); [ "$since" -ge "$FROM_BLOCK" ] || since="$FROM_BLOCK"
       if [ -z "$first" ] || [ "$since" -lt "$first" ]; then first="$since"; fi
     fi
     vault_step "$i" "$m" "$("$CAST" to-check-sum-address "$v")" "$since" < /dev/null
   done <<EOF
 $(if [ -n "$VAULTS" ]; then printf '%s\n' $vs; else printf '%s\n' "$vs"; fi)
 EOF
-  if [ "$VENUES" = 1 ]; then hl_step "$i" "$m"; arcus_step "$i" "$m"; lighter_step "$i" "$m"; fi
+  if [ "$VENUES" = 1 ]; then hl_step "$i" "$m"; fi
   sweep_step "$i" "$m" "$first"
 done
 
@@ -583,12 +518,13 @@ fi
 # "nothing left" only when every read was a definite answer, every signature was made, and nothing is planned,
 # waiting or stuck
 if [ "$PLANNED" = 0 ] && [ "$WAITING" = 0 ] && [ "$STUCK" = 0 ] && [ "$UNKNOWN" = 0 ] && [ "$SIGNFAIL" = 0 ]; then
-  note "nothing left$([ "$VENUES" = 1 ] || echo " on chain $CHAIN (add --venues to check Hyperliquid, Arcus and Lighter)")"
+  note "nothing left$([ "$VENUES" = 1 ] || echo " on chain $CHAIN (add --venues to check Hyperliquid)")"
 elif [ "$EXECUTE" = 1 ]; then
   note "done: $DONE sent, $WAITING still processing at a venue, $STUCK need you (see STUCK lines). Run again to check."
 else
   note "dry run: $PLANNED to do, $WAITING processing, $STUCK need you. Add --execute and a way to send (see --help) to do it."
 fi
+[ "$DONE" = 0 ] && [ "$PLANNED" = 0 ] || note "note: moving funds from Elysium back to HyperEVM over the canonical bridge takes about 24 hours."
 note "summary saved: $SUMMARY"
 [ "$UNKNOWN" = 0 ] && [ "$SIGNFAIL" = 0 ] || exit 2
 [ "$FAILED" = 0 ] || exit 1

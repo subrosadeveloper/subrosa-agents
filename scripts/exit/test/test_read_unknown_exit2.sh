@@ -8,11 +8,9 @@ setup_local
 M0="$(master_addr 0)"
 V0="$(open_vault "$M0" unk0)"
 send_as "$M0" "$V0" 'revoke()' || fail "revoke"
-STUB="$("$CAST" to-check-sum-address "0x$(openssl rand -hex 20)")"
-"$CAST" rpc anvil_setCode "$STUB" 0x600060005260206000f3 --rpc-url "$RPC" >/dev/null
-start_mock '{"hl":{},"arcus":{},"lighter":{}}'
+start_mock '{"hl":{}}'
 DEST="$(new_actor)"
-VFLAGS="$(venue_flags) --lighter-contract $STUB"
+VFLAGS="$(venue_flags)"
 REAL_RPC="$RPC"
 
 # shellcheck disable=SC2086
@@ -50,7 +48,6 @@ rpc_case rd_addr-registry 'registry()' "the token registry"
 rpc_case rd_addr-policy 'policy()' "the agent of vault"
 rpc_case rd-decimals 'decimals()' "token .*decimals"
 rpc_case rd_uint-balanceOf 'balanceOf(address)' "token .*balanceOf"
-rpc_case rd_uint-pending 'getPendingBalance(address,uint16)' "the Lighter pending balance"
 
 api_case() { # <label> <path> <status> <what grep>
   local rc=0
@@ -61,7 +58,6 @@ api_case() { # <label> <path> <status> <what grep>
   expect_unknown "$1" "$WORK/$1" "$rc" "$4"
 }
 api_case api-hyperliquid-429 /info 429 "the hyperliquid account"
-api_case api-arcus-500 /v1/account 500 "arcus sub-account 0"
-api_case api-lighter-429 /api/v1/account 429 "the lighter account"
-api_case api-lighter-503 /api/v1/account 503 "the lighter account"
+api_case api-hyperliquid-500 /info 500 "the hyperliquid account"
+api_case api-hyperliquid-503 /info 503 "the hyperliquid account"
 pass

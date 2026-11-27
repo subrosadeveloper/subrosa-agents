@@ -16,26 +16,39 @@ function page(path: string, state = mocks.connected, actions: Partial<Actions> =
 const card = (name: string) => screen.getByRole("heading", { name }).closest("article")!;
 
 describe("todo 29 gap 1: a new agent key appears", () => {
-  it("maps every key in status.keys: a fresh active key with its expiry, a requested key as pending, no rhc-spot", () => {
+  it("maps the Hyperliquid key in status.keys with its expiry; a retired venue (arcus) and a policy agent are not listed", () => {
     const keys = keysFromStatus(0, [
       { venue: "hl-tradexyz", state: "active", validUntilMs: NOW + 30 * DAY, expiresSoon: false },
       { venue: "arcus", state: "pending", validUntilMs: NOW + 30 * DAY, expiresSoon: false },
       { venue: "rhc-spot", state: "pending", validUntilMs: null, expiresSoon: false },
     ]);
     expect(keys).toEqual([
-      expect.objectContaining({ venue: "Hyperliquid (trade.xyz)", status: "active", expiresAtMs: NOW + 30 * DAY, expiresSoon: false }),
-      expect.objectContaining({ venue: "Arcus", status: "pending" }),
+      expect.objectContaining({ venue: "Hyperliquid", status: "active", expiresAtMs: NOW + 30 * DAY, expiresSoon: false }),
     ]);
   });
-  it("the Agents page shows a fresh key's expiry, offers a requested key for approval, and a renewal near expiry", () => {
+  it("hl-core, hl-tradexyz and hl-kinetiq keys land on the one Hyperliquid card, the most usable key shown", () => {
     const keys = keysFromStatus(0, [
-      { venue: "hl-tradexyz", state: "active", validUntilMs: NOW + 30 * DAY, expiresSoon: false },
-      { venue: "arcus", state: "pending", validUntilMs: NOW + 30 * DAY, expiresSoon: false },
+      { venue: "hl-core", state: "pending", validUntilMs: NOW + 30 * DAY, expiresSoon: false },
+      { venue: "hl-kinetiq", state: "active", validUntilMs: NOW + 20 * DAY, expiresSoon: false },
+      { venue: "hl-tradexyz", state: "active", validUntilMs: NOW + 10 * DAY, expiresSoon: false },
     ]);
+    expect(keys).toEqual([expect.objectContaining({ id: "0-hl", venue: "Hyperliquid", status: "active", expiresAtMs: NOW + 20 * DAY })]);
+    expect(keysFromStatus(1, [{ venue: "hl-core", state: "active", validUntilMs: NOW + DAY, expiresSoon: true }])).toEqual([expect.objectContaining({ venue: "Hyperliquid", account: 1 })]);
     page("/agents", { ...mocks.connected, keys });
-    expect(card("Hyperliquid (trade.xyz)").textContent).toMatch(/Expiry:/);
-    expect(card("Hyperliquid (trade.xyz)").querySelector("button")).toBeNull();
-    expect(card("Arcus").textContent).toMatch(/Approve key/);
+    expect(screen.getAllByRole("article")).toHaveLength(1);
+  });
+  it("the Agents page shows a fresh key's expiry and only the Hyperliquid card", () => {
+    const keys = keysFromStatus(0, [{ venue: "hl-tradexyz", state: "active", validUntilMs: NOW + 30 * DAY, expiresSoon: false }]);
+    page("/agents", { ...mocks.connected, keys });
+    expect(card("Hyperliquid").textContent).toMatch(/Expiry:/);
+    expect(card("Hyperliquid").querySelector("button")).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Arcus" })).toBeNull();
+    expect(screen.getAllByRole("article")).toHaveLength(1);
+  });
+  it("a requested (pending) Hyperliquid key is offered for approval", () => {
+    const keys = keysFromStatus(0, [{ venue: "hl-tradexyz", state: "pending", validUntilMs: NOW + 30 * DAY, expiresSoon: false }]);
+    page("/agents", { ...mocks.connected, keys });
+    expect(card("Hyperliquid").textContent).toMatch(/Approve key/);
   });
   it("a key within the warning window is offered for renewal", () => {
     const keys = keysFromStatus(0, [{ venue: "hl-tradexyz", state: "active", validUntilMs: NOW + DAY, expiresSoon: true }]);
@@ -47,14 +60,14 @@ describe("todo 29 gap 1: a new agent key appears", () => {
 });
 
 describe("todo 29 gap 4: balances use each token's own decimals", () => {
-  it("reads decimals() on chain: 2.5 TSLA (18) and 1000 USDG (6), never a fixed 6", async () => {
+  it("reads decimals() on chain: 2.5 WHYPE (18) and 1000 USDC (6), never a fixed 6", async () => {
     const f = await import("../../src/wiring/factory");
-    const TSLA = "0x00000000000000000000000000000000000075a1", USDG = "0x0000000000000000000000000000000000000d06", V = "0x00000000000000000000000000000000000a11ce";
-    const dec: Record<string, number> = { [TSLA]: 18, [USDG]: 6 }, bal: Record<string, bigint> = { [TSLA]: 25n * 10n ** 17n, [USDG]: 1_000_000_000n };
+    const WHYPE = "0x00000000000000000000000000000000000075a1", USDC = "0x0000000000000000000000000000000000000d06", V = "0x00000000000000000000000000000000000a11ce";
+    const dec: Record<string, number> = { [WHYPE]: 18, [USDC]: 6 }, bal: Record<string, bigint> = { [WHYPE]: 25n * 10n ** 17n, [USDC]: 1_000_000_000n };
     f._setClientForTests({ readContract: async (q: { address: string; functionName: string }) => (q.functionName === "decimals" ? dec[q.address] : bal[q.address]) } as never);
     try {
-      const out = await f.vaultBalances(V, [{ symbol: "TSLA", address: TSLA }, { symbol: "USDG", address: USDG }]);
-      expect(out).toEqual([{ token: "TSLA", amount: "2.5" }, { token: "USDG", amount: "1000" }]);
+      const out = await f.vaultBalances(V, [{ symbol: "WHYPE", address: WHYPE }, { symbol: "USDC", address: USDC }]);
+      expect(out).toEqual([{ token: "WHYPE", amount: "2.5" }, { token: "USDC", amount: "1000" }]);
     } finally { f._setClientForTests(null); }
   });
 });

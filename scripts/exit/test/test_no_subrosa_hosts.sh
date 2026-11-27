@@ -4,7 +4,7 @@
 # call to another host would fail the run; the venue stand-in records every request it got (no relayer call unless
 # --relayer is given).
 . "$(cd "$(dirname "$0")" && pwd -P)/helpers.sh"
-allowed='^(rpc\.mainnet\.chain\.robinhood\.com|rpc\.testnet\.chain\.robinhood\.com|api\.hyperliquid\.xyz|api\.hyperliquid-testnet\.xyz|api\.arcus\.xyz|api\.testnet\.arcus\.xyz|docs\.arcus\.xyz|api\.rh\.lighter\.xyz|foundry\.paradigm\.xyz|bun\.sh|127\.0\.0\.1|localhost)$'
+allowed='^(rpc\.elysium\.kinetiq\.xyz|testnet-rpc\.elysium\.kinetiq\.xyz|api\.hyperliquid\.xyz|api\.hyperliquid-testnet\.xyz|foundry\.paradigm\.xyz|bun\.sh|127\.0\.0\.1|localhost)$'
 hosts="$(cat "$X_DIR"/*.sh "$X_DIR/signer.ts" | grep -o 'https\{0,1\}://[a-zA-Z0-9.:-]*' | sed 's#^https\{0,1\}://##; s#:.*##' | sort -u)"
 for h in $hosts; do printf '%s\n' "$h" | grep -Eq "$allowed" || fail "unexpected host in the exit scripts: $h"; done
 ok "hosts named by the scripts: $(echo $hosts)"

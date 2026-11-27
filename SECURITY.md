@@ -1,6 +1,11 @@
 # Security
 
-Subrosa is pre-launch and unaudited. Nothing is deployed to Robinhood Chain mainnet (4663) yet.
+Subrosa is pre-launch, not deployed and not audited. It targets Elysium (chain 99901, testnet 99801; gas in HYPE, the
+vault holds USDC) and trades Hyperliquid perps and HIP-3 markets.
+
+Trust layers, strongest first: your wallet (the exit is never gated); Hyperliquid's own agent limits (an agent key
+cannot withdraw or send funds out of your account); the vault's caps on Elysium; then the enclave. Moving funds from
+Elysium back to HyperEVM over the canonical bridge takes about 24 hours (the bridge's challenge period).
 
 ## Report a vulnerability
 
@@ -25,10 +30,9 @@ contract, the steps to reproduce and the impact. We will acknowledge the report 
 | Key | Can | Cannot |
 |---|---|---|
 | Owner wallet | Derive accounts, set the policy, revoke the agent, withdraw any token to any address, at any time | Nothing is gated on another party |
-| Agent key on the vault | Swap listed assets through listed adapters within per-trade and per-day caps and the oracle slippage bound; fund the owner's own venue account | Withdraw, choose a destination, raise its own limits, add assets or adapters |
-| Agent key on Hyperliquid | Place, cancel and modify orders; set leverage; expires | Withdraw. Sending to a foreign address is not yet proven refused by the venue (see below) |
-| Agent key on Arcus | Trade one sub-account | Touch another sub-account |
-| Registry admin (a Safe) | Queue additions (public delay); remove assets, adapters and venues instantly | Add anything without the delay; touch vault funds or the exit |
+| Agent key on the vault | Swap listed assets through listed adapters within per-trade and per-day caps and the slippage bound (W1 lists USDC only, so no swap runs until a price source exists on Elysium) | Withdraw, choose a destination, raise its own limits, add assets or adapters |
+| Agent key on Hyperliquid | Place, cancel and modify orders; set leverage; expires | Withdraw or send funds out of the account (protocol rule). It could move funds between the owner's own Hyperliquid balances or stake; our signer refuses both |
+| Registry admin (a Safe) | Queue additions (public delay); remove assets and adapters instantly | Add anything without the delay; touch vault funds or the exit |
 | Relayer | Submit owner-signed calls and pay gas | Change a signed call (any change fails the signature check); gate an exit |
 | Reporter key (enclave) | Post one commitment per epoch to the receipt board | Move funds; read other holders' statements |
 | Subscription router owner (the Safe, set in the constructor) | Queue a new or changed plan and new payees (each applies only after the 2-day `DELAY`, by anyone); cancel a queued change; deactivate a plan at once; hand ownership to a new owner in two steps | Move a payer's funds; change a past payment or time already paid for; skip the 2-day delay; touch any vault, agent or venue |
@@ -36,26 +40,20 @@ contract, the steps to reproduce and the impact. We will acknowledge the report 
 
 ## Accepted risks
 
-1. Arcus gateway is unlisted. `ArcusGateway` calls an Arcus entry point that is not in Arcus's public documentation,
-   because the documented deposit only accepts the owner. Refunds provably go only to the owner, but crediting is not
-   proven. Reason: it stays out of the registry until one small owner deposit through it is seen credited. First-wave
-   Arcus margin goes direct from the owner's account instead.
-2. Hyperliquid `agentSendAsset` is unproven at the venue. Venue documentation suggests an agent key may be allowed to
-   send an asset to a named destination. Our signer refuses it by allow-list. If the venue accepts it from an agent key,
-   a leaked agent key could move Hyperliquid balances to another address. Reason: this is open until a testnet proof
-   shows the venue rejects it. Until then, do not rely on "agent keys cannot send" on Hyperliquid, and keep Hyperliquid
-   margin small.
-3. Arcus API exit rules. Arcus's API is allow-listed and may refuse some countries, so a user who moves could be unable
-   to withdraw from Arcus through its API. Arcus has an on-chain emergency settlement, but only after its inbox has been
-   stale for 14 days (admin-changeable). It freezes all of Arcus, takes a haircut on margin and is blocked while
-   withdrawals are paused. It does not help a user the API refuses while Arcus is running. Mitigations: a per-user cap on
-   Arcus margin and idle margin swept back to the owner's account. Exits from the vault and Hyperliquid do not depend on
-   Arcus.
-4. Lighter withdrawals. The payout and amount unit of Lighter's withdrawal are not yet proven with a real account.
+1. Retired with the move to Elysium (was: an unlisted Arcus gateway). Numbers below are kept so references stay valid.
+2. Hyperliquid `agentSendAsset` and staking by an agent key. Hyperliquid documents `agentSendAsset` as signable by an
+   agent with the destination equal to the source, so it moves collateral between the owner's own perp dexes and spot
+   but not out of the account; an agent can also deposit into staking. Our signer refuses both by allow-list. A leaked
+   agent key could therefore move or stake funds inside the owner's account, never send them out. Keep Hyperliquid
+   margin to what the mandate needs.
+3. Retired with the move to Elysium (was: Arcus API exit rules).
+4. Retired with the move to Elysium (was: Lighter withdrawals).
 5. Enclave physical access. Someone with physical access to the enclave host can defeat the hardware guarantees. This is
    why the vault and venue rules, not the enclave, carry the safety claim.
-6. Weekend prices. The 24/5 equity feeds go stale at weekends. Spot swaps stop; exits are unaffected.
+6. No on-chain price on Elysium yet (no Pyth, no Chainlink, no HyperCore price precompile). The vault lists only USDC
+   at a fixed $1 and swaps stay off until a real price source is listed through the timelock. Exits are unaffected.
 7. No external audit yet.
+   Also: the canonical exit from Elysium back to HyperEVM takes about 24 hours. Nothing of ours can shorten or block it.
 8. Relayer allowance ceiling (pre-funded vaults). All relayer-paid exits share one daily gas ceiling. Vaults that held a
    listed token before 00:00 UTC count as established, so an attacker who parks real tokens in many vaults can use up
    the ceiling for a day. Cost to the attacker: the parked capital; the ceiling and an alert bound it. When it is used up,
@@ -77,7 +75,7 @@ contract, the steps to reproduce and the impact. We will acknowledge the report 
    compose hash), and a real quote's signature, collateral and OS measurements must be verified. A simulator quote
    proves none of that and is never published as an attestation. An unpinned build is never given keys.
 11. Enclave admission: what a stranger can cost, and what stays shared. The enclave gives a master a **seat** when
-   a venue (Hyperliquid or Arcus) accepts its agent approval, which needs a funded account there. Everything is
+   Hyperliquid accepts its agent approval, which needs a funded account there. Everything is
    decided by one lookup: does this master have a seat.
    - A master with no seat (every stranger) can call two routes, to ask for an agent key and to activate it. Both are
      signed by the master, paid from one global bucket before anything else is done, and store nothing: the agent key
@@ -123,10 +121,10 @@ contract, the steps to reproduce and the impact. We will acknowledge the report 
        (at most 30 days) plus 7 days.
      - In the first minute after a restart, or with a clock that is behind, an owner's first request is answered 401
        `stale_ts` with the enclave's time and epoch; the client sends it once more and it is accepted.
-   - Venues: a seat comes from `hl-tradexyz` or `arcus` only. `rhc-spot` (the vault's policy agent) has no venue to
+   - Venues: a seat comes from a Hyperliquid venue id only. The vault's policy agent on Elysium has no venue to
      confirm an approval, so it **yields no seat**: activation for it is refused until an on-chain read of the
      vault policy naming the agent is wired, and it is off in the shipped configuration
-     (`ENCLAVE_VENUES=hl-tradexyz,arcus`).
+     (`ENCLAVE_VENUES=hl-tradexyz`).
    - The full list of loops a request can reach, with sizes, is the "Complexity audit" comment in
      `app/src/enclave/limits.ts`. Two single files still grow with use (the Telegram link index and the operator's
      brake list); neither can be written from a master's route.

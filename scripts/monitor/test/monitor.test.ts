@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { keccak256 } from "../keccak.ts";
 import {
-  EVENTS, checkFeeds, checkHealth, checkRelayer, classify, decode, emptyState, marketClosed,
+  EVENTS, checkHealth, checkRelayer, classify, decode, emptyState,
   type Ctx, type RawLog, type State,
 } from "../events.ts";
 import { DEFAULTS, ROOT, loadChainFiles, packRecording, unpackRecording, loadConfig, makeCtx, runPass, telegramMessages, type Source } from "../watch.ts";
@@ -19,9 +19,9 @@ const REG = "0x00000000000000000000000000000000000000a1";
 const ROUTER = "0x00000000000000000000000000000000000000a2";
 const BOARD = "0x00000000000000000000000000000000000000a3";
 const FACTORY = "0x00000000000000000000000000000000000000a4";
-const USDG = "0x00000000000000000000000000000000000000b1";
-const TSLA = "0x00000000000000000000000000000000000000b2";
-const FEED = "0x00000000000000000000000000000000000000c1";
+const USDC = "0x00000000000000000000000000000000000000b1";
+const WHYPE = "0x00000000000000000000000000000000000000b2";
+const UNLISTED = "0x00000000000000000000000000000000000000c1";
 const SAFE = "0x00000000000000000000000000000000000000d1";
 const REPORTER = "0x00000000000000000000000000000000000000d2";
 const VAULT = "0x00000000000000000000000000000000000000e1";
@@ -45,12 +45,12 @@ function log(address: string, name: string, args: Record<string, string | bigint
 
 function ctx(): Ctx {
   return {
-    chainId: 46630, names: { [REG]: "AgentRegistry", [ROUTER]: "SubscriptionRouter", [USDG]: "USDG", [TSLA]: "TSLA" },
+    chainId: 99801, names: { [REG]: "AgentRegistry", [ROUTER]: "SubscriptionRouter", [USDC]: "USDC", [WHYPE]: "WHYPE" },
     assets: {
-      [USDG]: { symbol: "USDG", token: USDG, decimals: 6, fixedUsd: true, feed: ZERO, maxStale: 0 },
-      [TSLA]: { symbol: "TSLA", token: TSLA, decimals: 18, fixedUsd: false, feed: FEED, maxStale: 93600 },
+      [USDC]: { symbol: "USDC", token: USDC, decimals: 6, fixedUsd: true, source: ZERO },
+      [WHYPE]: { symbol: "WHYPE", token: WHYPE, decimals: 18, fixedUsd: false, source: UNLISTED },
     },
-    bookReporter: REPORTER, bookAdmins: [SAFE], outflowUsd: 100_000, burstCount: 2, burstSecs: 3600, priceUsd: { [USDG]: 1, [TSLA]: 250 },
+    bookReporter: REPORTER, bookAdmins: [SAFE], outflowUsd: 100_000, burstCount: 2, burstSecs: 3600, priceUsd: { [USDC]: 1, [WHYPE]: 250 },
   };
 }
 const run = (c: Ctx, st: State, l: RawLog) => classify(decode(l)!, c, st);
@@ -71,11 +71,11 @@ test("every watched event is still declared, with the same types, in contracts/s
     } } } };
   walk(path.join(ROOT, "contracts/src"));
   for (const e of EVENTS) expect(sigs.has(e.sig)).toBe(true);
-  expect(EVENTS.length).toBe(30);
+  expect(EVENTS.length).toBe(27);
 });
 
 test("owner and 2-step transfers: start and change need a look, the deploy-time owner is info", () => {
-  const c = ctx(), st = emptyState(46630, 0);
+  const c = ctx(), st = emptyState(99801, 0);
   expect(run(c, st, log(REG, "OwnershipTransferred", { previousOwner: ZERO, newOwner: SAFE }))[0].severity).toBe("INFO");
   const s = run(c, st, log(REG, "OwnershipTransferStarted", { previousOwner: SAFE, newOwner: REPORTER }))[0];
   expect(s.severity).toBe("ACT");
@@ -86,11 +86,10 @@ test("owner and 2-step transfers: start and change need a look, the deploy-time 
 });
 
 test("every timelock queue needs a look; apply and cancel are notes", () => {
-  const c = ctx(), st = emptyState(46630, 0);
+  const c = ctx(), st = emptyState(99801, 0);
   const sev = (l: RawLog) => run(c, st, l)[0].severity;
-  expect(sev(log(REG, "AssetQueued", { token: TSLA, eta: 1_800_000_000 }))).toBe("ACT");
+  expect(sev(log(REG, "AssetQueued", { token: WHYPE, eta: 1_800_000_000 }))).toBe("ACT");
   expect(run(c, st, log(REG, "AdapterQueued", { adapter: FACTORY, eta: 1_800_000_000 }))[0].text).toContain("2027-01-15T08:00:00Z");
-  expect(sev(log(REG, "VenueQueued", { venue: FACTORY, eta: 1 }))).toBe("ACT");
   expect(sev(log(REG, "DelayQueued", { delay: 172800, eta: 1 }))).toBe("ACT");
   expect(sev(log(REG, "DelaySet", { delay: 172800 }))).toBe("NOTE");
   expect(run(c, st, log(REG, "DelayCancelled", { delay: 172800 }))[0].text).toContain("2 day(s)");
@@ -103,21 +102,18 @@ test("every timelock queue needs a look; apply and cancel are notes", () => {
   expect(sev(log(ROUTER, "Paid", { accountTag: BOOK, planId: 1, periods: 1, paidUntil: 1, amount: 1 }))).toBe("INFO");
 });
 
-test("delist then relist is named as a relist, for assets, adapters and venues", () => {
-  const c = ctx(), st = emptyState(46630, 0);
-  expect(run(c, st, log(REG, "AssetSet", { token: TSLA }))[0].text).toContain("asset TSLA");
-  expect(run(c, st, log(REG, "AssetDelisted", { token: TSLA }))[0].text).toContain("delisted");
-  expect(run(c, st, log(REG, "AssetSet", { token: TSLA }))[0].text).toContain("relisted");
+test("delist then relist is named as a relist, for assets and adapters", () => {
+  const c = ctx(), st = emptyState(99801, 0);
+  expect(run(c, st, log(REG, "AssetSet", { token: WHYPE }))[0].text).toContain("asset WHYPE");
+  expect(run(c, st, log(REG, "AssetDelisted", { token: WHYPE }))[0].text).toContain("delisted");
+  expect(run(c, st, log(REG, "AssetSet", { token: WHYPE }))[0].text).toContain("relisted");
   expect(st.delisted.asset).toEqual([]);
   expect(run(c, st, log(REG, "AdapterSet", { adapter: FACTORY, on: false }))[0].text).toContain("adapter");
   expect(run(c, st, log(REG, "AdapterSet", { adapter: FACTORY, on: true }))[0].text).toContain("relisted");
-  expect(run(c, st, log(REG, "VenueSet", { venue: VAULT, on: true }))[0].text).not.toContain("relisted");
-  expect(run(c, st, log(REG, "VenueSet", { venue: VAULT, on: false }))[0].text).toContain("removed");
-  expect(run(c, st, log(REG, "VenueSet", { venue: VAULT, on: true }))[0].text).toContain("relisted");
 });
 
 test("reporter rotation alerts only for our book (found by reporter or by the Safe as admin)", () => {
-  const c = ctx(), st = emptyState(46630, 0);
+  const c = ctx(), st = emptyState(99801, 0);
   expect(run(c, st, log(BOARD, "BookOpened", { id: BOOK, admin: SAFE, reporter: REPORTER, attestation: BOOK, rotationDelay: 86400 }))[0].severity).toBe("NOTE");
   expect(run(c, st, log(BOARD, "BookOpened", { id: OTHER_BOOK, admin: VAULT, reporter: VAULT, attestation: BOOK, rotationDelay: 86400 }))[0].severity).toBe("INFO");
   expect(st.books).toEqual([BOOK]);
@@ -128,42 +124,48 @@ test("reporter rotation alerts only for our book (found by reporter or by the Sa
 });
 
 test("vault outflows: small is info; large, unlisted or a burst needs a look", () => {
-  const c = ctx(), st = emptyState(46630, 0);
-  const small = run(c, st, log(VAULT, "Withdrawn", { token: USDG, to: SAFE, amount: 5_000_000_000n }, 100, 1000))[0];
+  const c = ctx(), st = emptyState(99801, 0);
+  const small = run(c, st, log(VAULT, "Withdrawn", { token: USDC, to: SAFE, amount: 5_000_000_000n }, 100, 1000))[0];
   expect(small.severity).toBe("INFO");
-  expect(small.text).toContain("5,000 USDG (about $5,000)");
-  const big = run(c, st, log(VAULT, "VenueFunded", { venue: FACTORY, token: TSLA, amount: 500n * 10n ** 18n }, 101, 5000))[0];
+  expect(small.text).toContain("5,000 USDC (about $5,000)");
+  const big = run(c, st, log(VAULT, "Withdrawn", { token: WHYPE, to: SAFE, amount: 500n * 10n ** 18n }, 101, 5000))[0];
   expect(big.severity).toBe("ACT");
   expect(big.text).toContain("$125,000");
   expect(big.text).toContain("Owners may always withdraw");
-  const unlisted = run(c, st, log(VAULT, "Withdrawn", { token: FEED, to: SAFE, amount: 1n }, 102, 9000))[0];
+  const unlisted = run(c, st, log(VAULT, "Withdrawn", { token: UNLISTED, to: SAFE, amount: 1n }, 102, 9000))[0];
   expect(unlisted.text).toContain("not on the listing");
-  const st2 = emptyState(46630, 0);
-  const sevs = [1, 2, 3].map((i) => run(c, st2, log(VAULT, "Withdrawn", { token: USDG, to: SAFE, amount: 1n }, 100 + i, 1000 + i))[0].severity);
+  const st2 = emptyState(99801, 0);
+  const sevs = [1, 2, 3].map((i) => run(c, st2, log(VAULT, "Withdrawn", { token: USDC, to: SAFE, amount: 1n }, 100 + i, 1000 + i))[0].severity);
   expect(sevs).toEqual(["INFO", "INFO", "ACT"]);
 });
 
-test("feed staleness: one alert, warn-only wording, info when the market is closed, one all-clear", () => {
-  const c = ctx(), st = emptyState(46630, 0);
-  const wed = Date.parse("2026-11-11T15:00:00Z") / 1000, sat = Date.parse("2026-11-14T15:00:00Z") / 1000;
-  expect(marketClosed(wed)).toBe(false);
-  expect(marketClosed(sat)).toBe(true);
-  const stale = checkFeeds(c, st, [{ token: TSLA, updatedAt: wed - 100_000, chainSaysStale: true }], wed);
-  expect(stale.length).toBe(1);
-  expect(stale[0].severity).toBe("ACT");
-  expect(stale[0].text).toContain("exits are unaffected; nothing to pause");
-  expect(stale[0].text).toContain("the registry agrees");
-  expect(checkFeeds(c, st, [{ token: TSLA, updatedAt: wed - 100_000 }], wed + 60)).toEqual([]);
-  const clear = checkFeeds(c, st, [{ token: TSLA, updatedAt: wed }], wed + 120);
-  expect(clear[0].text).toContain("fresh again");
-  const weekend = checkFeeds(c, emptyState(46630, 0), [{ token: TSLA, updatedAt: sat - 200_000, chainSaysStale: false }], sat);
-  expect(weekend[0].severity).toBe("INFO");
-  expect(weekend[0].text).toContain("still prices it");
-  expect(checkFeeds(c, st, [{ token: USDG, updatedAt: 0 }], wed)).toEqual([]); // fixed-price assets have no feed
+test("the retired venue events are no longer watched, the HyperCore binding is, and no Chainlink feed is read", () => {
+  for (const n of ["VenueAccountSet", "VenueFunded", "VenueQueued", "VenueSet"]) expect(EVENTS.some((e) => e.name === n)).toBe(false);
+  const c = ctx(), st = emptyState(99801, 0);
+  expect(run(c, st, log(VAULT, "HyperCoreAccountBound", { hlAccount: SAFE, registrar: REPORTER }))[0]).toMatchObject({ severity: "INFO", text: expect.stringContaining("no funds move") });
+  expect(run(c, st, log(VAULT, "HyperCoreAccountBound", { hlAccount: ZERO, registrar: ZERO }))[0].text).toContain("cleared");
+  expect(fs.readFileSync(path.join(import.meta.dir, "..", "watch.ts"), "utf8")).not.toContain("latestRoundData");
+});
+
+test("a priced asset is valued at the registry's own price; a failed read is a note, not an alert", async () => {
+  const dep = { chainId: 99801, addresses: { AgentRegistry: REG }, blocks: { AgentRegistry: 100 } };
+  const cfg = { ...DEFAULTS, bookAdmins: [SAFE], outflowUsd: 100_000, burstCount: 5, burstSecs: 3600, chunkBlocks: 1000, confirmations: 2 };
+  const sel = (sig: string) => keccak256(sig).slice(0, 10);
+  const views: Record<string, string> = { [`${REG}:${sel("owner()")}`]: "0x" + w(SAFE), [`${REG}:${sel("pendingOwner()")}`]: "0x" + w(ZERO) };
+  const priced = { ...views, [`${REG}:${sel("priceUsd18(address)")}${w(WHYPE)}`]: "0x" + w(3n * 10n ** 19n) }; // 30 USD, 18 decimals
+  const mk = (failPrice: boolean) => recorded([], failPrice ? views : priced, 102, 1000);
+  const c1 = ctx();
+  const ok = await runPass(mk(false), c1, emptyState(99801, 99), dep, cfg, {});
+  expect(c1.priceUsd[WHYPE]).toBe(30);
+  expect(ok.alerts).toEqual([]);
+  const c2 = ctx();
+  const bad = await runPass(mk(true), c2, emptyState(99801, 99), dep, cfg, {});
+  expect(bad.alerts).toEqual([]);
+  expect(bad.notes.some((n) => n.includes("WHYPE price read failed"))).toBe(true);
 });
 
 test("relayer allowance ceiling: once per UTC day, nothing below the ceiling", () => {
-  const st = emptyState(46630, 0);
+  const st = emptyState(99801, 0);
   const m = (used: number) => `# HELP x\nrelayer_allowance_gas_used{window="day"} ${used}\nrelayer_allowance_gas_ceiling 30000000\n`;
   const t = Date.parse("2026-11-12T10:00:00Z") / 1000;
   expect(checkRelayer(st, m(29_999_999), t)).toEqual([]);
@@ -174,7 +176,7 @@ test("relayer allowance ceiling: once per UTC day, nothing below the ceiling", (
 });
 
 test("enclave health digest: first seen is info, a change needs a look, unreachable alerts once then clears", () => {
-  const st = emptyState(46630, 0), now = "2026-11-12T00:00:00Z";
+  const st = emptyState(99801, 0), now = "2026-11-12T00:00:00Z";
   expect(checkHealth(st, { ok: true, version: "1", composeHash: "aa" }, now)[0].severity).toBe("INFO");
   expect(checkHealth(st, { ok: true, version: "1", composeHash: "aa" }, now)).toEqual([]);
   const ch = checkHealth(st, { ok: true, version: "2", composeHash: "bb" }, now);
@@ -203,19 +205,19 @@ function recorded(logs: RawLog[], calls: Record<string, string>, head: number, n
 }
 
 test("a pass finds vaults from the factory in the same chunk, and a restart from the state does not re-alert", async () => {
-  const dep = { chainId: 46630, addresses: { AgentRegistry: REG, SubscriptionRouter: ROUTER, ReceiptBoard: BOARD, AgentVaultFactory: FACTORY }, blocks: { AgentRegistry: 100 } };
+  const dep = { chainId: 99801, addresses: { AgentRegistry: REG, SubscriptionRouter: ROUTER, ReceiptBoard: BOARD, AgentVaultFactory: FACTORY }, blocks: { AgentRegistry: 100 } };
   const cfg = { ...DEFAULTS, chunkBlocks: 50 };
   const logs = [
     log(REG, "OwnershipTransferred", { previousOwner: ZERO, newOwner: SAFE }, 100),
     log(FACTORY, "VaultOpened", { vault: VAULT, owner: SAFE, salt: BOOK }, 120),
-    log(VAULT, "Withdrawn", { token: USDG, to: SAFE, amount: 200_000_000_000n }, 121),
+    log(VAULT, "Withdrawn", { token: USDC, to: SAFE, amount: 200_000_000_000n }, 121),
     log(REG, "AdapterQueued", { adapter: FACTORY, eta: 1 }, 180),
   ];
   const owner = "0x" + w(SAFE), pending = "0x" + w(REPORTER);
   const calls = { [`${REG}:0x8da5cb5b`]: owner, [`${REG}:0xe30c3978`]: "0x" + w(ZERO), [`${ROUTER}:0x8da5cb5b`]: owner, [`${ROUTER}:0xe30c3978`]: pending };
   const src = recorded(logs, calls, 200, 2_000_000_000);
-  const c = makeCtx(46630, dep, { assets: [{ ...ctx().assets[USDG] }] }, cfg);
-  const st = emptyState(46630, 99);
+  const c = makeCtx(99801, dep, { assets: [{ ...ctx().assets[USDC] }] }, cfg);
+  const st = emptyState(99801, 99);
   const r = await runPass(src, c, st, dep, cfg, {});
   expect(st.vaults).toEqual([VAULT]);
   expect(r.counts).toEqual({ OwnershipTransferred: 1, VaultOpened: 1, Withdrawn: 1, AdapterQueued: 1 });
@@ -230,12 +232,15 @@ test("a pass finds vaults from the factory in the same chunk, and a restart from
 
 test("the recorded testnet 46630 logs replay to the same counts as the first live run", async () => {
   const rec = unpackRecording(fs.readFileSync(path.join(FX, "testnet-46630.json"), "utf8"));
-  const { dep, listing } = loadChainFiles(46630);
+  // the Robinhood Chain testnet deployment and listing this recording was taken against (kept with it as fixtures)
+  const dep = JSON.parse(fs.readFileSync(path.join(FX, "testnet-46630.deployment.json"), "utf8"));
+  const listing = JSON.parse(fs.readFileSync(path.join(FX, "testnet-46630.listing.json"), "utf8"));
   const cfg = { ...loadConfig(path.join(import.meta.dir, "..", "config.example.json"), {}) };
   const src = recorded(rec.logs, rec.calls, rec.head, rec.now);
-  const st = emptyState(46630, Math.min(...Object.values(dep.blocks)) - 1);
+  const st = emptyState(99801, Math.min(...Object.values(dep.blocks)) - 1);
   const r = await runPass(src, makeCtx(46630, dep, listing, cfg), st, dep, cfg, { to: rec.to });
-  expect(r.counts).toEqual(rec.counts);
+  const { VenueAccountSet: _a, VenueQueued: _b, VenueSet: _c, ...watched } = rec.counts; // retired events, no longer watched
+  expect(r.counts).toEqual(watched);
   expect(st.vaults.length).toBe(rec.vaults);
   expect(rec.counts.Withdrawn).toBe(6);
   expect(unpackRecording(packRecording(rec))).toEqual(rec);

@@ -7,11 +7,17 @@ import { rootFromSignature, deriveMaster, DERIVE_MESSAGE } from "../../sdk/src/d
 import { withdrawTypedData, revokeTypedData } from "../../sdk/src/vault";
 import { withdraw3TypedData } from "../../sdk/src/venues/hyperliquid";
 import { sendAssetTypedData } from "../../web/src/wiring/exit-hl";
-import { arcusWithdrawTypedData, splitSig } from "../../sdk/src/venues/arcus";
 import { brand } from "../../sdk/src/brands/active";
 import { privateKeyToAccount } from "../../sdk/node_modules/viem/accounts/index";
 
 type Hex = `0x${string}`;
+/** A 65-byte signature as r, s and v (27 or 28), the shape Hyperliquid's /exchange takes. */
+function splitSig(sig: Hex): { r: Hex; s: Hex; v: Hex } {
+  if (!/^0x[0-9a-fA-F]{130}$/.test(sig)) throw new Error("signature must be 65 bytes");
+  let v = parseInt(sig.slice(130, 132), 16);
+  if (v < 27) v += 27;
+  return { r: `0x${sig.slice(2, 66)}`, s: `0x${sig.slice(66, 130)}`, v: `0x${v.toString(16)}` };
+}
 const fail = (code: string): never => { process.stdout.write(JSON.stringify({ error: code }) + "\n"); process.exit(2); };
 const isAddr = (s: unknown): s is Hex => typeof s === "string" && /^0x[0-9a-fA-F]{40}$/.test(s);
 const big = (v: unknown, what: string): bigint => {
@@ -77,18 +83,9 @@ async function main() {
       const s = splitSig(await a.signTypedData(built.typedData as any));
       return out({ signer: a.address, body: { action: built.action, nonce: built.action.nonce, signature: { r: s.r, s: s.s, v: parseInt(s.v, 16) } } });
     }
-    case "arcus": {
-      const p = req.params ?? {};
-      if (!isAddr(p.bridgeVault) || typeof p.nonce !== "string") fail("bad_args");
-      const a = account(req.index, req.expect);
-      const td = arcusWithdrawTypedData({ chainId: idx(p.chainId) as 4663 | 46630, bridgeVault: p.bridgeVault, ethereumAddress: a.address,
-        accountIndex: idx(p.accountIndex), amount: big(p.amount, "amount"), nonce: p.nonce });
-      const s = splitSig(await a.signTypedData(td as any));
-      return out({ signer: a.address, body: { ethereumAddress: a.address, accountIndex: td.message.accountIndex, amount: td.message.amount.toString(), nonce: p.nonce, signature: s } });
-    }
     case "tx": {
-      // A plain legacy (EIP-155) transaction from the master itself: used for direct withdraw/revoke, the Lighter L1
-      // request and the final sweep of the master's own balance. Only the caller's fields, nothing added.
+      // A plain legacy (EIP-155) transaction from the master itself: used for direct withdraw/revoke and the
+      // final sweep of the master's own balance. Only the caller's fields, nothing added.
       const t = req.tx ?? {};
       if (!isAddr(t.to) || typeof t.data !== "string" || !/^0x([0-9a-fA-F]{2})*$/.test(t.data)) fail("bad_tx");
       const a = account(req.index, req.expect);

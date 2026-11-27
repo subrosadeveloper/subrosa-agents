@@ -10,17 +10,14 @@ export function Agents({ state }: { state: AppState }) {
   const closed = state.region === "closed";
   const act = useActions();
   const [msg, setMsg] = useState<string | null>(null);
-  const approve = (name: string) => () => { setMsg(null); act?.approve(name === "Arcus" ? "arcus" : "hl", 0).catch((e) => setMsg(errorText(e))); };
-  const venues: { name: "Hyperliquid (trade.xyz)" | "Arcus"; can: string; cannot: string }[] = [
+  const approve = () => () => { setMsg(null); act?.approve("hl", 0).catch((e) => setMsg(errorText(e))); };
+  // W1 has one venue: Hyperliquid perps and HIP-3 markets (trade.xyz, Markets by Kinetiq), reached through the Hyperliquid
+  // API (D46). The agent key signs only HL_AGENT_ACTIONS: order, cancel, cancelByCloid and updateLeverage (D51).
+  const venues: { name: "Hyperliquid"; can: string; cannot: string }[] = [
     {
-      name: "Hyperliquid (trade.xyz)",
-      can: `Place, change and cancel orders; set leverage and isolated margin (${HL_AGENT_ACTIONS.length} order actions).`,
-      cannot: `Withdraw, send, transfer or approve anything (${HL_USER_ONLY_ACTIONS.length} actions only you can sign).`,
-    },
-    {
-      name: "Arcus",
-      can: "Trade on one sub-account only (scoped 0 to 9, never all).",
-      cannot: "Move funds out of your vault or pick another sub-account. Treat withdrawals from the scoped sub-account as possible and fund only that one.",
+      name: "Hyperliquid",
+      can: `Place and cancel orders on Hyperliquid perps and HIP-3 markets, and set leverage (${HL_AGENT_ACTIONS.length} order actions).`,
+      cannot: `Withdraw or send funds out of your account, or approve other keys (${HL_USER_ONLY_ACTIONS.length} actions only you can sign). Our signer also refuses moving funds between your own Hyperliquid balances and staking.`,
     },
   ];
   return (
@@ -47,10 +44,10 @@ export function Agents({ state }: { state: AppState }) {
                 : "No key approved yet. A new key will expire 30 days after you approve it."}
             </p>
             {renew
-              ? <button className="btn" disabled={closed} onClick={approve(v.name)}>Approve a new key</button>
+              ? <button className="btn" disabled={closed} onClick={approve()}>Approve a new key</button>
               : approved
                 ? <p className="muted">A key is active. Approve a new one after it expires.</p>
-                : <button className="btn" disabled={closed} onClick={approve(v.name)}>Approve key</button>}
+                : <button className="btn" disabled={closed} onClick={approve()}>Approve key</button>}
           </article>
         );
       })}

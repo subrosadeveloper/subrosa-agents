@@ -36,10 +36,18 @@ describe("ER-1 web exit reads every Hyperliquid dex", () => {
     const m = w.ms[0].address.toLowerCase();
     const v = venue({ "": { [m]: { withdrawable: "0.0", accountValue: "0.0" } }, xyz: { [m]: { withdrawable: "500.0", accountValue: "500.0" } } });
     const steps = finals(await collect(exitAll(w.ms.slice(0, 1), opts({ deps: w.deps(v.deps) }))));
-    expect(v.calls).toEqual(["read:xyz", "send:xyz->main:500.0", "read:main", "withdraw3:500"]);
+    expect(v.calls).toEqual(["read:xyz", "send:xyz->main:500.0", "read:mkts", "read:main", "withdraw3:500"]);
     expect(steps.find((s) => s.id.startsWith("move:xyz"))?.status).toBe("ok");
     expect(steps.find((s) => s.id.startsWith("hl:"))?.status).toBe("ok");
     expect(Number(v.book.xyz[m].withdrawable) + Number(v.book[""][m].withdrawable)).toBe(0);
+  });
+  it("D59: 70 USDC on the Kinetiq dex mkts is moved to main and withdrawn too", async () => {
+    const w = await world();
+    const m = w.ms[0].address.toLowerCase();
+    const v = venue({ "": { [m]: { withdrawable: "0.0", accountValue: "0.0" } }, mkts: { [m]: { withdrawable: "70.0", accountValue: "70.0" } } });
+    const steps = finals(await collect(exitAll(w.ms.slice(0, 1), opts({ deps: w.deps(v.deps) }))));
+    expect(v.calls).toEqual(["read:xyz", "read:mkts", "send:mkts->main:70.0", "read:main", "withdraw3:70"]);
+    expect(steps.find((s) => s.id.startsWith("move:mkts"))).toMatchObject({ status: "ok", label: expect.stringContaining("Markets by Kinetiq") });
   });
   it("open positions on xyz: a failed 'free the margin' step with the held amount", async () => {
     const w = await world();
@@ -84,7 +92,7 @@ describe("ER-1 sendAsset is signed by the master, to the master", () => {
       const b = JSON.parse(String((init as RequestInit).body));
       if (String(u).endsWith("/info")) {
         const moved = posts.some((p) => p.action.type === "sendAsset");
-        const free = (b.dex === "xyz") !== moved ? "500.0" : "0.0";
+        const free = b.dex && b.dex !== "xyz" ? "0.0" : (b.dex === "xyz") !== moved ? "500.0" : "0.0"; // other dexes are empty
         return new Response(JSON.stringify({ withdrawable: free, marginSummary: { accountValue: free } }), { status: 200 });
       }
       posts.push(b);

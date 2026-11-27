@@ -5,7 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import type { Address } from "viem";
 import type { AppState, Account, VenueKey } from "../types";
 import { ActionsContext, type Actions } from "./actions";
-import { approveArcus, approveHl, setMandate } from "./approvals";
+import { approveHl, setMandate } from "./approvals";
 import { ApiError, enclaveCall } from "./auth";
 import { contractsFor, tokensFor } from "./contracts";
 import { service } from "./env";
@@ -106,7 +106,7 @@ export function LiveProvider({ children, render }: { children?: ReactNode; rende
     async approve(venue, i) {
       const m = currentMasters()[i];
       if (!m) throw new Error("Sign the message on the Connect page before this.");
-      try { if (venue === "hl") await approveHl(m); else await approveArcus(m, i); }
+      try { if (venue !== "hl") throw new Error("Only Hyperliquid keys can be approved."); await approveHl(m); }
       catch (e) {
         // a refusal for capacity is a state of the service, said in plain words on the page
         const st = e instanceof ApiError ? serviceStateOf(e.status, e.code) : null;

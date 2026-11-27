@@ -1,8 +1,10 @@
 // RC21 (r1-web_exit-03): vault discovery pages eth_getLogs from the factory deploy block in bounded chunks, with
-// backoff, and never sends one 0..latest query. The public RPC refuses any address-filtered range over 10M blocks.
+// backoff, and never sends one 0..latest query. Public RPCs refuse address-filtered ranges over 10M blocks, which
+// Elysium (about 150 ms blocks) passes within weeks.
 import { afterEach, describe, expect, it } from "vitest";
 import type { Address, PublicClient } from "viem";
 import * as factory from "../../src/wiring/factory";
+import { pickDeployBlock } from "../../src/wiring/contracts";
 const { _setClientForTests, vaultsOf } = factory;
 import json from "../../src/generated/contracts.json";
 
@@ -12,7 +14,7 @@ const DEPLOY = BigInt((json as unknown as Record<string, { blocks: Record<string
 
 afterEach(() => { _setClientForTests(null); (factory as { _resetVaultScanForTests?: () => void })._resetVaultScanForTests?.(); });
 
-/** A chain whose RPC refuses ranges above `cap` (like rpc.mainnet.chain.robinhood.com) and fails `flaky` calls with 429. */
+/** A chain whose RPC refuses ranges above `cap` (as public RPCs do) and fails `flaky` calls with 429. */
 function cappedRpc(o: { latest: bigint; cap: bigint; vaultAt: bigint; flaky?: number }) {
   const calls: { from: bigint; to: bigint }[] = [];
   let flaky = o.flaky ?? 0, latest = o.latest;
@@ -29,6 +31,17 @@ function cappedRpc(o: { latest: bigint; cap: bigint; vaultAt: bigint; flaky?: nu
   return { client: c as unknown as PublicClient, calls, setLatest: (n: bigint) => { latest = n; } };
 }
 
+describe("deploy block: never 0 on a real chain", () => {
+  it("uses the recorded block; 31337 alone may start at 0; Elysium without a record is refused", () => {
+    expect(pickDeployBlock({ blocks: { AgentVaultFactory: 11_810_000 } }, 99901, "AgentVaultFactory")).toBe(11_810_000n);
+    expect(pickDeployBlock({}, 31337, "AgentVaultFactory")).toBe(0n);
+    for (const id of [99901, 99801]) {
+      expect(() => pickDeployBlock({}, id, "AgentVaultFactory")).toThrow(/no deploy block.*refusing to scan from block 0/);
+      expect(() => pickDeployBlock({ blocks: { AgentVaultFactory: 0 } }, id, "AgentVaultFactory")).toThrow(/refusing/);
+    }
+  });
+});
+
 describe("RC21 vault-discovery.chunked", () => {
   it("finds a vault on a 112M-block chain whose RPC caps ranges at 10M", async () => {
     const r = cappedRpc({ latest: 112_226_275n, cap: 10_000_000n, vaultAt: 109_550_000n });
@@ -44,12 +57,12 @@ describe("RC21 vault-discovery.chunked", () => {
     expect(await vaultsOf(31337, OWNER)).toEqual([VAULT]);
   });
   it("backs off and retries a rate-limited call", async () => {
-    const r = cappedRpc({ latest: 3_000_000n, cap: 10_000_000n, vaultAt: 5n, flaky: 2 });
+    const r = cappedRpc({ latest: 3_000_000n, cap: 10_000_000n, vaultAt: DEPLOY + 5n, flaky: 2 });
     _setClientForTests(r.client);
     expect(await vaultsOf(31337, OWNER)).toEqual([VAULT]);
   });
   it("a later lookup scans only the new blocks", async () => {
-    const r = cappedRpc({ latest: 30_000_000n, cap: 10_000_000n, vaultAt: 7n });
+    const r = cappedRpc({ latest: 30_000_000n, cap: 10_000_000n, vaultAt: DEPLOY + 7n });
     _setClientForTests(r.client);
     await vaultsOf(31337, OWNER);
     const first = r.calls.length;

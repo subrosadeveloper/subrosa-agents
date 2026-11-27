@@ -7,9 +7,9 @@ export const MAX_GROSS_USD = brand.policy.maxGrossUsd; // 25,000 (D7)
 export function checkLimit(name: "order" | "gross", raw: string): string | null {
   const v = Number(raw);
   if (raw.trim() === "" || !Number.isFinite(v)) return "Enter a number.";
-  if (v < MIN_ORDER_USD) return `The minimum is ${MIN_ORDER_USD} USDG.`;
+  if (v < MIN_ORDER_USD) return `The minimum is ${MIN_ORDER_USD} USDC.`;
   const max = name === "order" ? MAX_ORDER_USD : MAX_GROSS_USD;
-  if (v > max) return `The launch cap is ${max.toLocaleString("en-US")} USDG.`;
+  if (v > max) return `The launch cap is ${max.toLocaleString("en-US")} USDC.`;
   return null;
 }
 

@@ -2,12 +2,12 @@
 // freshly reverted fork). One test wallet per pass; later clips reach their starting state off camera.
 import { expect, test, type Page } from "@playwright/test";
 import { Clip, sleep, type Kind } from "./director";
-import { depositData, ensureVault, fundUser, newUser, predictedVault, publishStatement, USDG } from "./chain";
+import { depositData, ensureVault, fundUser, newUser, predictedVault, publishStatement, USDC } from "./chain";
 
 test.describe.configure({ mode: "serial" });
 
 const user = newUser();
-const DEPOSIT = 1_000_000_000n; // 1,000 USDG (6 decimals)
+const DEPOSIT = 1_000_000_000n; // 1,000 USDC (6 decimals)
 let vault = "";
 const kind = (): Kind => (test.info().project.name === "phone" ? "phone" : "desktop");
 const nav = (c: Clip, name: string) => c.page.getByRole("navigation", { name: "Main" }).getByRole("link", { name, exact: true });
@@ -54,7 +54,7 @@ test("01-connect", async ({ browser }) => {
 });
 
 test("02-open-and-deposit", async ({ browser }) => {
-  const c = new Clip("02-open-and-deposit", kind(), user, "Open a vault and deposit", "Account 1 shows its vault address before the vault exists; the wallet sends 1,000 test USDG there, then the relayer opens the funded vault (no gas for the user).");
+  const c = new Clip("02-open-and-deposit", kind(), user, "Open a vault and deposit", "Account 1 shows its vault address before the vault exists; the wallet sends 1,000 test USDC there, then the relayer opens the funded vault (no gas for the user).");
   await c.open(browser);
   await quickConnect(c);
   await c.click(nav(c, "Accounts"), 200);
@@ -66,21 +66,21 @@ test("02-open-and-deposit", async ({ browser }) => {
   await c.click(nav(c, "Funding"));
   await c.caption("The funding guide suggests a private route. Here: the direct deposit.", 1800);
   await c.click(c.page.getByLabel("Show me the less private direct deposit"), 1200);
-  await c.caption("Deposit first: the wallet sends 1,000 USDG to account 1's vault address.", 600);
-  await c.txLabel(`Send 1,000 USDG to ${short(vault)}`);
-  const sent = c.page.evaluate(([to, data]) => (window as unknown as { ethereum: { request: (a: unknown) => Promise<string> } }).ethereum.request({ method: "eth_sendTransaction", params: [{ to, data }] }), [USDG, depositData(vault as `0x${string}`, DEPOSIT)]);
+  await c.caption("Deposit first: the wallet sends 1,000 USDC to account 1's vault address.", 600);
+  await c.txLabel(`Send 1,000 USDC to ${short(vault)}`);
+  const sent = c.page.evaluate(([to, data]) => (window as unknown as { ethereum: { request: (a: unknown) => Promise<string> } }).ethereum.request({ method: "eth_sendTransaction", params: [{ to, data }] }), [USDC, depositData(vault as `0x${string}`, DEPOSIT)]);
   await c.confirmWallet(2000);
   await sent;
   await c.click(nav(c, "Accounts"), 200);
-  await waitFor(c, async (p) => (await p.getByText(/1000 USDG/).count()) > 0, "deposit on the Accounts page");
+  await waitFor(c, async (p) => (await p.getByText(/1000 USDC/).count()) > 0, "deposit on the Accounts page");
   const openBtn = c.page.getByRole("button", { name: "Open with the relayer" });
   await c.scrollTo(openBtn);
   await c.caption("The deposit has arrived. Account 1 signs to open its vault; the relayer pays the gas.", 600);
   await c.click(openBtn, 400);
   await expect(c.page.getByRole("status").filter({ hasText: "The vault is open." })).toBeVisible({ timeout: 60_000 });
   await waitFor(c, async (p) => (await p.getByText("Vault address", { exact: true }).count()) > 0, "vault opened on the Accounts page");
-  await c.scrollTo(c.page.getByText(/1000 USDG/));
-  await c.caption("The vault is open and holds 1,000 USDG, read from the chain.", 2800);
+  await c.scrollTo(c.page.getByText(/1000 USDC/));
+  await c.caption("The vault is open and holds 1,000 USDC, read from the chain.", 2800);
   await c.caption(null);
   await c.done();
 });
@@ -138,9 +138,9 @@ test("05-brake-and-exit", async ({ browser }) => {
   await c.offCamera(() => ensureVault(user, DEPOSIT));
   await quickConnect(c);
   await c.click(nav(c, "Accounts"), 200);
-  await waitFor(c, async (p) => (await p.getByText(/1000 USDG/).count()) > 0, "balance before exit");
+  await waitFor(c, async (p) => (await p.getByText(/1000 USDC/).count()) > 0, "balance before exit");
   await c.begin();
-  await c.caption("1,000 USDG in the vault. Time to leave.", 2000);
+  await c.caption("1,000 USDC in the vault. Time to leave.", 2000);
   await c.click(c.page.getByRole("link", { name: "Exit and revoke" }).first());
   await c.caption("Exit works in every region and every state.", 1800);
   await c.type(c.page.getByLabel("Send everything to this address"), user.address);
@@ -153,7 +153,7 @@ test("05-brake-and-exit", async ({ browser }) => {
   await c.scrollTo(prog);
   await c.caption("Vault withdrawn, brake on, nothing left on the venue.", 3200);
   await c.click(nav(c, "Accounts"), 200);
-  await waitFor(c, async (p) => (await p.getByText(/1000 USDG/).count()) === 0, "vault empty");
+  await waitFor(c, async (p) => (await p.getByText(/1000 USDC/).count()) === 0, "vault empty");
   await c.caption("The vault is empty. The funds are back in the wallet.", 2600);
   await c.caption(null);
   await c.done();

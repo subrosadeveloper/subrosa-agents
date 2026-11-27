@@ -1,12 +1,12 @@
 #!/bin/bash
-# Records the demo videos: the real web app (production build) against a local fork of Robinhood Chain, desktop and
+# Records the demo videos: the real web app (production build) against a local fork of Elysium, desktop and
 # phone, with captions and a stand-in wallet confirm sheet. One command:
 #   /bin/bash scripts/videos/record.sh [--only REGEX] [--fresh-fork] [--out DIR]
 #     --only REGEX   record only the clips whose name matches (e.g. 03-approve)
 #     --fresh-fork   make a new copy of mainnet first (default: reuse the saved one in ~/.subrosa/videos)
 #     --out DIR      where the mp4s go (default: <Subrosa>/docs/videos, outside the repo)
-# The copy: scripts/fork/run.sh forks 4663 at the latest block (chain id 31337), deploys and lists everything and runs
-# every step; its anvil saves its own accounts (our contracts and actors) on exit. Each recording forks 4663 again at the
+# The copy: scripts/fork/run.sh forks Elysium 99901 at the latest block (chain id 31337), deploys and lists everything and runs
+# every step; its anvil saves its own accounts (our contracts and actors) on exit. Each recording forks 99901 again at the
 # latest block and loads that saved state on top: a fresh fork, because the public RPC keeps recent state only and an
 # old fork can no longer load a new address.
 # Safety: chain 31337 on 127.0.0.1 only (need_fork), throwaway test keys made in memory, no real funds. The enclave
@@ -40,7 +40,7 @@ on_exit() {
 }
 trap on_exit EXIT
 
-# 1) the chain: a fresh fork of 4663 (chain id 31337) with the saved deployment loaded on top
+# 1) the chain: a fresh fork of Elysium 99901 (chain id 31337) with the saved deployment loaded on top
 SAVED="$WORK/chain"
 if [ "$FRESH" = 1 ] || [ ! -f "$SAVED/state.json" ] || [ ! -f "$SAVED/env.sh" ]; then
   anvil_alive && die "a fork is already running from $SUBROSA_FORK_OUT (pid $(cat "$PID_FILE")): stop it with SUBROSA_FORK_OUT=$SUBROSA_FORK_OUT scripts/fork/down.sh"
@@ -59,7 +59,7 @@ CHAIN_PID=$!
 RPC="http://127.0.0.1:$P_RPC"
 i=0; while ! "$CAST" chain-id --rpc-url "$RPC" >/dev/null 2>&1; do i=$((i + 1)); [ $i -lt 120 ] || die "anvil did not start"; sleep 0.5; done
 need_fork "$RPC"
-[ "$("$CAST" codesize "$USDG" --rpc-url "$RPC")" != 0 ] || die "saved state has no USDG code"
+[ "$("$CAST" codesize "$USDC" --rpc-url "$RPC")" != 0 ] || die "saved state has no USDC code"
 "$CAST" rpc evm_snapshot --rpc-url "$RPC" | tr -d '"' > "$WORK/base.snap"
 "$BUN" "$HERE/profile.ts" "$SAVED/deployments.json" "$("$CAST" block-number --rpc-url "$RPC")" "$RUN/contracts.json"
 FACTORY="$("$JQ" -r '."31337".addresses.AgentVaultFactory' "$RUN/contracts.json")"
@@ -84,7 +84,7 @@ pass() { # pass <desktop|phone>
   "$CAST" rpc evm_revert "$(cat "$WORK/base.snap")" --rpc-url "$RPC" >/dev/null
   "$CAST" rpc evm_snapshot --rpc-url "$RPC" | tr -d '"' > "$WORK/base.snap"
   rm -rf "$RUN/state" "$RUN/enclave"; mkdir -p "$RUN/state" "$RUN/enclave"
-  RELAYER_CORS_ORIGINS="$H:$P_WEB" "$BUN" "$ROOT/scripts/fork/relayer.ts" "$P_REL" "$RPC" "$FACTORY" "$USDG" > "$RUN/logs/relayer-$kind.log" 2>&1 &
+  RELAYER_CORS_ORIGINS="$H:$P_WEB" "$BUN" "$ROOT/scripts/fork/relayer.ts" "$P_REL" "$RPC" "$FACTORY" "$USDC" > "$RUN/logs/relayer-$kind.log" 2>&1 &
   PIDS="$PIDS $!"
   local i=0; while [ ! -s "$RUN/logs/relayer-$kind.log" ]; do i=$((i + 1)); [ $i -lt 60 ] || die "relayer did not start"; sleep 0.5; done
   relayer_addr="$(head -1 "$RUN/logs/relayer-$kind.log")"

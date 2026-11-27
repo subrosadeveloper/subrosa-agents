@@ -20,8 +20,9 @@ export async function ownerNonce(chainId: number, owner: Address): Promise<bigin
   return (await publicClient().readContract({ address: factory, abi: FACTORY_ABI, functionName: "nonces", args: [owner] })) as bigint;
 }
 
-// Vault discovery pages eth_getLogs from the factory's deploy block (contracts.json) in bounded windows. The public
-// chain RPC refuses address-filtered ranges over 10M blocks, so one 0..latest query never works on 4663. A refused
+// Vault discovery pages eth_getLogs from the factory's deploy block (contracts.json) in bounded windows. Elysium makes
+// about 6 to 7 blocks a second (elysium-facts 1.5) and public RPCs refuse wide address-filtered ranges, so one
+// 0..latest query is never sent. A refused
 // range halves the window; any other error backs off and retries. Progress is kept per owner, so the 30 s refresh and
 // the exit scan only the blocks they have not seen.
 const VAULT_OPENED = parseAbiItem("event VaultOpened(address indexed vault, address indexed owner, bytes32 salt)");
@@ -61,7 +62,7 @@ export async function tokenBalance(token: Address, vault: Address): Promise<bigi
   return (await publicClient().readContract({ address: token, abi: ERC20, functionName: "balanceOf", args: [vault] })) as bigint;
 }
 
-// todo 29 gap 4: each token's decimals come from its own decimals() on chain (TSLA has 18, USDG 6), read once per token.
+// todo 29 gap 4: each token's decimals come from its own decimals() on chain (USDC has 6, most others 18), read once per token.
 const decimalsCache = new Map<string, number>();
 export async function tokenDecimals(token: Address): Promise<number> {
   const k = token.toLowerCase();

@@ -12,7 +12,7 @@ import { getWallet } from "./wallet";
 
 export interface Master { readonly index: number; readonly address: Address }
 
-/** Strategy-account slots derived from one signature (Arcus sub-account indexes run 0-9). */
+/** Strategy-account slots derived from one signature (indexes 0-9). */
 export const ACCOUNT_SLOTS = 10;
 
 let root: Hex | null = null;

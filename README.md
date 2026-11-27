@@ -1,11 +1,11 @@
 # Subrosa
 
-Private AI agents for tokenized stocks and RWA perps. Built for Robinhood Chain (chain ID 4663, testnet 46630) and
-Hyperliquid HIP-3 markets. You write a plain-language mandate, a template parser turns it into rules, and an agent
+Private AI agents for stock and RWA perps. Built for Elysium (Kinetiq's chain on HyperEVM, chain ID 99901, testnet
+99801; gas is HYPE, the vault holds USDC) and Hyperliquid perps and HIP-3 markets. You write a plain-language mandate, a template parser turns it into rules, and an agent
 key trades inside those rules. The agent can never withdraw: only the owner can take funds out, at any time.
 
-Status: pre-launch. Nothing is deployed to Robinhood Chain mainnet (4663) yet. Contracts, services and the web app are
-tested locally and on forks.
+Status: pre-launch. Not deployed to Elysium (99901) and not audited. Contracts, services and the web app are tested
+locally and on forks.
 
 ## Layout
 
@@ -24,11 +24,10 @@ scripts/     deploy/ (owner scripts) and exit/ (take everything out with no webs
 | AgentVault | `contracts/src/AgentVault.sol` | One vault per owner and strategy. The agent key can only swap listed assets within caps and fund the owner's own venue account. The owner withdraws anything at any time. |
 | AgentVaultFactory | `contracts/src/AgentVaultFactory.sol` | Deterministic vaults and owner-signed actions any relayer can submit. |
 | AgentRegistry | `contracts/src/AgentRegistry.sol` | Listed assets, price feeds, adapters and venues. Adding waits out a timelock; removing is instant. |
-| SubscriptionRouter | `contracts/src/SubscriptionRouter.sol` | Flat plans paid in USDG, split 80/10/5/5 in the same call. Keyed by an opaque account tag. |
+| SubscriptionRouter | `contracts/src/SubscriptionRouter.sol` | Flat plans paid in USDC, split 80/10/5/5 in the same call. Keyed by an opaque account tag. |
 | ReceiptBoard | `contracts/src/ReceiptBoard.sol` | One commitment per epoch from the attested reporter key; each holder can check their own statement. |
 | Adapters | `contracts/src/adapters/` | Uniswap v3, Uniswap v4, 0x and LI.FI swap adapters. |
-| Gateways | `contracts/src/gateways/` | Arcus and Lighter venue gateways (see SECURITY.md before listing either). |
-| SDK | `sdk/src/` | Account derivation, policy, receipts, geofence, Hyperliquid and Arcus helpers. |
+| SDK | `sdk/src/` | Account derivation, policy, receipts, geofence, Hyperliquid helpers. |
 | Enclave | `app/src/enclave/` | Runs mandates and holds agent keys; developed against the dstack simulator. |
 | Relayer | `app/src/relayer/` | Submits owner-signed calls so a fresh account needs no gas of its own. Exit calls are never gated. |
 | Statements | `app/src/statements/` | Builds and verifies the per-epoch statements. |
@@ -40,15 +39,17 @@ scripts/     deploy/ (owner scripts) and exit/ (take everything out with no webs
 
 ## Trust model
 
-Four layers, strongest first. Each one is useful even if the ones below it fail.
+Layers, strongest first. Each one is useful even if the ones below it fail.
 
 1. Your wallet. It derives the accounts, approves and revokes agents and withdraws. Nothing is gated on anyone else,
-   and the exit has no pause, no registry check and no delay.
-2. Your vault on Robinhood Chain. The agent can swap only assets and routers on the registry list, within your
-   per-trade and per-day caps, at no worse than the oracle price minus your slippage bound. It cannot withdraw, pick a
-   destination or raise its own limits. Registry additions wait out a timelock; removals are instant.
-3. Venue rules. Agent keys on the venues are meant to be trade-only. Not every venue rule is proven yet; the open items
-   are listed in SECURITY.md.
+   and the exit has no pause, no registry check and no delay of ours. Moving funds from Elysium back to HyperEVM over
+   the canonical bridge takes about 24 hours; that is the bridge's challenge period, not a Subrosa step.
+2. Hyperliquid's own agent limits. W1 trades Hyperliquid perps and HIP-3 markets with a Hyperliquid agent key. The
+   protocol does not let an agent key withdraw or send funds out of your account. It can move funds between your own
+   Hyperliquid balances and stake; our signer refuses both. Margin there is funded by you, directly.
+3. Your vault on Elysium. It holds USDC within your per-trade and per-day caps. The agent cannot withdraw, pick a
+   destination or raise its own limits. Registry additions wait out a timelock; removals are instant. Vault swaps stay
+   off until an on-chain price source exists on Elysium.
 4. The enclave. It protects the strategy and keys from a remote or dishonest operator. It does not protect against
    someone with physical access to the server, so safety does not rest on it.
 
@@ -76,22 +77,16 @@ See SECURITY.md for what each key can and cannot do and for the accepted risks.
 | Enclave on the dstack simulator (build, attest check, smoke) | see "Run the enclave on the simulator" |
 | Every transaction on a local mainnet fork (report + "N of N passed") | `/bin/bash scripts/fork/run.sh [--stop]` |
 
-`scripts/fork/run.sh` starts anvil on a free port from 18545 as a copy of Robinhood Chain mainnet (chain id 31337, so
-nothing signed there replays on 4663), deploys with `scripts/deploy/*.sh`, then runs every user and admin transaction
-against the real USDG, Stock Tokens, Chainlink feeds, Uniswap pools and Lighter, plus the relayer service and
-`scripts/exit/exit.sh`. Senders are impersonated fresh addresses, never anvil's default keys. The fork stays up after
-the run (`--again` re-runs on it from the post-deploy snapshot); `scripts/fork/down.sh` stops it by its recorded pid.
-The report is written to `scripts/fork/out/` (or `--report-dir DIR`).
+`scripts/fork/run.sh` starts anvil on a free port from 18545 as a copy of Elysium mainnet (chain id 31337, so nothing
+signed there replays on 99901), deploys with `scripts/deploy/*.sh`, then runs every user and admin transaction against
+the real bridged USDC, plus the relayer service and `scripts/exit/exit.sh`. Senders are impersonated fresh addresses,
+never anvil's default keys. The fork stays up after the run (`--again` re-runs on it from the post-deploy snapshot);
+`scripts/fork/down.sh` stops it by its recorded pid. The report is written to `scripts/fork/out/` (or `--report-dir DIR`).
 
-`scripts/testnet/run.sh setup | exercise | report [dir]` does the same on Robinhood Chain testnet (46630) with the
-encrypted testnet keystores (paths only; it never reads a key or password, checks the chain id before every send and
-refuses anything but 46630). The testnet has no Stock Tokens, Chainlink stock feeds, pools for our tokens or venue
-contracts, and its USDG cannot be minted, so the run uses a `MockUSDG` stand-in and covers vault, signature, Safe,
-queue, cancel, receipt and ownership steps. Swaps, venue funding and every `apply*` step (1 to 2 day contract
-minimums) are proven on the fork instead.
-
-Each service reads its own env file; copy the matching example from `app/env/` and `web/env.example`. Nothing secret is
-committed.
+`scripts/testnet/run.sh setup | exercise | report [dir]` does the same on Elysium testnet (99801) with the encrypted
+testnet keystores (paths only; it never reads a key or password, checks the chain id before every send and refuses
+anything but 99801). Testnet USDC comes from the deployment record (a stand-in on testnet). Every `apply*` step
+(1 to 2 day contract minimums) is proven on the fork instead.
 
 ## Usage and gas runway (read-only)
 
@@ -106,7 +101,7 @@ nor sends; a missing source prints `unknown (why)` instead of a guess.
   team wallets and team Telegram chats are left out through `USAGE_OWN_IPS`, `USAGE_TEAM_WALLETS` and
   `USAGE_TEAM_CHATS` in the server's env file. Our services log no IP, so visitors are counted only from a proxy log
   that has one. Venue fills are sealed in statements and are not counted.
-- Mac: `/bin/bash scripts/usage/gas_runway.sh [46630|4663] [rpc]` reads each wallet's balance and nonce with
+- Mac: `/bin/bash scripts/usage/gas_runway.sh [99801|99901] [rpc]` reads each wallet's balance and nonce with
   `~/.foundry/bin/cast` and stores one reading per wallet in `~/.subrosa/usage/gas-readings-<chain>.tsv`. Burn per day
   and days of runway come from the newest stored reading at least an hour old (public RPCs keep no old state), or
   from a planned figure until then. Wallets come from `USAGE_WALLETS_FILE`, `SUBROSA_WALLETS_ENV` or the private
@@ -123,8 +118,8 @@ rotations, large or unusual vault outflows, price feeds stale past the listing's
 ceiling (from its `/metrics`) and a change of the enclave's `/v1/health` digest. It never signs, sends or pauses
 anything. What each line means and who acts: [SECURITY.md](SECURITY.md) "Contacts and monitoring".
 
-- Once, from the deploy block: `bun scripts/monitor/watch.ts --chain 46630 --once --from deploy --verbose`
-- Continuously: `bun scripts/monitor/watch.ts --chain 4663 --interval 60` (`--rpc` or `MONITOR_RPC_URL` for another
+- Once, from the deploy block: `bun scripts/monitor/watch.ts --chain 99801 --once --from deploy --verbose`
+- Continuously: `bun scripts/monitor/watch.ts --chain 99901 --interval 60` (`--rpc` or `MONITOR_RPC_URL` for another
   RPC). The state file (`~/.subrosa/monitor/state-<chain>.json`, or `--state`) keeps the last block and open
   conditions, so a restart does not alert twice.
 - Config: copy `scripts/monitor/config.example.json` outside the repo and set `MONITOR_CONFIG` (outflow line in USD,
@@ -132,8 +127,10 @@ anything. What each line means and who acts: [SECURITY.md](SECURITY.md) "Contact
   from `MONITOR_SECURITY_CONTACT`, `MONITOR_RELAYER_METRICS_URL`, `MONITOR_ENCLAVE_URL`).
 - Telegram: set `MONITOR_TELEGRAM_BOT_TOKEN` and `MONITOR_TELEGRAM_CHAT_ID` in the environment only. ACT and NOTE
   lines are sent, INFO lines stay in the log, and a catch-up pass with many lines sends one summary.
-- Tests (recorded testnet logs, network off): `cd scripts/monitor && bun test`. Re-record with `--once --from deploy
-  --record scripts/monitor/test/fixtures/testnet-46630.json` (hashes are stored without `0x` for the commit guard).
+- Tests (recorded testnet logs, network off): `cd scripts/monitor && bun test`. The replay fixture is still the earlier
+  testnet recording (with its own deployment and listing beside it); after the first Elysium testnet run, record a new
+  one with `--chain 99801 --once --from deploy --record scripts/monitor/test/fixtures/testnet-99801.json` (hashes are
+  stored without `0x` for the commit guard).
 
 ## Run the enclave on the simulator
 
@@ -185,8 +182,8 @@ venue call; that the brake, status, mandate and Telegram link routes answer 401 
 restart, that a ticket from before it is still the enclave's own (the root the keys derive from comes from the key
 service, not from a file). The enclave serves no statements; those come from the statements service.
 
-Venues the enclave gives a seat for: `hl-tradexyz` (Hyperliquid, the trade.xyz dex) and `arcus`. `rhc-spot`, the
-vault's policy agent on Robinhood Chain, yields no seat: nothing confirms its approval yet (an on-chain read of the
+The venue the enclave gives a seat for: `hl-tradexyz` (Hyperliquid perps and the trade.xyz HIP-3 dex). The vault's
+policy agent on Elysium yields no seat: nothing confirms its approval yet (an on-chain read of the
 vault policy is not wired), so its activation is refused and it is left out of `ENCLAVE_VENUES` by default. See
 SECURITY.md, accepted risk 11.
 
@@ -211,18 +208,18 @@ If Docker reports `docker-credential-desktop: executable file not found`, point 
 Nothing is deployed to mainnet. These steps are what the owner scripts do; run them first against a local anvil
 (chain 31337), where they always broadcast. Requirements: Foundry (`~/.foundry/bin/forge` and `cast`), `jq`, `/bin/bash`.
 
-1. Fill the config. `contracts/script/config/<chainId>.json` needs `safe`, `usdg` and the four `payees` (ops, treasury,
+1. Fill the config. `contracts/script/config/<chainId>.json` needs `safe`, `usdc` and the four `payees` (ops, treasury,
    perks, burn), plus the venue addresses; a missing or zero field stops the script. `registryDelaySecs` is 172800 (2 days).
    `contracts/script/listings/<chainId>.json` is the list of assets, adapters and venues to queue.
 2. Dry run. `/bin/bash scripts/deploy/deploy.sh <chainId> <rpcUrl>` simulates against the live chain, sends nothing and
    ends with `DRY RUN`. It checks the chain id, the config and that the Safe has code.
-3. Arm. Off 31337 nothing is broadcast unless `SUBROSA_ARM=<chainId>` is set. On 4663 the chain id is typed again at a
+3. Arm. Off 31337 nothing is broadcast unless `SUBROSA_ARM=<chainId>` is set. On 99901 the chain id is typed again at a
    prompt. A mismatched value stops with nothing sent. The signer is the Foundry keystore account `subrosa-deployer`;
    forge asks for its password at a hidden prompt.
-   On testnet 46630 use `SUBROSA_ACCOUNT=subrosa-testnet-deployer` (keystore linked into `~/.foundry/keystores`).
+   On testnet 99801 use `SUBROSA_ACCOUNT=subrosa-testnet-deployer` (keystore linked into `~/.foundry/keystores`).
    Before arming, `/bin/bash scripts/deploy/doctor.sh` (or `doctor.sh mainnet`, see "Mainnet wallet pack") checks the testnet wallets read-only: each keystore and its
    password file exist with mode 600, each opens to the address in the private wallet runbook (or `SUBROSA_WALLETS_ENV`,
-   lines `<role>=0x<address>`), and each balance on 46630. It never signs or sends.
+   lines `<role>=0x<address>`), and each balance on 99801. It never signs or sends.
 4. Deploy. With the arm set, the same command deploys every contract that is not already live and writes
    `contracts/deployments/<chainId>.json`. Re-running skips a stage only when its recorded address still holds code and its recorded init-code digest equals this build's creation code plus constructor arguments, so a code or config change deploys that stage again. It then
    checks that the registry and router are owned by the Safe, with no pending owner, and that the delay matches the config.
@@ -232,7 +229,7 @@ Nothing is deployed to mainnet. These steps are what the owner scripts do; run t
    already listed or pending, and writes a Safe Transaction Builder batch to
    `scripts/deploy/out/<chainId>/queue-batch.json` (also `queue-calls.txt`, one call per line). It sends nothing; the
    Safe signers sign and execute the batch. The batch holds only `queueAsset`, `queueAdapter`, `queueVenue` and `openBook`
-   calls. The Arcus gateway is never queued by the script. A listed asset whose on-chain config differs from the file is
+   calls. A listed asset whose on-chain config differs from the file is
    reported, not re-queued.
 6. Apply listings. After the delay, `/bin/bash scripts/deploy/apply-listings.sh <chainId> <rpcUrl>` applies every queued
    item whose eta has passed (the apply calls are permissionless) and prints the UTC eta of any that must still wait.
@@ -246,7 +243,7 @@ the batch holds only queue calls, apply waits for the eta, the wallet doctor). L
 The owner makes the mainnet wallets once, on his own machine. Nothing here signs, sends or reads a chain.
 
 ```bash
-~/.foundry/bin/cast gas-price --rpc-url https://rpc.mainnet.chain.robinhood.com   # wei; divide by 1e9 for gwei
+~/.foundry/bin/cast gas-price --rpc-url https://rpc.elysium.kinetiq.xyz   # wei; divide by 1e9 for gwei
 /bin/bash scripts/wallets/make-pack.sh --gas-gwei 0.02 --save-password relayer
 ```
 
@@ -256,14 +253,14 @@ The owner makes the mainnet wallets once, on his own machine. Nothing here signs
   (`subrosa-mainnet-<role>.password`, mode 600; the relayer service reads it as `RELAYER_PASSWORD_FILE`). Safe signers
   cannot be saved that way. An existing keystore is never touched; a re-run makes only the missing ones.
 - The screen shows role and address only. `~/Subrosa-Wallet-Pack-<date>/` gets `wallets.md` (role, address, what it pays
-  for, ETH to fund), `wallets.pdf` when Chrome or `cupsfilter` is present, `safe-owners.txt` (the three signers of the
+  for, HYPE to fund), `wallets.pdf` when Chrome or `cupsfilter` is present, `safe-owners.txt` (the three signers of the
   2-of-3 Safe) and `addresses.env`. None of them holds a key or password.
-- Funding: `scripts/wallets/gas-plan.txt` lists each cost as a count times a step's gas in the fork run report. ETH is
-  gas x `--gas-gwei` x `--margin` (default 3, for the L1 data fee a fork does not charge), rounded up, at least `--floor`
+- Funding: `scripts/wallets/gas-plan.txt` lists each cost as a count times a step's gas in the fork run report. HYPE is
+  gas x `--gas-gwei` x `--margin` (default 3, for a data fee a fork does not charge), rounded up, at least `--floor`
   (default 0.002) for any wallet that sends.
 - The statement reporter key is made inside the enclave (`reporter/v1`); the pack lists its funding line only.
 - Check it: `/bin/bash scripts/deploy/doctor.sh mainnet` (modes, the saved-password roles open to their address,
-  balances on 4663; a missing safe-signer-2/3 keystore is a warning once it has moved to its holder).
+  balances on 99901; a missing safe-signer-2/3 keystore is a warning once it has moved to its holder).
 - Test: `/bin/bash scripts/wallets/test/test_make_pack.sh` runs it in a throwaway HOME with piped test passwords and
   checks that no password or 32-byte hex value reaches stdout, stderr, the pack files or the PDF text.
 
@@ -292,25 +289,26 @@ The forbidden-words file, scrub rules and state live outside this repository (de
 
 | Network | Chain ID | Status |
 |---|---|---|
-| Robinhood Chain mainnet | 4663 | Not deployed |
-| Robinhood Chain testnet | 46630 | Deployed for testing (`contracts/deployments/46630.json`, run log in `46630.testnet-run.json`); stand-in USDG, test wallets only |
+| Elysium | 99901 | Not deployed |
+| Elysium testnet | 99801 | Not deployed yet; stand-in USDC and test wallets only once it is |
 | Local (anvil) | 31337 | Full deploy and test target |
 
-Hyperliquid and Arcus are reached through their own APIs. Hyperliquid testnet `xyz` stands in for the mainnet deployer in
-tests only.
+Hyperliquid is reached through its own API. Hyperliquid testnet `xyz` stands in for the mainnet deployer in tests
+only. The earlier Robinhood Chain records are archived outside this repository.
 
 ## Limits
 
-- Launch caps: 2,500 USDG per order and 25,000 gross per user.
-- Weekend: the 24/5 equity feeds go stale over the weekend, so spot swaps pause then. Exits are unaffected.
+- Launch caps: 2,500 USDC per order and 25,000 gross per user.
+- Exit time: vault and Hyperliquid withdrawals take one signature; Elysium to HyperEVM over the canonical bridge then
+  takes about 24 hours.
 - Region: closed unless the region is on the allowed list; unknown is closed.
-- Arcus margin and Lighter withdrawals follow those venues' own rules.
+- Hyperliquid withdrawals follow Hyperliquid's own rules.
 - Not audited. An external audit of the vault and registry has not been done.
 
 ## Demo videos
 
 `/bin/bash scripts/videos/record.sh` records the main flows of the real web app (production build) against a local fork
-of Robinhood Chain: connect and sign, open a vault and deposit, approve an agent key and pick a mandate, read a
+of Elysium: connect and sign, open a vault and deposit, approve an agent key and pick a mandate, read a
 statement, brake and exit. Desktop (1920x1080) and phone (390 CSS px at 3x, touch) clips with captions and a stand-in
 wallet confirm sheet. It copies mainnet with `scripts/fork/run.sh` (chain id 31337, every contract deployed), runs the real
 relayer, region service and enclave API (behind a network fence: no venue receives an approval), then Playwright

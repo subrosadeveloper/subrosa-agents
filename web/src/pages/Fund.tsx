@@ -19,24 +19,34 @@ export function Fund({ state }: { state: AppState }) {
     <>
       <h1>Funding guide</h1>
       {closed && <RegionClosed />}
-      <p>Moving money in is where most traces are left. This guide uses a private route and irregular amounts. This page never asks for a private key and never shows your signature.</p>
+      <p>Moving money in is where most traces are left. Each strategy account is a fresh address derived from your signature, so fund that fresh address, never your main wallet. This page never asks for a private key and never shows your signature.</p>
+
+      <section aria-labelledby="path">
+        <h2 id="path">Where the money goes</h2>
+        <ol className="steps">
+          <li><strong>Vault on Elysium.</strong> Your vault holds USDC on Elysium. Bring USDC from HyperEVM to Elysium over the canonical bridge, sending it to the fresh strategy account address shown on the Accounts page, then deposit it into the vault.</li>
+          <li><strong>Trading margin on Hyperliquid.</strong> The agent trades Hyperliquid perps and HIP-3 markets from the same fresh account. Fund that account's Hyperliquid balance yourself with the standard HyperEVM to Hyperliquid deposit. The vault does not move margin for you.</li>
+          <li><strong>Gas.</strong> Gas on Elysium is paid in HYPE. Our relayer pays it for the actions the app sends, so the fresh account does not need HYPE to open a vault or to exit.</li>
+        </ol>
+      </section>
 
       {!lessPrivate && (
         <section aria-labelledby="route">
-          <h2 id="route">The private route</h2>
+          <h2 id="route">An optional private route</h2>
+          <p>This is a guide only. You do these steps in your own wallet; this app never connects to Railgun and never sees those steps.</p>
           <ol className="steps">
-            <li>Shield your funds into Railgun on Arbitrum from the wallet you already use.</li>
+            <li>Shield USDC into Railgun on Arbitrum from the wallet you already use.</li>
             <li>Unshield to the fresh strategy account address shown on the Accounts page, not to your main wallet.</li>
-            <li>Bridge from that fresh account to Robinhood Chain (4663) with a LI.FI route.</li>
+            <li>From that fresh account, move the USDC to HyperEVM, then over the canonical bridge to Elysium, or deposit it to Hyperliquid for margin.</li>
             <li>Wait between pieces. Use the suggested amounts and delays below.</li>
           </ol>
           <h3>Suggested pieces</h3>
-          <label htmlFor="target">Total to move (USDG, 50 to 25,000)</label>
+          <label htmlFor="target">Total to move (USDC, 50 to 25,000)</label>
           <input id="target" inputMode="decimal" value={target} onChange={(e) => setTarget(e.target.value)} />
           {plan ? (
             <ul className="pieces">
               {plan.amounts.map((a, i) => (
-                <li key={i}>Piece {i + 1}: {a.toFixed(2)} USDG, then wait {plan.delaysHours[i]} hours</li>
+                <li key={i}>Piece {i + 1}: {a.toFixed(2)} USDC, then wait {plan.delaysHours[i]} hours</li>
               ))}
             </ul>
           ) : <p className="err">Enter a total from 50 to 25,000.</p>}
@@ -50,14 +60,14 @@ export function Fund({ state }: { state: AppState }) {
         <label className="check"><input type="checkbox" checked={lessPrivate} onChange={(e) => setLessPrivate(e.target.checked)} /> Show me the less private direct deposit</label>
         {lessPrivate && (
           <div className="card warn-card" role="note">
-            <p><strong>Less private: direct deposit.</strong> Send USDG on Robinhood Chain from your wallet to the account address on the Accounts page. This links the two addresses publicly.</p>
+            <p><strong>Less private: direct deposit.</strong> Send USDC on Elysium from your wallet to the account address on the Accounts page. This links the two addresses publicly.</p>
           </div>
         )}
       </section>
 
       <section aria-labelledby="slow">
-        <h2 id="slow">The slow route</h2>
-        <p>The canonical Robinhood Chain bridge goes through Ethereum and takes about 7 days to bring funds out. It works without any third party, so it is a good fallback for exits too.</p>
+        <h2 id="slow">Getting funds back out</h2>
+        <p>Withdrawing from the vault and from Hyperliquid takes one signature. Moving funds back from Elysium to HyperEVM over the canonical bridge then takes about 24 hours. It needs no third party. Plan for that wait before you fund.</p>
       </section>
     </>
   );

@@ -26,8 +26,6 @@ export const EVENTS: EventDef[] = [
   ev("registry", "AssetDelisted", [P("token", "address", true)], ["address"]),
   ev("registry", "AdapterQueued", [P("adapter", "address", true), P("eta", "uint")], ["address", "uint64"]),
   ev("registry", "AdapterSet", [P("adapter", "address", true), P("on", "bool")], ["address", "bool"]),
-  ev("registry", "VenueQueued", [P("venue", "address", true), P("eta", "uint")], ["address", "uint64"]),
-  ev("registry", "VenueSet", [P("venue", "address", true), P("on", "bool")], ["address", "bool"]),
   ev("registry", "DelayQueued", [P("delay", "uint"), P("eta", "uint")], ["uint64", "uint64"]),
   ev("registry", "DelaySet", [P("delay", "uint")], ["uint64"]),
   ev("registry", "DelayCancelled", [P("delay", "uint")], ["uint64"]),
@@ -45,9 +43,8 @@ export const EVENTS: EventDef[] = [
   ev("factory", "VaultOpened", [P("vault", "address", true), P("owner", "address", true), P("salt", "bytes32")], ["address", "address", "bytes32"]),
   ev("vault", "PolicySet", [P("agent", "address", true), P("agentUntil", "uint"), P("dayCapUsd6", "uint"), P("maxTradeUsd6", "uint"), P("slipBps", "uint")], ["address", "uint64", "uint64", "uint64", "uint16"]),
   ev("vault", "AgentRevoked", [], []),
-  ev("vault", "VenueAccountSet", [P("venue", "address", true), P("account", "bytes32")], ["address", "bytes32"]),
   ev("vault", "Swapped", [P("tokenIn", "address", true), P("tokenOut", "address", true), P("amountIn", "uint"), P("amountOut", "uint")], ["address", "address", "uint256", "uint256"]),
-  ev("vault", "VenueFunded", [P("venue", "address", true), P("token", "address", true), P("amount", "uint")], ["address", "address", "uint256"]),
+  ev("vault", "HyperCoreAccountBound", [P("hlAccount", "address", true), P("registrar", "address", true)], ["address", "address"]),
   ev("vault", "Withdrawn", [P("token", "address", true), P("to", "address", true), P("amount", "uint")], ["address", "address", "uint256"]),
 ];
 const BY_TOPIC = new Map(EVENTS.map((e) => [e.topic, e]));
@@ -82,7 +79,7 @@ export function decode(log: RawLog): Decoded | undefined {
 
 // ───────────────────────────── context and state ─────────────────────────────
 
-export interface Asset { symbol: string; token: string; decimals: number; fixedUsd: boolean; feed: string; maxStale: number }
+export interface Asset { symbol: string; token: string; decimals: number; fixedUsd: boolean; source: string }
 export interface Ctx {
   chainId: number;
   names: Record<string, string>; // lower-case address -> contract name (deployments) or asset symbol (listings)
@@ -92,21 +89,21 @@ export interface Ctx {
   outflowUsd: number; // one outflow at or above this many USD is reported
   burstCount: number; // more than this many outflows from one vault ...
   burstSecs: number; // ... inside this many seconds is reported as unusual
-  priceUsd: Record<string, number | undefined>; // lower-case token -> USD per whole token (fixedUsd = 1; feed answer, even if stale)
+  priceUsd: Record<string, number | undefined>; // lower-case token -> USD per whole token (fixedUsd = 1; else the registry's own price, read each pass)
 }
 export interface State {
   chainId: number;
   lastBlock: number;
   vaults: string[];
   books: string[]; // our book ids
-  delisted: { asset: string[]; adapter: string[]; venue: string[] };
+  delisted: { asset: string[]; adapter: string[] };
   outflows: Record<string, number[]>; // vault -> recent outflow times (unix s)
   conditions: Record<string, string>; // open condition key -> first seen (ISO); cleared with one all-clear line
   healthDigest?: string;
   relayerCeilingDay?: string;
 }
 export const emptyState = (chainId: number, lastBlock: number): State => ({
-  chainId, lastBlock, vaults: [], books: [], delisted: { asset: [], adapter: [], venue: [] }, outflows: {}, conditions: {},
+  chainId, lastBlock, vaults: [], books: [], delisted: { asset: [], adapter: [] }, outflows: {}, conditions: {},
 });
 
 const short = (a: string) => `${a.slice(0, 6)}…${a.slice(-4)}`;
@@ -153,12 +150,9 @@ export function classify(d: Decoded, ctx: Ctx, st: State): Alert[] {
       return out("NOTE", `Registry: asset ${nm(ctx, a.token)} delisted; agents can no longer buy it, owners can still withdraw it`);
     case "AdapterQueued":
       return out("ACT", `Registry: adapter ${nm(ctx, a.adapter)} queued; it can be applied from ${iso(a.eta)}. Check it is on the day's sheet; if not, the Safe removes it with removeAdapter; ${RUNBOOK}`);
-    case "VenueQueued":
-      return out("ACT", `Registry: venue ${nm(ctx, a.venue)} queued; it can be applied from ${iso(a.eta)}. Check it is on the day's sheet; if not, the Safe removes it with removeVenue; ${RUNBOOK}`);
-    case "AdapterSet":
-    case "VenueSet": {
-      const kind = d.name === "AdapterSet" ? "adapter" : "venue";
-      const who = (kind === "adapter" ? a.adapter : a.venue) as string;
+    case "AdapterSet": {
+      const kind = "adapter";
+      const who = a.adapter as string;
       if (!a.on) { add(st.delisted[kind], who); return out("NOTE", `Registry: ${kind} ${nm(ctx, who)} removed; agents can no longer use it, exits are unaffected`); }
       const re = st.delisted[kind].includes(who); drop(st.delisted[kind], who);
       return out("NOTE", `Registry: ${kind} ${nm(ctx, who)} ${re ? "relisted after an earlier removal" : "listed"} after its delay`);
@@ -194,9 +188,11 @@ export function classify(d: Decoded, ctx: Ctx, st: State): Alert[] {
       return out("INFO", `Factory: vault ${a.vault} opened`);
     case "PolicySet": return out("INFO", `Vault ${short(d.address)}: policy set, agent ${a.agent} until ${iso(a.agentUntil)}`);
     case "AgentRevoked": return out("INFO", `Vault ${short(d.address)}: agent revoked by the owner`);
-    case "VenueAccountSet": return out("INFO", `Vault ${short(d.address)}: venue account set for ${nm(ctx, a.venue)}`);
     case "Swapped": return out("INFO", `Vault ${short(d.address)}: swapped ${amountText(ctx, a.tokenIn, a.amountIn).text} for ${amountText(ctx, a.tokenOut, a.amountOut).text}`);
-    case "VenueFunded":
+    case "HyperCoreAccountBound":
+      return out("INFO", a.hlAccount === "0x0000000000000000000000000000000000000000"
+        ? `Vault ${short(d.address)}: HyperCore binding cleared`
+        : `Vault ${short(d.address)}: bound to HyperCore account ${a.hlAccount} (registrar ${a.registrar}); store-only, no funds move`);
     case "Withdrawn":
       return outflow(d, ctx, st, out);
   }
@@ -206,7 +202,7 @@ export function classify(d: Decoded, ctx: Ctx, st: State): Alert[] {
 function outflow(d: Decoded, ctx: Ctx, st: State, out: (s: Severity, t: string) => Alert[]): Alert[] {
   const a = d.args as Record<string, any>;
   const amt = amountText(ctx, a.token, a.amount);
-  const what = d.name === "Withdrawn" ? `owner withdrew ${amt.text} to ${a.to}` : `sent ${amt.text} to venue ${nm(ctx, a.venue)}`;
+  const what = `owner withdrew ${amt.text} to ${a.to}`;
   const reasons: string[] = [];
   if (!ctx.assets[a.token]) reasons.push("the token is not on the listing");
   if (amt.usd !== undefined && amt.usd >= ctx.outflowUsd) reasons.push(`at or above the ${usd(ctx.outflowUsd)} line`);
@@ -227,40 +223,6 @@ export function condition(st: State, key: string, open: boolean, nowIso: string,
   if (open && !st.conditions[key]) { st.conditions[key] = nowIso; return [{ key: `${key}@${nowIso}`, severity: sev, text: startText }]; }
   if (!open && st.conditions[key]) { const since = st.conditions[key]; delete st.conditions[key]; return [{ key: `${key}:clear@${nowIso}`, severity: "NOTE", text: `${clearText} (open since ${since})` }]; }
   return [];
-}
-
-export interface FeedReading { token: string; updatedAt?: number; error?: string; chainSaysStale?: boolean }
-
-/** Weekend and overnight closures make 24/5 equity feeds go stale on purpose: inside them a stale feed is INFO. */
-export function marketClosed(nowSec: number): boolean {
-  const d = new Date(nowSec * 1000);
-  const day = d.getUTCDay(), h = d.getUTCHours();
-  return day === 6 || (day === 0 && h < 23) || (day === 5 && h >= 21);
-}
-
-/**
- * Feed staleness per the listing's maxStale. A stale feed is a WARNING only: the registry already refuses new risk on a
- * stale price and never blocks an exit, so nobody pauses anything because of this line (STALE-1, MON-1). The chain's
- * own view (registry.priceUsd18 reverting Stale) is shown next to ours; if they disagree the line says so.
- */
-export function checkFeeds(ctx: Ctx, st: State, readings: FeedReading[], nowSec: number): Alert[] {
-  const out: Alert[] = [];
-  const nowIso = iso(nowSec);
-  for (const r of readings) {
-    const a = ctx.assets[r.token.toLowerCase()];
-    if (!a || a.fixedUsd || a.maxStale <= 0) continue;
-    const k = `feed-stale:${a.token.toLowerCase()}`;
-    if (r.error) { out.push(...condition(st, `feed-unread:${a.token.toLowerCase()}`, true, nowIso, `Price feed for ${a.symbol} (${a.feed}) could not be read: ${r.error}. Nothing is paused; check the RPC and the feed address`, `Price feed for ${a.symbol} reads again`, "NOTE")); continue; }
-    out.push(...condition(st, `feed-unread:${a.token.toLowerCase()}`, false, nowIso, "", `Price feed for ${a.symbol} reads again`));
-    const age = nowSec - (r.updatedAt ?? 0);
-    const stale = age > a.maxStale;
-    const chain = r.chainSaysStale === undefined ? "" : r.chainSaysStale === stale ? "; the registry agrees" : `; the registry ${r.chainSaysStale ? "says stale" : "still prices it"}, so this watcher's clock or RPC may be off`;
-    const closed = marketClosed(nowSec);
-    out.push(...condition(st, k, stale, nowIso,
-      `Price feed for ${a.symbol} is stale: last update ${iso(r.updatedAt ?? 0)}, ${dur(age)} ago, limit ${dur(a.maxStale)}${chain}. New buys of ${a.symbol} are refused on chain until it updates; exits are unaffected; nothing to pause.${closed ? " The market is closed, so this is expected." : " The market should be open: check the feed's status page."}`,
-      `Price feed for ${a.symbol} is fresh again`, closed ? "INFO" : "ACT"));
-  }
-  return out;
 }
 
 /** Relayer /metrics text: one alert per UTC day when allowance-paid gas reaches the ceiling (mirrors the relayer's own). */

@@ -62,7 +62,7 @@ describe("todo 29 gap 2: open a vault", () => {
   });
   it("once the address holds funds the relayer button opens it", () => {
     const openVaultFn = vi.fn(async () => {});
-    page("/accounts", unopened([{ token: "USDG", amount: "1000" }]), { openVault: openVaultFn });
+    page("/accounts", unopened([{ token: "USDC", amount: "1000" }]), { openVault: openVaultFn });
     fireEvent.click(screen.getByRole("button", { name: "Open with the relayer" }));
     expect(openVaultFn).toHaveBeenCalledWith(0, false);
   });

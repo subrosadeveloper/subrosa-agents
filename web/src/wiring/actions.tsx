@@ -7,8 +7,8 @@ export interface Actions {
   connect(): Promise<void>;
   derive(): Promise<void>;
   lock(): void;
-  approve(venue: "hl" | "arcus", accountIndex: number): Promise<void>;
-  /** Per-order and gross limits (USDG); they go into the vault policy when the vault opens. */
+  approve(venue: "hl", accountIndex: number): Promise<void>;
+  /** Per-order and gross limits (USDC); they go into the vault policy when the vault opens. */
   saveLimits(perOrderUsd: number, grossUsd: number): Promise<void>;
   /** Open account i's vault: by the relayer (selfSubmit false, the vault must hold funds) or from the wallet. */
   openVault(accountIndex: number, selfSubmit: boolean): Promise<void>;

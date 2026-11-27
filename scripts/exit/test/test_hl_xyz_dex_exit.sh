@@ -6,9 +6,9 @@
 venue_world
 # shellcheck disable=SC2086
 SUBROSA_EXIT_SENDER="$USER" run_exit "$WORK/r1" "$(last6 "$DEST")" --to "$DEST" $VFLAGS --execute --self-submit --top-up-gas || fail "run 1: $(cat "$WORK/r1")"
-[ "$(bal "$USDG" "$DEST")" = 25000000 ] || fail "control: vault not withdrawn: $(cat "$WORK/r1")"
-ok "control: the vault's 25 USDG is withdrawn"
-curl -s -X POST -d "{\"hl\":{\"$m0\":\"0.0\"},\"hlDex\":{\"xyz\":{\"$m0\":\"500.0\"}},\"arcus\":{},\"lighter\":{}}" "$MOCK/control" >/dev/null
+[ "$(bal "$USDC" "$DEST")" = 25000000 ] || fail "control: vault not withdrawn: $(cat "$WORK/r1")"
+ok "control: the vault's 25 USDC is withdrawn"
+curl -s -X POST -d "{\"hl\":{\"$m0\":\"0.0\"},\"hlDex\":{\"xyz\":{\"$m0\":\"500.0\"}}}" "$MOCK/control" >/dev/null
 # dry run: planned, never "nothing left"
 rc=0
 # shellcheck disable=SC2086
@@ -33,6 +33,13 @@ ok "execute: one sendAsset (signer = destination = master 0, xyz -> main, 500.0)
 SUBROSA_EXIT_SENDER="$USER" run_exit "$WORK/r3" "$(last6 "$DEST")" --to "$DEST" $VFLAGS --execute --self-submit --top-up-gas || fail "run 3: $(cat "$WORK/r3")"
 grep -q '^nothing left$' "$WORK/r3" && [ "$(curl -s "$MOCK/hl-sends" | "$JQ" length)" = 1 ] || fail "run 3: $(cat "$WORK/r3")"
 ok "run 3: nothing left, no second sendAsset"
+# Markets by Kinetiq (HIP-3 dex "mkts", D46/D59): its own margin is read and moved the same way
+curl -s -X POST -d "{\"hl\":{\"$m0\":\"0.0\"},\"hlDex\":{\"mkts\":{\"$m0\":\"70.0\"}}}" "$MOCK/control" >/dev/null
+rc=0
+# shellcheck disable=SC2086
+run_exit "$WORK/mk" "" --to "$DEST" $VFLAGS || rc=$?
+! grep -q '^nothing left' "$WORK/mk" && grep -q 'would: hyperliquid sendAsset of 70.0 USDC from dex mkts to the main dex' "$WORK/mk" || fail "mkts dex (exit $rc): $(cat "$WORK/mk")"
+ok "70 USDC on the Kinetiq dex mkts: planned sendAsset mkts -> main, never nothing left"
 # open positions on xyz: margin held is STUCK (the user closes them), never nothing left
 curl -s -X POST -d "{\"hlDex\":{\"xyz\":{\"$m0\":{\"withdrawable\":\"0.0\",\"accountValue\":\"300.0\"}}}}" "$MOCK/control" >/dev/null
 rc=0

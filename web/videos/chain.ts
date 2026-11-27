@@ -12,17 +12,17 @@ import { subrosa as brand } from "../../sdk/src/brands/subrosa.config";
 
 export const RPC = process.env.VIDEO_RPC ?? "";
 if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(RPC)) throw new Error("VIDEO_RPC must be a local anvil (http://127.0.0.1:<port>)");
-export const CHAIN = defineChain({ id: 31337, name: "Local fork of Robinhood Chain", nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 }, rpcUrls: { default: { http: [RPC] } } });
+export const CHAIN = defineChain({ id: 31337, name: "Local fork of Elysium", nativeCurrency: { name: "HYPE", symbol: "HYPE", decimals: 18 }, rpcUrls: { default: { http: [RPC] } } });
 const pub = createPublicClient({ chain: CHAIN, transport: http(RPC) });
 
 const PROFILE = JSON.parse(readFileSync(process.env.VIDEO_CONTRACTS ?? "", "utf8"))["31337"].addresses as Record<string, Address>;
-export const USDG = PROFILE.USDG, FACTORY = PROFILE.AgentVaultFactory, IMPL = PROFILE.AgentVaultImplementation, BOARD = PROFILE.ReceiptBoard;
-const LIGHTER: Address = "0x94bAB9693Ba2f6358507eFfcbd372b0660AFfF9d"; // a large real USDG holder on 4663, impersonated on the fork only
+export const USDC = PROFILE.USDC, FACTORY = PROFILE.AgentVaultFactory, IMPL = PROFILE.AgentVaultImplementation, BOARD = PROFILE.ReceiptBoard;
 const BOOK = process.env.VIDEO_BOOK as Hex;
 const RELAYER = process.env.VIDEO_RELAYER_URL ?? "";
 const STATE = process.env.VIDEO_STATE_DIR ?? "";
 
 const ERC20 = parseAbi(["function transfer(address,uint256) returns (bool)", "function balanceOf(address) view returns (uint256)"]);
+const BRIDGED = parseAbi(["function l2Gateway() view returns (address)", "function bridgeMint(address,uint256)"]);
 const FAC = parseAbi(["function nonces(address) view returns (uint256)"]);
 const BOARD_ABI = parseAbi(["function post(bytes32 id, uint64 epoch, bytes32 root, bytes32 dataHash, uint32 leaves)", "function books(bytes32) view returns (address admin, address reporter, bytes32 attestation, uint64 lastEpoch, uint64 rotationDelay)"]);
 
@@ -37,7 +37,7 @@ async function check() { if ((await pub.getChainId()) !== 31337) throw new Error
 /** An impersonated send on the fork (anvil only; refused by any real node). */
 async function asSender(from: Address, to: Address, data: Hex) {
   await check();
-  await rpc("anvil_setBalance", [from, "0xd3c21bcecceda1000000"]); // 1,000,000 test ETH, fork only
+  await rpc("anvil_setBalance", [from, "0xd3c21bcecceda1000000"]); // 1,000,000 test HYPE, fork only
   if ((await pub.getBalance({ address: from })) === 0n) throw new Error(`no gas for ${from}`);
   await rpc("anvil_impersonateAccount", [from]);
   try {
@@ -49,14 +49,15 @@ async function asSender(from: Address, to: Address, data: Hex) {
 
 export function newUser(): PrivateKeyAccount { return privateKeyToAccount(generatePrivateKey()); }
 
-/** Gas and USDG for the test wallet: a real USDG transfer from a large holder, impersonated on the fork. */
-export async function fundUser(a: Address, usdg6: bigint) {
+/** Gas and USDC for the test wallet: the bridged USDC's own L2 gateway mints it (impersonated, fork only), as a deposit would. */
+export async function fundUser(a: Address, usdc6: bigint) {
   await check();
   await rpc("anvil_setBalance", [a, "0x8ac7230489e80000"]);
-  await asSender(LIGHTER, USDG, encodeFunctionData({ abi: ERC20, functionName: "transfer", args: [a, usdg6] }));
+  const gw = (await pub.readContract({ address: USDC, abi: BRIDGED, functionName: "l2Gateway" })) as Address;
+  await asSender(gw, USDC, encodeFunctionData({ abi: BRIDGED, functionName: "bridgeMint", args: [a, usdc6] }));
 }
 
-export const usdgOf = async (a: Address) => (await pub.readContract({ address: USDG, abi: ERC20, functionName: "balanceOf", args: [a] })) as bigint;
+export const usdcOf = async (a: Address) => (await pub.readContract({ address: USDC, abi: ERC20, functionName: "balanceOf", args: [a] })) as bigint;
 export const depositData = (to: Address, amount: bigint) => encodeFunctionData({ abi: ERC20, functionName: "transfer", args: [to, amount] });
 
 /** The same root the page derives from the wallet's one signature (deterministic signatures). */
@@ -112,13 +113,13 @@ export async function publishStatement(user: PrivateKeyAccount, vaultUsd: number
   return epoch;
 }
 
-/** Account 1's vault funded and open, done off camera for clips recorded alone (--only): a USDG transfer from the test
+/** Account 1's vault funded and open, done off camera for clips recorded alone (--only): a USDC transfer from the test
  *  wallet, then the relayed open. A no-op when an earlier clip already did it. */
 export async function ensureVault(user: PrivateKeyAccount, amount: bigint): Promise<Address> {
   const v = await predictedVault(user);
   if ((await pub.getCode({ address: v }))?.length) return v;
   const wc = createWalletClient({ account: user, chain: CHAIN, transport: http(RPC) });
-  await pub.waitForTransactionReceipt({ hash: await wc.sendTransaction({ to: USDG, data: depositData(v, amount) }) });
+  await pub.waitForTransactionReceipt({ hash: await wc.sendTransaction({ to: USDC, data: depositData(v, amount) }) });
   return openVaultViaRelayer(user);
 }
 

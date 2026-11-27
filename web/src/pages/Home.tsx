@@ -19,7 +19,7 @@ export function Home() {
   return (
     <>
       <section className="hero">
-        <h1>Your private agent for tokenized stocks and RWA perps.</h1>
+        <h1>Your private agent for stock and RWA perps on Hyperliquid.</h1>
         <p className="lead">Copy-proof by design, and your exit is always one signature away.</p>
         <p className="row">
           <Link className="btn" to="/connect">Connect a wallet</Link>
@@ -48,7 +48,7 @@ export function Home() {
         </ul>
         <div className="checks">
           <h3 id="check-registry">Check the registry on chain</h3>
-          <p>The agent registry and vault addresses are published with each release. Read the withdraw and revoke functions on the chain explorer.</p>
+          <p>The agent registry and vault addresses are published with each release. Read the withdraw and revoke functions on the Elysium explorer.</p>
           <h3 id="check-receipts">Check the ReceiptBoard root</h3>
           <p>Each statement carries a hash. The matching root is posted on chain by the ReceiptBoard contract.</p>
           <h3 id="check-source">Check the source repository</h3>
@@ -59,10 +59,15 @@ export function Home() {
       <section aria-labelledby="pricing">
         <h2 id="pricing">Pricing</h2>
         <div className="grid2">
-          <div className="card"><h3>Solo</h3><p className="price">19 USDG per month</p><p>One agent, one strategy account, all templates, daily statements.</p></div>
-          <div className="card"><h3>Plus</h3><p className="price">49 USDG per month</p><p>Up to three strategy accounts. Custom mandates and a weekly performance attestation as they ship.</p></div>
+          <div className="card"><h3>Solo</h3><p className="price">19 USDC per month</p><p>One agent, one strategy account, all templates, daily statements.</p></div>
+          <div className="card"><h3>Plus</h3><p className="price">49 USDC per month</p><p>Up to three strategy accounts. Custom mandates and a weekly performance attestation as they ship.</p></div>
         </div>
-        <p className="muted">Paid in USDG on Robinhood Chain. Fees are flat; there is no cut of your trades.</p>
+        <p className="muted">Paid in USDC on Elysium. Fees are flat; there is no cut of your trades.</p>
+      </section>
+
+      <section aria-labelledby="exit-time">
+        <h2 id="exit-time">How long an exit takes</h2>
+        <p>Withdrawing from your vault and from Hyperliquid takes one signature. Moving funds back from Elysium to HyperEVM over the canonical bridge then takes about 24 hours. Plan for that wait.</p>
       </section>
 
       <section aria-labelledby="region">

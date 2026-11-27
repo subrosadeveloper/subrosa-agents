@@ -1,4 +1,4 @@
-export type VenueName = "Hyperliquid (trade.xyz)" | "Arcus";
+export type VenueName = "Hyperliquid";
 
 export interface Account { index: number; label: string; master: string; vault: string; opened?: boolean; balances: { token: string; amount: string }[] }
 /** What the service says about an account's place there: "seat" (a venue accepted an agent key; the account's own

@@ -1,17 +1,16 @@
 // Local stand-in for the venues' public APIs and for a relayer, used only by the exit tests (never a real venue).
-// Response shapes follow the recorded docs (Hyperliquid /info + /exchange, Arcus /v1/account + /v1/withdraw,
-// Lighter /api/v1/account, the relayer's /v1/relay). Withdrawals are accepted only when the signature recovers to
-// the account's master, exactly as the venue checks it, and then zero the mock balance.
-//   bun mock-venues.ts <port> <state.json>   (state: { hl: {addr: "12.5"}, hlDex: {xyz: {addr: "500.0" | {withdrawable, accountValue}}}, arcus: {addr: {"0": "20.0"}}, lighter: {addr: {index, collateral}} })
+// Response shapes follow the recorded docs (Hyperliquid /info + /exchange, the relayer's /v1/relay). Withdrawals are
+// accepted only when the signature recovers to the account's master, exactly as the venue checks it, and then zero the
+// mock balance.
+//   bun mock-venues.ts <port> <state.json>   (state: { hl: {addr: "12.5"}, hlDex: {xyz: {addr: "500.0" | {withdrawable, accountValue}}} })
 // The relayer part submits withdrawBySig / revokeBySig to MOCK_RPC from the unlocked MOCK_RELAY_FROM account.
 import { recoverTypedDataAddress, encodeFunctionData, parseAbi } from "../../../sdk/node_modules/viem/_esm/index.js";
 import { withdraw3TypedData } from "../../../sdk/src/venues/hyperliquid";
-import { arcusWithdrawTypedData } from "../../../sdk/src/venues/arcus";
 import { sendAssetTypedData } from "../../../web/src/wiring/exit-hl";
 
 const [port, stateFile] = [Number(process.argv[2]), process.argv[3]];
 const state: any = JSON.parse(await Bun.file(stateFile).text());
-state.hl ??= {}; state.hlDex ??= {}; state.arcus ??= {}; state.lighter ??= {};
+state.hl ??= {}; state.hlDex ??= {};
 const log: string[] = [];
 const relays: Record<string, { state: string; txHash?: string }> = {};
 const lc = (s: string) => String(s).toLowerCase();
@@ -66,23 +65,6 @@ Bun.serve({ port, hostname: "127.0.0.1", async fetch(req) {
     return j({ status: "ok", response: { type: "default" } });
   }
   if (u.pathname === "/hl-sends") return j(sends);
-  if (u.pathname === "/v1/account") {
-    const acct = state.arcus[lc(u.searchParams.get("address")!)]?.[u.searchParams.get("accountIndex") ?? "0"];
-    return acct === undefined ? j({ error: "no activity" }, 404) : j({ equity: acct, freeCollateral: acct });
-  }
-  if (u.pathname === "/v1/withdraw") {
-    const td = arcusWithdrawTypedData({ chainId: 4663, bridgeVault: process.env.MOCK_ARCUS_BRIDGE as any, ethereumAddress: body.ethereumAddress,
-      accountIndex: body.accountIndex, amount: BigInt(body.amount), nonce: body.nonce });
-    const who = lc(await recoverTypedDataAddress({ ...(td as any), signature: `${body.signature.r}${body.signature.s.slice(2)}${body.signature.v.slice(2)}` }));
-    if (who !== lc(body.ethereumAddress)) return j({ error: "signature does not match ethereumAddress" }, 401);
-    if (BigInt(body.amount) < 1_000_000_000n) return j({ error: "validation error on field 'amount'" }, 400);
-    state.arcus[who][String(body.accountIndex)] = "0";
-    return j({ withdrawalId: crypto.randomUUID(), ethereumAddress: body.ethereumAddress, accountIndex: body.accountIndex, amount: body.amount, status: "PENDING", submittedAt: Date.now() * 1000 }, 202);
-  }
-  if (u.pathname === "/api/v1/account") {
-    const a = state.lighter[lc(u.searchParams.get("value")!)];
-    return a ? j({ code: 200, total: 1, accounts: [{ index: a.index, l1_address: u.searchParams.get("value"), collateral: a.collateral }] }) : j({ code: 21100, message: "account not found" }, 400);
-  }
   if (u.pathname === "/v1/relay" && req.method === "POST") {
     if (state.relayDown) return j({ code: "rpc_down" }, 503);
     const a = body.args;

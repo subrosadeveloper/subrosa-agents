@@ -8,7 +8,7 @@
 setup_local
 M0="$(master_addr 0)"
 V0="$(open_vault "$M0" j0)"
-fund_local "$USDG" "$V0" 25000000; fund_local "$TSLA" "$V0" 3000000000000000000
+fund_local "$USDC" "$V0" 25000000; fund_local "$TOK2" "$V0" 3000000000000000000
 DEST="$(new_actor)"; USER="$(new_actor)"; STRANGER="$(new_actor)"
 
 T="$("$CAST" keccak 'Transfer(address,address,uint256)' | cut -c3-)"
@@ -24,15 +24,15 @@ done
 "$CAST" rpc anvil_setCode "$JUNK_A" "$ANSWER_ONE" --rpc-url "$RPC" >/dev/null
 "$CAST" rpc anvil_setCode "$JUNK_B" 0x --rpc-url "$RPC" >/dev/null
 
-run_exit "$WORK/dry" "" --to "$DEST" --token "$TSLA" --index 0 || fail "dry run: $(cat "$WORK/dry")"
+run_exit "$WORK/dry" "" --to "$DEST" --token "$TOK2" --index 0 || fail "dry run: $(cat "$WORK/dry")"
 grep -qi "skip.*$(lower "$JUNK_B")" "$WORK/dry" || fail "the code-less junk token is not reported as skipped: $(cat "$WORK/dry")"
 ok "dry run: a code-less Transfer emitter is skipped with a warning"
 
 # the junk that never empties is a failed step, so the run exits 1, but only after every other step has run
-SUBROSA_EXIT_SENDER="$USER" run_exit "$WORK/self" "$(last6 "$DEST")" --to "$DEST" --token "$TSLA" --index 0 --execute --self-submit --include-unlisted || true
+SUBROSA_EXIT_SENDER="$USER" run_exit "$WORK/self" "$(last6 "$DEST")" --to "$DEST" --token "$TOK2" --index 0 --execute --self-submit --include-unlisted || true
 grep -q "summary saved" "$WORK/self" || fail "self-submit exit died on a junk token: $(tail -5 "$WORK/self")"
-[ "$(bal "$USDG" "$DEST")" = 25000000 ] && [ "$(bal "$TSLA" "$DEST")" = 3000000000000000000 ] || fail "real tokens did not reach --to: $(cat "$WORK/self")"
+[ "$(bal "$USDC" "$DEST")" = 25000000 ] && [ "$(bal "$TOK2" "$DEST")" = 3000000000000000000 ] || fail "real tokens did not reach --to: $(cat "$WORK/self")"
 [ "$(lower "$(agent_of "$V0")")" = "$ZERO" ] || fail "agent not revoked"
 grep -q "STUCK.*$(lower "$JUNK_A")" "$WORK/self" || fail "the junk token that will not empty is not reported: $(cat "$WORK/self")"
-ok "self-submit: USDG and TSLA reached --to past a junk token at a low address; the junk is reported, never fatal"
+ok "self-submit: USDC and TOK2 reached --to past a junk token at a low address; the junk is reported, never fatal"
 pass

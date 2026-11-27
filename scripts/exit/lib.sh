@@ -110,13 +110,16 @@ dec_units() {
   echo "${int:-0}"
 }
 
-# rpc_logs <from> <to> <json topics> [address]: eth_getLogs in chunks, one JSON log per line. The public Robinhood
-# Chain RPC allows 10,000,000 blocks per query with an address filter and 30,000 without (checked 2026-11-12).
+# rpc_logs <from> <to> <json topics> [address]: eth_getLogs in chunks, one JSON log per line. Elysium makes about 6
+# to 7 blocks a second, so a scan always starts at the factory's deploy block (exit.sh) and walks forward in windows of
+# CHUNK blocks with an address filter (30,000 without). A refused query halves the window (down to 1,000 blocks), then
+# backs off and retries the same window; only after that does the run stop. Nothing is ever read as "no logs".
 rpc_logs() {
-  local from="$1" to="$2" topics="$3" addr="${4:-}" a b filter out
-  a="$from"
+  local from="$1" to="$2" topics="$3" addr="${4:-}" a b w filter out tries
+  if [ -n "$addr" ]; then w="$CHUNK"; else w=30000; fi
+  a="$from"; tries=0
   while [ "$a" -le "$to" ]; do
-    if [ -n "$addr" ]; then b=$((a + CHUNK - 1)); else b=$((a + 29999)); fi; [ "$b" -le "$to" ] || b="$to"
+    b=$((a + w - 1)); [ "$b" -le "$to" ] || b="$to"
     if [ -n "$addr" ]; then
       filter="{\"fromBlock\":\"$("$CAST" to-hex "$a")\",\"toBlock\":\"$("$CAST" to-hex "$b")\",\"address\":\"$addr\",\"topics\":$topics}"
     else
@@ -124,10 +127,14 @@ rpc_logs() {
     fi
     # r2-r2_web_exit-01: a failed query must never read as "no logs". rpc_logs runs in a $(...) subshell, so the
     # failure is also written to RPC_ERR_FILE, which the caller reads at the end of the run.
-    out="$("$CAST" rpc eth_getLogs "$filter" --rpc-url "$RPC" 2>/dev/null)" && printf '%s\n' "$out" | "$JQ" -c '.[]' 2>/dev/null || {
-      [ -z "${RPC_ERR_FILE:-}" ] || printf 'log query %s..%s %s %s\n' "$a" "$b" "$addr" "$topics" >> "$RPC_ERR_FILE"
-      die "the RPC refused a log query (try --chunk 1000000)"; }
-    a=$((b + 1))
+    if out="$("$CAST" rpc eth_getLogs "$filter" --rpc-url "$RPC" 2>/dev/null)" && printf '%s\n' "$out" | "$JQ" -c '.[]' 2>/dev/null; then
+      a=$((b + 1)); tries=0; continue
+    fi
+    if [ "$((b - a + 1))" -gt 1000 ]; then w=$(((b - a + 1) / 2)); continue; fi
+    tries=$((tries + 1))
+    if [ "$tries" -lt "${LOG_TRIES:-4}" ]; then sleep "$tries"; continue; fi
+    [ -z "${RPC_ERR_FILE:-}" ] || printf 'log query %s..%s %s %s\n' "$a" "$b" "$addr" "$topics" >> "$RPC_ERR_FILE"
+    die "the RPC refused a log query for blocks $a..$b after smaller windows and retries; run again later"
   done
 }
 

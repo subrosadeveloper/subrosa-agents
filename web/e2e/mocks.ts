@@ -8,7 +8,7 @@ import { MOCK } from "../playwright.config";
 const contracts = JSON.parse(readFileSync(new URL("../src/generated/contracts.json", import.meta.url), "utf8"));
 const A = (contracts as unknown as Record<string, { addresses: Record<string, Address> }>)["31337"].addresses;
 export const FACTORY = A.AgentVaultFactory;
-export const USDG = A.MockUSDG;
+export const USDC = A.MockUSDC;
 export const VAULT: Address = "0x00000000000000000000000000000000000a11ce";
 export const DEST: Address = "0x00000000000000000000000000000000000dead1";
 const CORS = { "access-control-allow-origin": "*", "access-control-allow-headers": "*", "access-control-allow-methods": "GET,POST,OPTIONS" };
@@ -46,7 +46,7 @@ export interface Opts {
   down?: ("enclave" | "region" | "statements" | "hl")[];
   /** answer the n-th relay POST (0-based) with this error code instead of accepting it */
   relayFail?: Record<number, { status: number; code: string }>;
-  usdg?: bigint;
+  usdc?: bigint;
   /** what the region service answers (default allowed) */
   regionAllowed?: boolean;
 }
@@ -80,7 +80,7 @@ export async function mockWorld(page: Page, o: Opts = {}): Promise<Mocks> {
       } else if (x.method === "eth_call") {
         const c = x.params[0] as { to: string; data?: string; input?: string };
         const data = (c.data ?? c.input ?? "").toLowerCase();
-        if (data.startsWith("0x70a08231")) result = uint(c.to.toLowerCase() === USDG.toLowerCase() ? (o.usdg ?? 5_000_000n) : 0n); // balanceOf
+        if (data.startsWith("0x70a08231")) result = uint(c.to.toLowerCase() === USDC.toLowerCase() ? (o.usdc ?? 5_000_000n) : 0n); // balanceOf
         else result = uint(0n); // nonces
       }
       return { jsonrpc: "2.0", id: x.id, result };

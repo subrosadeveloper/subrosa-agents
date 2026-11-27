@@ -1,4 +1,4 @@
-# role address planned-ETH-per-day (synthetic addresses for tests)
+# role address planned-HYPE-per-day (synthetic addresses for tests)
 relayer   0x00000000000000000000000000000000000000d1   0.002
 ops       0x00000000000000000000000000000000000000d2
 reporter  0x00000000000000000000000000000000000000D3

@@ -13,7 +13,7 @@ export const BANNED: RegExp[] = [
 export const MARKET_WORDS: RegExp[] = [
   /\bAPY\b/i, /\bAPR\b/i, /\breturns?\b/i, /\bprofit/i, /\bgains?\b/i, /\bP&L\b/i, /\bPnL\b/i,
   /\bvolume\b/i, /\bopen interest\b/i, /\bTVL\b/i, /\bwin rate\b/i, /\boutperform/i,
-  /\$\s?\d/, /\b\d[\d,.]*\s?(USD|USDG)\s?(volume|TVL)/i,
+  /\$\s?\d/, /\b\d[\d,.]*\s?(USD|USDC)\s?(volume|TVL)/i,
 ];
 
 export const NO_CHECK_NEEDED = true;

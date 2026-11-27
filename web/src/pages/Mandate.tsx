@@ -25,7 +25,10 @@ function Pick({ id, label, value, set, options }: { id: string; label: string; v
     </div>
   );
 }
-const venueOptions = PERP_VENUES.map((v) => ({ value: v, label: VENUE_LABEL[v] }));
+// W1 has one venue (D46): it is shown, not picked; the saved params still name it.
+function Venue({ id, venue }: { id: string; venue: PerpVenue }) {
+  return <p className="muted" id={id}>Venue: {VENUE_LABEL[venue]}</p>;
+}
 
 export function Mandate({ state }: { state: AppState }) {
   const closed = state.region === "closed";
@@ -46,10 +49,10 @@ export function Mandate({ state }: { state: AppState }) {
   const network: Network = hlMainnet() ? "mainnet" : "testnet";
   const indexes = indexMarkets(), stocks = stockMarkets();
   const [hedgeIndex, setHedgeIndex] = useState(indexes[0]);
-  const [hedgeVenue, setHedgeVenue] = useState<PerpVenue>("hl-tradexyz");
+  const hedgeVenue: PerpVenue = PERP_VENUES[0];
   const [protectStock, setProtectStock] = useState(stocks.includes("TSLA") ? "TSLA" : stocks[0]);
   const [dipStock, setDipStock] = useState(stocks.includes("TSLA") ? "TSLA" : stocks[0]);
-  const [dipVenue, setDipVenue] = useState<PerpVenue>("hl-tradexyz");
+  const dipVenue: PerpVenue = PERP_VENUES[0];
   const hedgeRefusal = refusal(network, hedgeVenue, hedgeIndex);
   const dipRefusal = refusal(network, dipVenue, dipStock);
   const protectRefusal = PERP_VENUES.some((v) => refusal(network, v, protectStock) === null) ? null : `${protectStock} is not listed on any venue here.`;
@@ -63,7 +66,7 @@ export function Mandate({ state }: { state: AppState }) {
         <h2 id="t1">{weekend.title}</h2><p>{weekend.mandate}</p>
         <Field id="hedge" label="Hedge ratio" value={hedge} set={setHedge} hint={`From ${BOUNDS.hedgeRatio[0]} to ${BOUNDS.hedgeRatio[1]}`} error={e.hedge} />
         <Pick id="hedge-index" label="Index to hedge with" value={hedgeIndex} set={setHedgeIndex} options={indexes.map((m) => ({ value: m, label: marketLabel(m) }))} />
-        <Pick id="hedge-venue" label="Venue" value={hedgeVenue} set={(v) => setHedgeVenue(v as PerpVenue)} options={venueOptions} />
+        <Venue id="hedge-venue" venue={hedgeVenue} />
         {hedgeRefusal && <p className="err" role="alert" id="hedge-refusal">{hedgeRefusal}</p>}
         <button className="btn" disabled={closed || !!e.hedge || !!hedgeRefusal} onClick={save("weekend-hedge", { hedgeRatio: Number(hedge), index: hedgeIndex, venue: hedgeVenue })}>Save {weekend.title}</button>
       </section>
@@ -77,17 +80,17 @@ export function Mandate({ state }: { state: AppState }) {
       <section className="card" aria-labelledby="t3">
         <h2 id="t3">{quiet.title}</h2><p>{quiet.mandate}</p>
         <Field id="dip" label="Dip from 20-day high (percent)" value={dip} set={setDip} hint={`From ${BOUNDS.dipPct[0]} to ${BOUNDS.dipPct[1]}`} error={e.dip} />
-        <Field id="weekly" label="Weekly limit (USDG)" value={weekly} set={setWeekly} hint={`From ${MIN_ORDER_USD} to ${MAX_GROSS_USD.toLocaleString("en-US")}`} error={e.weekly} />
+        <Field id="weekly" label="Weekly limit (USDC)" value={weekly} set={setWeekly} hint={`From ${MIN_ORDER_USD} to ${MAX_GROSS_USD.toLocaleString("en-US")}`} error={e.weekly} />
         <Pick id="dip-stock" label="Stock to watch" value={dipStock} set={setDipStock} options={stocks.map((m) => ({ value: m, label: m }))} />
-        <Pick id="dip-venue" label="Venue" value={dipVenue} set={(v) => setDipVenue(v as PerpVenue)} options={venueOptions} />
+        <Venue id="dip-venue" venue={dipVenue} />
         {dipRefusal && <p className="err" role="alert" id="dip-refusal">{dipRefusal}</p>}
         <button className="btn" disabled={closed || !!e.dip || !!e.weekly || !!dipRefusal} onClick={save("quiet-dip", { watchlist: [dipStock], dipPct: Number(dip), weeklyLimitUsd: Number(weekly), venue: dipVenue })}>Save {quiet.title}</button>
       </section>
       {msg && <p role="status">{msg}</p>}
       <section className="card" aria-labelledby="lim">
         <h2 id="lim">Limits</h2>
-        <Field id="order" label="Per order (USDG)" value={order} set={setOrder} hint={`From ${MIN_ORDER_USD} to ${MAX_ORDER_USD.toLocaleString("en-US")}`} error={e.order} />
-        <Field id="gross" label="Gross exposure (USDG)" value={gross} set={setGross} hint={`From ${MIN_ORDER_USD} to ${MAX_GROSS_USD.toLocaleString("en-US")}`} error={e.gross} />
+        <Field id="order" label="Per order (USDC)" value={order} set={setOrder} hint={`From ${MIN_ORDER_USD} to ${MAX_ORDER_USD.toLocaleString("en-US")}`} error={e.order} />
+        <Field id="gross" label="Gross exposure (USDC)" value={gross} set={setGross} hint={`From ${MIN_ORDER_USD} to ${MAX_GROSS_USD.toLocaleString("en-US")}`} error={e.gross} />
         <button className="btn" disabled={closed || Object.values(e).some(Boolean)} onClick={() => { setMsg(null); act?.saveLimits(Number(order), Number(gross)).then(() => setMsg(state.accounts.some((a) => a.opened !== false) ? "Saved. A vault that is already open keeps the limits it opened with." : "Saved. These limits go into your vault when it opens.")).catch((x) => setMsg(errorText(x))); }}>Save mandate</button>
       </section>
     </>
