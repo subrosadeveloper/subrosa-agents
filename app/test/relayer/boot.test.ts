@@ -6,14 +6,14 @@ import os from "node:os";
 import path from "node:path";
 import { APP, freePort, newHotWallet, startAnvil, type Chain, type HotWallet } from "./helpers";
 
-let a31337: Chain, a4663: Chain, hw: HotWallet, tmp: string;
+let a31337: Chain, a99901: Chain, hw: HotWallet, tmp: string;
 const generated = JSON.parse(fs.readFileSync(new URL("../../src/generated/contracts.json", import.meta.url), "utf8"));
 beforeAll(async () => {
-  [a31337, a4663] = await Promise.all([startAnvil(31337), startAnvil(4663)]);
+  [a31337, a99901] = await Promise.all([startAnvil(31337), startAnvil(99901)]);
   hw = newHotWallet();
   tmp = fs.mkdtempSync(path.join(os.tmpdir(), "relayer-boot-"));
 });
-afterAll(() => { a31337?.kill(); a4663?.kill(); hw?.cleanup(); if (tmp) fs.rmSync(tmp, { recursive: true, force: true }); });
+afterAll(() => { a31337?.kill(); a99901?.kill(); hw?.cleanup(); if (tmp) fs.rmSync(tmp, { recursive: true, force: true }); });
 
 function example(): Record<string, string> {
   const env: Record<string, string> = {};
@@ -70,12 +70,12 @@ test("R10 invalid values are refused", async () => {
 });
 
 test("R10 chain id mismatch with the RPC is refused", async () => {
-  const r = await boot({ ...example(), RELAYER_RPC_URL: a4663.rpc, CHAIN_ID: "31337" });
-  expect(r.code).not.toBe(0); expect(r.out).toContain("RPC chain id 4663 does not match CHAIN_ID 31337");
+  const r = await boot({ ...example(), RELAYER_RPC_URL: a99901.rpc, CHAIN_ID: "31337" });
+  expect(r.code).not.toBe(0); expect(r.out).toContain("RPC chain id 99901 does not match CHAIN_ID 31337");
 });
 
 test("R10 a chain with no entry in contracts.json is refused", async () => {
-  const r = await boot({ ...example(), RELAYER_RPC_URL: a4663.rpc, CHAIN_ID: "777" });
+  const r = await boot({ ...example(), RELAYER_RPC_URL: a99901.rpc, CHAIN_ID: "777" });
   expect(r.code).not.toBe(0); expect(r.out).toContain("contracts.json has no AgentVaultFactory for chain 777");
 });
 

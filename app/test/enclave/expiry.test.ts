@@ -1,4 +1,4 @@
-// R3: 30-day agent keys (HL and Arcus); a key within 3 days of expiry shows in status.keyExpiries; an expired key is
+// R3: 30-day agent keys (Hyperliquid); a key within 3 days of expiry shows in status.keyExpiries; an expired key is
 // never used and the master's open risk on that venue goes reduce-only (no new risk) until a new approval.
 import { describe, expect, test } from "bun:test";
 import { addMaster, api, DAY, makeEnv, newUser, signed, venueOf, activateAgent, pendingAgent } from "./helpers";
@@ -6,7 +6,7 @@ import { addMaster, api, DAY, makeEnv, newUser, signed, venueOf, activateAgent, 
 const T0 = Date.UTC(2026, 10, 17, 15, 0);
 
 describe("R3 agent key expiry", () => {
-  test("approvals are 25-30 days for HL and Arcus (HL is spread on purpose so expiry is not a fingerprint, r1-hl-04)", async () => {
+  test("approvals are 25-30 days for Hyperliquid (it is spread on purpose so expiry is not a fingerprint, r1-hl-04)", async () => {
     const env = await makeEnv();
     const app = api(env, () => T0);
     const u = newUser();

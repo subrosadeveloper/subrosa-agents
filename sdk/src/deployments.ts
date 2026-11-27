@@ -1,5 +1,5 @@
 // One source of deployed addresses: backend/contracts/deployments/<chainId>.json, written by the deploy script.
-// Shape: { "chainId": 4663, "addresses": { "AgentRegistry": "0x...", ... } } (a flat name -> address map also works).
+// Shape: { "chainId": 99901, "addresses": { "AgentRegistry": "0x...", ... } } (a flat name -> address map also works).
 import fs from "node:fs";
 import { getAddress, type Address } from "viem";
 

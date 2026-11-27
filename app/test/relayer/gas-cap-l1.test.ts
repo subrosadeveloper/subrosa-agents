@@ -1,4 +1,4 @@
-// r2-relayer-L03: on an Arbitrum Orbit chain (Robinhood Chain 4663 / 46630) eth_estimateGas carries the chain's L1 data
+// r2-relayer-L03: on an Arbitrum Orbit chain (Elysium 99901 / 99801) eth_estimateGas carries the chain's L1 data
 // charge, 200k-600k gas per call on testnet on 2026-11-25. The per-kind caps bound the action's own execution gas; the
 // L1 share is read from the NodeInterface precompile (gasEstimateL1Component) and left out of the cap check. Exits only
 // get easier to relay: if the split cannot be read, an exit gets L1_FALLBACK_GAS of room on top of its cap. Opens stay

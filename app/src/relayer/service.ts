@@ -71,7 +71,7 @@ export interface RelayerConfig {
 const GATED: ReadonlySet<Kind> = new Set<Kind>(["open", "bind"]);
 // Most gas the relayer pays for one action (estimate x1.2). A listed token's transfer is far below the withdraw cap; a
 // token that burns gas is refused and left to the owner, who can always send the same signature themselves.
-// r2-relayer-L03: the caps bound the action's own execution gas. On an Arbitrum Orbit chain (Robinhood Chain) the gas
+// r2-relayer-L03: the caps bound the action's own execution gas. On an Arbitrum Orbit chain (Elysium) the gas
 // estimate also carries the chain's L1 data charge, which moves with L1 prices and is no measure of what the call runs;
 // it is read from the chain (NodeInterface) and left out of the cap check. The relayer's spending stays bounded by the
 // full estimate: that is the transaction's gas limit and what the hourly/daily pools and the allowance ceiling charge.

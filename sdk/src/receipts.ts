@@ -1,5 +1,5 @@
 // Private statements. Each epoch the enclave builds one statement per account, encrypts it to that account's
-// own X25519 key, and posts ONE Merkle root on Robinhood Chain (ReceiptBoard). A holder decrypts theirs and
+// own X25519 key, and posts ONE Merkle root on Elysium (ReceiptBoard). A holder decrypts theirs and
 // proves inclusion; outsiders see a root and a count, nothing else. Matches ReceiptBoard.sol byte for byte.
 import { encodeAbiParameters, keccak256, concat, type Hex } from "viem";
 import { createCipheriv, createDecipheriv, createPublicKey, createPrivateKey, diffieHellman, generateKeyPairSync, hkdfSync, randomBytes, type KeyObject } from "node:crypto";

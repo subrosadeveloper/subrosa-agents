@@ -108,7 +108,7 @@ describe("the newcomer path", () => {
     const ap = { body: null, signature: `0x${"11".repeat(65)}` as const, validUntilMs: 1 };
     const c = httpConfirmer("testnet", { fetch: (async () => new Response("{}", { status: 500 })) as unknown as typeof fetch });
     expect((await c.confirm("nowhere" as never, master, agent, ap)).ok).toBe(false);
-    // hl and arcus: only the venue's own acceptance confirms
+    // Hyperliquid venues: only the venue's own acceptance confirms
     const venue = (status: number, body: unknown) => httpConfirmer("testnet", { fetch: (async () => new Response(JSON.stringify(body), { status })) as unknown as typeof fetch });
     const hlAp = { ...ap, body: { nonce: 1 } };
     expect((await venue(200, { status: "ok" }).confirm("hl-tradexyz", master, agent, hlAp)).ok).toBe(true);

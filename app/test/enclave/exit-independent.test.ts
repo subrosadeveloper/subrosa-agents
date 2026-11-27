@@ -12,7 +12,7 @@ const SRC = join(import.meta.dir, "../../src/enclave");
 const T0 = Date.UTC(2026, 10, 17, 15, 0);
 const FACTORY = "0x00000000000000000000000000000000000f4c70" as Address;
 const VAULT = "0x0000000000000000000000000000000000000a11" as Address;
-const USDG = "0x0000000000000000000000000000000000000d06" as Address;
+const USDC = "0x0000000000000000000000000000000000000d06" as Address;
 
 /** Relayer mock: checks the owner's signature and "submits". It has no enclave dependency at all. */
 async function relay(owner: Address, td: Parameters<typeof verifyTypedData>[0] extends infer P ? Omit<P & object, "address" | "signature"> : never, signature: `0x${string}`) {
@@ -38,10 +38,10 @@ describe("R7 exits are independent of the enclave", () => {
     svc.stop();
     await expect(fetch(`http://127.0.0.1:${port}/v1/health`)).rejects.toThrow();
     const user = newUser();
-    const w = withdrawTypedData(FACTORY, 46630, VAULT, USDG, user.address, 1_000_000n, 0n, BigInt(Math.floor(T0 / 1000) + 600));
+    const w = withdrawTypedData(FACTORY, 99801, VAULT, USDC, user.address, 1_000_000n, 0n, BigInt(Math.floor(T0 / 1000) + 600));
     const wsig = await user.signTypedData(w as Parameters<typeof user.signTypedData>[0]);
     expect(await relay(user.address, w as never, wsig)).toEqual({ submitted: true });
-    const r = revokeTypedData(FACTORY, 46630, VAULT, 1n, BigInt(Math.floor(T0 / 1000) + 600));
+    const r = revokeTypedData(FACTORY, 99801, VAULT, 1n, BigInt(Math.floor(T0 / 1000) + 600));
     const rsig = await user.signTypedData(r as Parameters<typeof user.signTypedData>[0]);
     expect(await relay(user.address, r as never, rsig)).toEqual({ submitted: true });
   });
