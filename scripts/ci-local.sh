@@ -34,9 +34,11 @@ step app-tsc        app       bunx tsc --noEmit
 step web-install    web       bun install --frozen-lockfile
 step web-vitest     web       bunx vitest run
 step web-build      web       bun run build
+# the landing site: frozen lockfile, no install scripts, static export (a neutral local origin; set the real one to deploy)
+step site-build     site      sh -c 'npm ci --ignore-scripts --no-audit --no-fund && NEXT_TELEMETRY_DISABLED=1 NEXT_PUBLIC_SITE_URL=http://localhost:3000 npm run build'
 step slither        contracts slither . --filter-paths "test/|src/mocks/|script/" --fail-high
 step semgrep        .         semgrep --config p/default --metrics=off --error --severity ERROR \
-  --exclude node_modules --exclude out --exclude cache --exclude dist --exclude ci-local-out .
+  --exclude node_modules --exclude out --exclude cache --exclude dist --exclude .next --exclude ci-local-out .
 step sync-test      .         python3 -I scripts/sync/test_sync_public.py
 step monitor-test   scripts/monitor /opt/homebrew/bin/bun test
 step gitleaks       .         gitleaks git --redact --no-banner --log-opts="--all" -c .gitleaks.toml .
