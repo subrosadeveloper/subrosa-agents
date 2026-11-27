@@ -12,7 +12,7 @@ describe("R6 closes-are-reduce-only", () => {
       const r = rng(`closes-${path}`);
       const t0 = et("2026-11-09", 0);
       const mandates = [
-        parseMandate("weekend-hedge", { hedgeRatio: 0.25 + r() * 0.75, index: r() < 0.5 ? "SPX" : "NDX", venue: r() < 0.5 ? "arcus" : "hl-tradexyz" }, t0),
+        parseMandate("weekend-hedge", { hedgeRatio: 0.25 + r() * 0.75, index: r() < 0.5 ? "SPX" : "NDX", venue: r() < 0.5 ? "hl-tradexyz" : "hl-tradexyz" }, t0),
         parseMandate("protect", { dropPct: 3 + Math.floor(r() * 20), stocks: ["NVDA", "TSLA"] }, t0),
       ];
       const rules = mandates.flatMap(compile);

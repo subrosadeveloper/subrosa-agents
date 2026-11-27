@@ -6,7 +6,6 @@ import { venueMarketId } from "../../src/mandate/markets";
 import { MemorySealer } from "../../src/enclave/sealer";
 import { HyperliquidAdapter } from "../../src/venues/hyperliquid";
 import { addMaster, makeEnv, venueOf, MIN } from "../enclave/helpers";
-import { adapter as arcusAdapter, mockFetch, order } from "./arcus/helpers";
 
 const hl = (body: string) => new HyperliquidAdapter({ net: "testnet", dex: "xyz", master: privateKeyToAccount(generatePrivateKey()).address,
   agent: privateKeyToAccount(generatePrivateKey()) as any, fetch: (async () => new Response(body, { status: 200 })) as any, budget: null });
@@ -24,26 +23,6 @@ describe("EV-2 unreadable 200 book", () => {
     const a = hl('{"assetPositions":[],"marginSummary":{"accountValue":"12.5"}}');
     expect(await a.positions()).toEqual([]);
     expect(await a.equityUsd()).toBe(12.5);
-  });
-  test("Arcus: /v1/positions without positions, or /v1/account without a finite equity, fails the read", async () => {
-    for (const body of [{}, null, { positions: null }, { positions: "x" }]) {
-      const { f } = mockFetch((c) => (c.method === "GET" && c.url.includes("/v1/positions") ? { status: 200, body } : undefined));
-      await expect(arcusAdapter(f).positions()).rejects.toThrow("unreadable");
-    }
-    for (const body of [{}, null, { equity: null }, { equity: "nan" }]) {
-      const { f } = mockFetch((c) => (c.method === "GET" && c.url.includes("/v1/account") ? { status: 200, body } : undefined));
-      await expect(arcusAdapter(f).equityUsd()).rejects.toThrow("unreadable");
-    }
-  });
-  test("Arcus control: an empty positions object and equity \"0\" are a real flat account; a reduce-only close is not blocked", async () => {
-    const { f } = mockFetch();
-    const a = arcusAdapter(f);
-    expect(await a.positions()).toEqual([]);
-    expect(await a.equityUsd()).toBe(0);
-    // a reduce-only close over a malformed positions body is still sent, as sized (a failed read never blocks a close)
-    const bad = mockFetch((c) => (c.method === "GET" && c.url.includes("/v1/positions") ? { status: 200, body: {} } : undefined));
-    expect(await arcusAdapter(bad.f).place(order({ reduceOnly: true, side: "sell", tif: "Ioc", limitPx: undefined }))).toMatchObject({ ok: true });
-    expect(bad.calls.some((c) => c.method === "POST")).toBe(true);
   });
 });
 

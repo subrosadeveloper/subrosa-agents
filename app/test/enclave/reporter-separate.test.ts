@@ -27,7 +27,7 @@ describe("R8 reporter key is separate", () => {
     const m = await addMaster(env, T0, "quiet-dip", { watchlist: ["NVDA"], dipPct: 2, weeklyLimitUsd: 500, venue: "hl-tradexyz" });
     const s = await env.vault.signer(m, "hl-tradexyz", T0);
     expect(() => assertVenueSigner(s, "hl-tradexyz")).not.toThrow();
-    expect(() => assertVenueSigner(s, "arcus")).toThrow(/another venue/);
+    expect(() => assertVenueSigner(s, "hl-kinetiq")).toThrow(/another venue/);
   });
 
   test("never issued as an agent: agent keys are derived on a separate path", async () => {

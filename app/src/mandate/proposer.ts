@@ -62,7 +62,7 @@ export function gate(intents: Intent[], book: BookState, policy: PolicyConfig, n
   return intents.map((intent) => ({ intent, decision: dispose(intent, book, policy, nowMs) }));
 }
 
-const VENUES: VenueId[] = ["hl-tradexyz", "lighter-rh", "arcus", "rhc-spot"];
+const VENUES: VenueId[] = ["hl-core", "hl-tradexyz", "hl-kinetiq", "elysium-spot"];
 const SIDES: Side[] = ["long", "short"];
 
 /** Copies only the Intent fields, with their types checked. Anything malformed becomes null and is rejected. */

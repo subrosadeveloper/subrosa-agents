@@ -1,7 +1,7 @@
 // Enclave service entry point: `bun run enclave`. Config is validated before anything else (R11, R12).
 import { brand } from "../../../sdk/src/brands/active";
 import { HyperliquidAdapter } from "../venues/hyperliquid";
-import { ArcusAdapter } from "../venues/arcus";
+import { HL_VENUE_DEX } from "../../../sdk/src/policy";
 import { buildApi, httpConfirmer, sealTokenHashes } from "./api";
 import { loadDbip } from "../region/dbip";
 import { ConfigError, loadConfig, regionCanOpen, type EnclaveConfig } from "./config";
@@ -9,7 +9,7 @@ import type { EngineConfig } from "./engine";
 import { bindReplay, ReplayLog } from "./replay";
 import { bindRunner, Runner, type AdapterFactory, type KillSwitch } from "./runner";
 import { DstackClient, DstackSealer, fromUtf8, type Sealer } from "./sealer";
-import { KeyVault, type ArcusVenueSigner, type VenueSigner } from "./vault";
+import { KeyVault, type VenueSigner } from "./vault";
 import { OldLayoutError } from "./seats";
 import { enclaveFeeds } from "../prices";
 
@@ -38,8 +38,9 @@ export async function start(env: Record<string, string | undefined> = process.en
   const kill: KillSwitch = { global: false, masters: new Set() };
   if (await sealer.has("config/kill")) { const k = JSON.parse(fromUtf8(await sealer.unseal("config/kill"))); kill.global = !!k.global; kill.masters = new Set(k.masters); }
   const adapters: AdapterFactory = (masterId, venue, signer, rec) => {
+    // ENCLAVE_HL_DEX names the trade.xyz dex (D26: the testnet stand-in); core and Kinetiq use their fixed dexes
     if (venue === "hl-tradexyz") return new HyperliquidAdapter({ net, dex: c.ENCLAVE_HL_DEX, master: masterId as `0x${string}`, agent: signer as VenueSigner });
-    if (venue === "arcus") return new ArcusAdapter({ net, owner: masterId as `0x${string}`, accountIndex: rec.accountIndex ?? 1, key: signer as ArcusVenueSigner });
+    if (venue in HL_VENUE_DEX) return new HyperliquidAdapter({ net, dex: HL_VENUE_DEX[venue], master: masterId as `0x${string}`, agent: signer as VenueSigner }, venue);
     throw new Error(`no adapter for ${venue}`);
   };
   const prices = enclaveFeeds(env, net, log, clock); // todo 19: the runner's only price input

@@ -18,21 +18,22 @@ describe("R9 markets", () => {
 
   test("non-allow-listed symbols are refused for every template", () => {
     expect(() => parseMandate("protect", { dropPct: 10, stocks: ["HOOD"] }, 0)).toThrow("stocks[0]: market_not_allowed");
-    expect(() => parseMandate("quiet-dip", { watchlist: ["COIN"], dipPct: 5, weeklyLimitUsd: 100, venue: "arcus" }, 0)).toThrow("watchlist[0]: market_not_allowed");
-    expect(() => parseMandate("weekend-hedge", { hedgeRatio: 1, index: "RUT", venue: "arcus" }, 0)).toThrow("index:");
+    expect(() => parseMandate("quiet-dip", { watchlist: ["COIN"], dipPct: 5, weeklyLimitUsd: 100, venue: "hl-tradexyz" }, 0)).toThrow("watchlist[0]: market_not_allowed");
+    expect(() => parseMandate("weekend-hedge", { hedgeRatio: 1, index: "RUT", venue: "hl-tradexyz" }, 0)).toThrow("index:");
   });
 
   test("allow-listed but not a stock, or not on the chosen venue, is refused", () => {
-    expect(() => parseMandate("quiet-dip", { watchlist: ["XAU"], dipPct: 5, weeklyLimitUsd: 100, venue: "arcus" }, 0)).toThrow("watchlist[0]: not_a_stock");
+    expect(() => parseMandate("quiet-dip", { watchlist: ["XAU"], dipPct: 5, weeklyLimitUsd: 100, venue: "hl-tradexyz" }, 0)).toThrow("watchlist[0]: not_a_stock");
     expect(() => parseMandate("protect", { dropPct: 10, stocks: ["NDX"] }, 0)).toThrow("stocks[0]: not_a_stock");
     expect(() => parseMandate("quiet-dip", { watchlist: ["NVDA"], dipPct: 5, weeklyLimitUsd: 100, venue: "lighter-rh" }, 0)).toThrow("venue:");
   });
 
-  test("index mapping: SPX/NDX on both perp venues on mainnet; testnet hl-tradexyz has NDX only", () => {
+  test("index mapping: SPX/NDX on trade.xyz on mainnet; testnet hl-tradexyz has NDX only", () => {
     expect(VENUE_MARKETS.mainnet["hl-tradexyz"].SPX).toBe("xyz:SP500");
     expect(VENUE_MARKETS.mainnet["hl-tradexyz"].NDX).toBe("xyz:XYZ100");
-    expect(VENUE_MARKETS.mainnet.arcus.SPX).toBe("SPY-USD");
-    expect(VENUE_MARKETS.mainnet.arcus.NDX).toBe("QQQ-USD");
+    // Kinetiq (dex mkts: BVIV only, 2026-11-27) and core perps (crypto) list no policy market yet
+    expect(Object.keys(VENUE_MARKETS.mainnet["hl-kinetiq"])).toEqual([]);
+    expect(Object.keys(VENUE_MARKETS.mainnet["hl-core"])).toEqual([]);
     expect(VENUE_MARKETS.testnet["hl-tradexyz"].SPX).toBeUndefined();
     expect(firstVenueListing("mainnet", "NVDA")).toBe("hl-tradexyz");
   });

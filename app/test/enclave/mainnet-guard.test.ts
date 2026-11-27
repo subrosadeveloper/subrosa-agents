@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { loadConfig } from "../../src/enclave/config";
 import { testDir } from "./helpers";
 
-const base = (dir: string) => ({ NET: "mainnet", ENCLAVE_DATA_DIR: dir, ENCLAVE_SEALER: "dstack", ENCLAVE_VENUES: "hl-tradexyz,arcus" });
+const base = (dir: string) => ({ NET: "mainnet", ENCLAVE_DATA_DIR: dir, ENCLAVE_SEALER: "dstack", ENCLAVE_VENUES: "hl-tradexyz,hl-kinetiq" });
 
 describe("R11 mainnet guard", () => {
   test("no flag file: refused", () => {
@@ -18,8 +18,8 @@ describe("R11 mainnet guard", () => {
   test("one venue not VERIFIED: refused, naming that venue", () => {
     const dir = testDir("guard");
     const f = join(dir, "proofs.json");
-    writeFileSync(f, JSON.stringify({ "hl-tradexyz": "VERIFIED", arcus: "PENDING" }));
-    expect(() => loadConfig({ ...base(dir), ENCLAVE_MAINNET_PROOFS: f })).toThrow(/venue arcus/);
+    writeFileSync(f, JSON.stringify({ "hl-tradexyz": "VERIFIED", "hl-kinetiq": "PENDING" }));
+    expect(() => loadConfig({ ...base(dir), ENCLAVE_MAINNET_PROOFS: f })).toThrow(/venue hl-kinetiq/);
     writeFileSync(f, JSON.stringify({ "hl-tradexyz": "verified" }));
     expect(() => loadConfig({ ...base(dir), ENCLAVE_MAINNET_PROOFS: f })).toThrow(/venue hl-tradexyz/);
     writeFileSync(f, "not json");
@@ -29,7 +29,7 @@ describe("R11 mainnet guard", () => {
   test("every enabled venue VERIFIED: starts; testnet never needs the file", () => {
     const dir = testDir("guard");
     const f = join(dir, "proofs.json");
-    writeFileSync(f, JSON.stringify({ "hl-tradexyz": "VERIFIED", arcus: "VERIFIED" }));
+    writeFileSync(f, JSON.stringify({ "hl-tradexyz": "VERIFIED", "hl-kinetiq": "VERIFIED" }));
     expect(loadConfig({ ...base(dir), ENCLAVE_MAINNET_PROOFS: f }).NET).toBe("mainnet");
     expect(loadConfig({ ...base(dir), NET: "testnet" }).NET).toBe("testnet");
   });

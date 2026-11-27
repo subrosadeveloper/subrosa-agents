@@ -119,7 +119,7 @@ export async function seat(env: Env, master: string, nowMs: number, venue: Agent
   const m = master.toLowerCase(), st = env.vault.seats;
   const key = reqKeys.get(m) ?? createHmac("sha256", "test-request-key").update(`${m}|${++seatSeq}`).digest();
   const t = Math.max(nowMs, (st.get(m)?.venues[venue]?.t ?? 0) + 1);
-  st.admit(m, venue, { t, id: st.agentId(m, venue, t), validUntilMs: o.validUntilMs ?? nowMs + 30 * DAY, ...(venue === "arcus" ? { accountIndex: o.accountIndex ?? 1 } : {}) }, key, nowMs);
+  st.admit(m, venue, { t, id: st.agentId(m, venue, t), validUntilMs: o.validUntilMs ?? nowMs + 30 * DAY }, key, nowMs);
   reqKeys.set(m, key);
   env.runner.ensureMaster(m);
   await st.save(m);

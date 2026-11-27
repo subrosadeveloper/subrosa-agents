@@ -26,7 +26,7 @@ describe("body shape", () => {
     for (const route of ["agents", "agents/active", "mandate"] as const) expect(err(route, "")).toBe("400 bad_body");
   });
   test("an unknown field is a 400 on every route, including prototype names", () => {
-    const base: Record<Route, object> = { agents: { venue: "arcus" }, "agents/active": { ticket: "t", signature: SIG, reqKey: KEY }, mandate: { template: "quiet-dip", params: QD }, "reduce-only": { on: true }, "tg-link": {}, status: {} };
+    const base: Record<Route, object> = { agents: { venue: "hl-kinetiq" }, "agents/active": { ticket: "t", signature: SIG, reqKey: KEY }, mandate: { template: "quiet-dip", params: QD }, "reduce-only": { on: true }, "tg-link": {}, status: {} };
     for (const route of ROUTES) {
       if (route === "status") continue;
       for (const k of ["x", "__proto__", "constructor", "toString", "Venue", "venue "]) {
@@ -46,21 +46,20 @@ describe("body shape", () => {
 describe("agents", () => {
   test("accepted shapes", () => {
     expect(val("agents", J({ venue: "hl-tradexyz" }))).toEqual({ venue: "hl-tradexyz" });
-    expect(val("agents", J({ venue: "rhc-spot" }))).toEqual({ venue: "rhc-spot" });
-    expect(val("agents", J({ venue: "arcus" }))).toEqual({ venue: "arcus", accountIndex: 1 });
-    for (const i of [0, 1, 9]) expect(val("agents", J({ venue: "arcus", accountIndex: i }))).toEqual({ venue: "arcus", accountIndex: i });
+    expect(val("agents", J({ venue: "hl-core" }))).toEqual({ venue: "hl-core" });
+    expect(val("agents", J({ venue: "hl-kinetiq" }))).toEqual({ venue: "hl-kinetiq" });
   });
   test("venue: enum, and in the allowed list", () => {
     for (const [, v] of JUNK) expect(err("agents", J({ venue: v }))).toBe("400 bad_venue");
     for (const v of ["", "HL-TRADEXYZ", "arcus ", "hyperliquid"]) expect(err("agents", J({ venue: v }))).toBe("400 bad_venue");
     expect(err("agents", "{}")).toBe("400 bad_venue");
-    expect(err("agents", J({ venue: "rhc-spot" }), { ...ctx, allowedVenues: ["hl-tradexyz", "arcus"] })).toBe("400 bad_venue");
+    expect(err("agents", J({ venue: "hl-core" }), { ...ctx, allowedVenues: ["hl-tradexyz", "hl-kinetiq"] })).toBe("400 bad_venue");
   });
-  test("accountIndex: an integer 0 to 9, arcus only; 8 KB of junk is a 400", () => {
-    for (const [name, v] of JUNK) expect(`${name}: ${err("agents", J({ venue: "arcus", accountIndex: v }))}`).toBe(`${name}: 400 bad_account_index`);
-    for (const v of [10, 255, 1e21, -0.5]) expect(err("agents", J({ venue: "arcus", accountIndex: v }))).toBe("400 bad_account_index");
+  test("accountIndex: no W1 venue takes one, so any value is a 400; 8 KB of junk is a 400", () => {
+    for (const [name, v] of JUNK) expect(`${name}: ${err("agents", J({ venue: "hl-kinetiq", accountIndex: v }))}`).toBe(`${name}: 400 bad_account_index`);
+    for (const v of [0, 1, 9, 10, 255, 1e21, -0.5]) expect(err("agents", J({ venue: "hl-kinetiq", accountIndex: v }))).toBe("400 bad_account_index");
     expect(err("agents", J({ venue: "hl-tradexyz", accountIndex: 1 }))).toBe("400 bad_account_index");
-    expect(J({ venue: "arcus", accountIndex: wide }).length).toBeGreaterThan(CAP - 300);
+    expect(J({ venue: "hl-kinetiq", accountIndex: wide }).length).toBeGreaterThan(CAP - 300);
   });
 });
 

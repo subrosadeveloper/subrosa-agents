@@ -91,7 +91,7 @@ export class ModelVenue implements VenueConfirmer {
   async confirm(venue: AgentVenue, master: `0x${string}`): Promise<{ ok: boolean; code?: string }> {
     this.calls++;
     // rhc-spot: the chain read finds no vault policy naming the agent (no actor of the model opens a vault)
-    if (venue === "rhc-spot") return { ok: false, code: "policy_names_another_agent" };
+    if (venue === "hl-core") return { ok: false, code: "policy_names_another_agent" };
     const m = master.toLowerCase();
     if (!this.funded.has(m)) return { ok: false, code: "must_deposit" };
     this.approved.add(m);
@@ -386,10 +386,10 @@ const DEEP = JSON.parse('{"a":'.repeat(1_200) + "1" + "}".repeat(1_200));
 export const MUTATIONS: readonly { route: string; body: unknown; what: string }[] = [
   { route: "agents", body: { venue: 5 }, what: "wrong type" },
   { route: "agents", body: { venue: HUGE }, what: "huge array" },
-  { route: "agents", body: { venue: "arcus", accountIndex: HUGE }, what: "huge array" },
-  { route: "agents", body: { venue: "arcus", accountIndex: DEEP }, what: "nested objects" },
-  { route: "agents", body: { venue: "arcus", accountIndex: 255 }, what: "out-of-range integer" },
-  { route: "agents", body: { venue: "arcus", accountIndex: -1 }, what: "out-of-range integer" },
+  { route: "agents", body: { venue: "hl-kinetiq", accountIndex: HUGE }, what: "huge array" },
+  { route: "agents", body: { venue: "hl-kinetiq", accountIndex: DEEP }, what: "nested objects" },
+  { route: "agents", body: { venue: "hl-kinetiq", accountIndex: 255 }, what: "out-of-range integer" },
+  { route: "agents", body: { venue: "hl-kinetiq", accountIndex: -1 }, what: "out-of-range integer" },
   { route: "agents", body: { venue: "hl-tradexyz", zz: 1 }, what: "unknown field" },
   { route: "agents", body: [], what: "wrong type" },
   { route: "agents/active", body: { venue: "hl-tradexyz", signature: HUGE }, what: "huge array" },
@@ -721,7 +721,7 @@ class Run {
       }
       case "validOwn": { // a valid signature for its own master, on any route
         const route = ["agents", "status", "reduce-only", "mandate", "tg-link", "agents"][r % 6]!;
-        if (route === "agents") { await this.ask(a, (r >> 3) % 4 === 0 ? "arcus" : "hl-tradexyz", true); return; }
+        if (route === "agents") { await this.ask(a, (r >> 3) % 4 === 0 ? "hl-kinetiq" : "hl-tradexyz", true); return; }
         await this.call(a, route === "status" ? "GET" : "POST", route, route === "mandate" ? { template: "quiet-dip", params: QD } : route === "reduce-only" ? { on: (r >> 3) % 2 === 0 } : {});
         return;
       }
@@ -790,11 +790,11 @@ class Run {
         return;
       }
       case "askTwice": { for (let k = 0; k < st.n!; k++) { const x = this.fresh("stranger"); await this.ask(x, "hl-tradexyz", true); await this.ask(x, "hl-tradexyz", true); } return; }
-      case "arcusJunkIndex": { await this.call(this.fresh("stranger"), "POST", "agents", { venue: "arcus", accountIndex: HUGE }, { malformed: "huge array" }); return; }
+      case "arcusJunkIndex": { await this.call(this.fresh("stranger"), "POST", "agents", { venue: "hl-kinetiq", accountIndex: HUGE }, { malformed: "huge array" }); return; }
       case "rhcSelfActivate": { // a venue with no confirmation: ask, then activate with nothing behind it
         const x = this.actor("rhc", "stranger");
-        const q = await this.ask(x, "rhc-spot", true);
-        if (q.ok) await this.activate(x, "rhc-spot");
+        const q = await this.ask(x, "hl-core", true);
+        if (q.ok) await this.activate(x, "hl-core");
         return;
       }
       case "liveNoSlotSpend": { // valid signed requests from a master the enclave calls live, in one minute

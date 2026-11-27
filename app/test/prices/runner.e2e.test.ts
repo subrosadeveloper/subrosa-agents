@@ -16,7 +16,7 @@ import { fixtureFetch, REC_MS, SYMBOLS } from "./fixtures";
 const P = brand.policy, EPS = 0.005;
 const STOCKS = ["NVDA", "TSLA", "AAPL", "MSFT", "AMZN", "META", "GOOGL"];
 const ALL = [...STOCKS, "SPX", "NDX"];
-const INSTR: Record<string, Record<"hl" | "arcus", string>> = { SPX: { hl: "SP500", arcus: "SPY" }, NDX: { hl: "XYZ100", arcus: "QQQ" } };
+const INSTR: Record<string, Record<"hl", string>> = { SPX: { hl: "SP500" }, NDX: { hl: "XYZ100" } };
 const MASTERS = 50, TICKS = 2_500;
 const T0 = Date.UTC(2026, 10, 19, 14, 0); // Thursday 09:00 ET; the run crosses the Friday close
 
@@ -34,11 +34,11 @@ describe("R8 end to end with the feed attached", () => {
 
     const masters: string[] = [];
     for (let i = 0; i < MASTERS; i++) {
-      const venue = pick(["hl-tradexyz", "arcus"] as const);
+      const venue = pick(["hl-tradexyz"] as const); // the only W1 venue that lists the policy markets
       const kind = pick(["quiet-dip", "protect", "weekend-hedge"] as const);
       const params = kind === "quiet-dip" ? { watchlist: sub(), dipPct: 2 + Math.floor(r() * 4), weeklyLimitUsd: pick([5000, 20_000, 50_000]), venue }
         : kind === "protect" ? { dropPct: 3 + Math.floor(r() * 5), coverRatio: 0.1 + Math.round(r() * 9) / 10, stocks: sub() }
-        : { hedgeRatio: 0.25 + Math.round(r() * 3) / 4, index: venue === "arcus" ? pick(["SPX", "NDX"] as const) : "NDX", venue };
+        : { hedgeRatio: 0.25 + Math.round(r() * 3) / 4, index: "NDX" as const, venue };
       const id = `0x${sha256Hex(`prices-master|${i}`).slice(26)}` as `0x${string}`;
       const m = await addMaster(env, T0 - 1000, kind, params, kind === "protect" ? "hl-tradexyz" : venue, id);
       masters.push(m);
@@ -59,11 +59,11 @@ describe("R8 end to end with the feed attached", () => {
       for (const s of ALL) {
         px[s] = Math.max(1, px[s] * (1 + (r() - 0.5) * 0.03));
         hi[s] = Math.max(hi[s] * 0.9999, px[s]);
-        for (const src of ["hl", "arcus"] as const) {
+        for (const src of ["hl"] as const) {
           const k = `${src}|${s}`;
           if ((down.get(k) ?? 0) > t) continue;
           if (r() < 0.01) { down.set(k, t + 1 + Math.floor(r() * 30)); continue; } // goes silent: stale after 60 s
-          const scale = INSTR[s] && src === "arcus" ? 0.1 : 1;
+          const scale = 1;
           const skew = r() < 0.02 ? 1.03 : r() < 0.003 ? 1.5 : 1; // occasional disagreement, rare bad jump
           batch.push({ symbol: s, px: px[s] * scale * skew, tsMs: now - Math.floor(r() * 2000), source: src, instrument: INSTR[s]?.[src] ?? s, open: true });
         }
@@ -71,7 +71,7 @@ describe("R8 end to end with the feed attached", () => {
       const accepted = batch.filter((q) => book.ingest(q, now).accepted);
       if (accepted.length) await sink(accepted, now);
       const ok = new Set<string>();
-      for (const s of ALL) for (const v of ["hl-tradexyz", "arcus"] as OrderVenue[]) if (book.check(s, now, v).ok) ok.add(`${v}|${s}`);
+      for (const s of ALL) for (const v of ["hl-tradexyz"] as OrderVenue[]) if (book.check(s, now, v).ok) ok.add(`${v}|${s}`);
       okAt.set(now, ok);
       for (const m of masters) env.feeds.per.get(m)!.highs20d = { ...hi };
       await env.runner.tick(now);
@@ -114,7 +114,7 @@ describe("R8 end to end with the feed attached", () => {
       const at = T0 + t * 60_000;
       const rb = bookFromLog(all, undefined, at);
       const ok = new Set<string>();
-      for (const s of ALL) for (const v of ["hl-tradexyz", "arcus"] as OrderVenue[]) if (rb.check(s, at, v).ok) ok.add(`${v}|${s}`);
+      for (const s of ALL) for (const v of ["hl-tradexyz"] as OrderVenue[]) if (rb.check(s, at, v).ok) ok.add(`${v}|${s}`);
       expect([...ok].sort()).toEqual([...okAt.get(at)!].sort());
     }
     expect(fx.calls()).toBe(0);
@@ -148,16 +148,16 @@ describe("R8 end to end with the feed attached", () => {
     expect(v.orders.filter((o) => o.reduceOnly).length).toBeGreaterThan(0);
   }, 60_000);
 
-  test("R8 a live-shaped round from the fixtures feeds the runner (Arcus outside RTH: no Arcus opens)", async () => {
+  test("R8 a live-shaped round from the fixtures feeds the runner (venues without a feed open nothing)", async () => {
     const fx = fixtureFetch();
     const f = createPriceFeed({ network: "mainnet", symbols: SYMBOLS, fetch: fx.fetch, paceMs: 0, sleep: async () => {} }, () => REC_MS);
     await f.pollOnce();
     const snap = await priceFeeds(f.book, "mainnet", SYMBOLS).snapshot("0xabc", REC_MS);
     expect(Object.keys(snap.prices).sort()).toEqual([...SYMBOLS].sort());
     expect(snap.prices.SPX).toBeGreaterThan(5000); // the HL index, the first venue listing SPX on mainnet
-    for (const s of SYMBOLS) expect(snap.refuseNewRisk!("arcus", s)).toBe(`no_venue_quote ${s} arcus`);
+    for (const s of SYMBOLS) expect(snap.refuseNewRisk!("hl-kinetiq", s)).toBe(`no_price_source ${s} hl-kinetiq`);
     for (const s of SYMBOLS) expect(snap.refuseNewRisk!("hl-tradexyz", s)).toBeNull();
     expect(snap.refuseNewRisk!("hl-tradexyz", "XAU")).toBe("no_quote XAU");
-    expect(snap.refuseNewRisk!("rhc-spot" as never, "NVDA")).toMatch(/^no_price_source/);
+    expect(snap.refuseNewRisk!("hl-core" as never, "NVDA")).toMatch(/^no_price_source/);
   });
 });

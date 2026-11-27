@@ -22,7 +22,7 @@ const views: MarketView[] = (() => {
 
 function replay() {
   const ms = [
-    parseMandate("weekend-hedge", { hedgeRatio: 0.6, index: "NDX", venue: "arcus" }, t0),
+    parseMandate("weekend-hedge", { hedgeRatio: 0.6, index: "NDX", venue: "hl-tradexyz" }, t0),
     parseMandate("protect", { dropPct: 4, stocks: ["NVDA", "TSLA"] }, t0),
     parseMandate("quiet-dip", { watchlist: ["AAPL", "NVDA"], dipPct: 3, weeklyLimitUsd: 2000, venue: "hl-tradexyz" }, t0),
   ];

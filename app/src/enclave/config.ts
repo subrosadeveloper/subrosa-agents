@@ -81,7 +81,7 @@ export function regionCanOpen(c: EnclaveConfig): void {
 
 /**
  * R11: mainnet starts only when every enabled venue's agent-cannot-withdraw proof (07 R11, 08 R11) is recorded as
- * VERIFIED in the integrator's flag file: {"hl-tradexyz": "VERIFIED", "arcus": "VERIFIED", ...}.
+ * VERIFIED in the integrator's flag file: {"hl-tradexyz": "VERIFIED", "hl-kinetiq": "VERIFIED", ...}.
  */
 export function mainnetGuard(venues: AgentVenue[], file: string | undefined): void {
   if (!file) throw new ConfigError("NET=mainnet needs ENCLAVE_MAINNET_PROOFS (agent-cannot-withdraw flag file)");

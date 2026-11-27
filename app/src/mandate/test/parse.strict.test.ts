@@ -4,7 +4,7 @@ import { ParseError, parseMandate, type TemplateId } from "../parse";
 
 const WH = { hedgeRatio: 0.5, index: "SPX", venue: "hl-tradexyz" };
 const PR = { dropPct: 10, coverRatio: 0.5, stocks: ["NVDA", "TSLA"] };
-const QD = { watchlist: ["AAPL"], dipPct: 5, weeklyLimitUsd: 1000, venue: "arcus" };
+const QD = { watchlist: ["AAPL"], dipPct: 5, weeklyLimitUsd: 1000, venue: "hl-tradexyz" };
 const T0 = 1_790_000_000_000;
 
 type Case = [name: string, template: TemplateId, params: unknown, field: string];
@@ -14,7 +14,7 @@ const BAD: Case[] = [
   ["params string", "protect", "drop 10%", "params"],
   ["unknown field", "weekend-hedge", { ...WH, leverage: 5 }, "leverage"],
   ["unknown field proto-ish", "protect", { ...PR, master: "0xabc" }, "master"],
-  ["hedgeRatio missing", "weekend-hedge", { index: "SPX", venue: "arcus" }, "hedgeRatio"],
+  ["hedgeRatio missing", "weekend-hedge", { index: "SPX", venue: "hl-tradexyz" }, "hedgeRatio"],
   ["hedgeRatio string", "weekend-hedge", { ...WH, hedgeRatio: "0.5" }, "hedgeRatio"],
   ["hedgeRatio low", "weekend-hedge", { ...WH, hedgeRatio: 0.2 }, "hedgeRatio"],
   ["hedgeRatio high", "weekend-hedge", { ...WH, hedgeRatio: 1.01 }, "hedgeRatio"],
@@ -22,7 +22,7 @@ const BAD: Case[] = [
   ["hedgeRatio Infinity", "weekend-hedge", { ...WH, hedgeRatio: Infinity }, "hedgeRatio"],
   ["index unknown", "weekend-hedge", { ...WH, index: "DJI" }, "index"],
   ["index lowercase", "weekend-hedge", { ...WH, index: "spx" }, "index"],
-  ["index missing", "weekend-hedge", { hedgeRatio: 0.5, venue: "arcus" }, "index"],
+  ["index missing", "weekend-hedge", { hedgeRatio: 0.5, venue: "hl-tradexyz" }, "index"],
   ["venue lighter", "weekend-hedge", { ...WH, venue: "lighter-rh" }, "venue"],
   ["venue number", "weekend-hedge", { ...WH, venue: 1 }, "venue"],
   ["dropPct low", "protect", { ...PR, dropPct: 2.99 }, "dropPct"],
@@ -47,9 +47,9 @@ const BAD: Case[] = [
   ["weeklyLimitUsd string", "quiet-dip", { ...QD, weeklyLimitUsd: "1000" }, "weeklyLimitUsd"],
   ["weeklyLimitUsd low", "quiet-dip", { ...QD, weeklyLimitUsd: 10 }, "weeklyLimitUsd"],
   ["weeklyLimitUsd high", "quiet-dip", { ...QD, weeklyLimitUsd: 1e9 }, "weeklyLimitUsd"],
-  ["venue rhc-spot before 17", "quiet-dip", { ...QD, venue: "rhc-spot" }, "venue"],
+  ["venue elysium-spot is W2", "quiet-dip", { ...QD, venue: "elysium-spot" }, "venue"],
   ["watchlist not allowed", "quiet-dip", { ...QD, watchlist: ["AAPL", "DOGE"] }, "watchlist[1]"],
-  ["watchlist missing", "quiet-dip", { dipPct: 5, weeklyLimitUsd: 1000, venue: "arcus" }, "watchlist"],
+  ["watchlist missing", "quiet-dip", { dipPct: 5, weeklyLimitUsd: 1000, venue: "hl-tradexyz" }, "watchlist"],
 ];
 
 describe("R1 parse.strict", () => {

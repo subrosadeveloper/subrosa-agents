@@ -29,7 +29,7 @@ const base = (u: { address: string }) => `/v1/masters/${u.address}`;
 const at = (w: W) => ({ ts: w.t });
 const join = async (w: W, u = newUser()) => { const r = await onboard({ fetch: (q) => w.app.fetch(q) }, w.env, u); expect(r.active.status).toBe(200); return u; };
 /** onboard() stamps requests with the helpers' own counter; these tests run on their own clock. */
-async function onboardAt(w: W, u = newUser(), venue: "hl-tradexyz" | "arcus" | "rhc-spot" = "hl-tradexyz") {
+async function onboardAt(w: W, u = newUser(), venue: "hl-tradexyz" | "hl-kinetiq" | "hl-core" = "hl-tradexyz") {
   const ask = await signed(w.app, u, "POST", `${base(u)}/agents`, { venue }, at(w));
   const reply = (await ask.clone().json()) as Record<string, any>;
   if (!ask.ok) return { u, ask, active: ask, reply, key: Buffer.alloc(0) };
@@ -47,7 +47,7 @@ describe("the newcomer path", () => {
     const w = await world();
     for (let i = 0; i < 40; i++) {
       const u = newUser();
-      const r = await signed(w.app, u, "POST", `${base(u)}/agents`, { venue: i % 2 ? "arcus" : "hl-tradexyz" }, at(w));
+      const r = await signed(w.app, u, "POST", `${base(u)}/agents`, { venue: i % 2 ? "hl-kinetiq" : "hl-tradexyz" }, at(w));
       expect(r.status).toBe(200);
       const j = (await r.json()) as Record<string, unknown>;
       expect(typeof j.ticket).toBe("string");
@@ -103,20 +103,10 @@ describe("the newcomer path", () => {
     expect((await onboardAt(w)).active.status).toBe(200); // the one place was not left reserved
   });
 
-  test("rhc-spot cannot produce a seat until a chain read shows the vault policy names the agent; there is no venue without a confirm", async () => {
-    // the production confirmer with no chain reader wired, which is how main.ts builds it
-    const calls: string[] = [];
-    const c = httpConfirmer("testnet", { fetch: (async (u: string) => { calls.push(String(u)); return new Response("{}", { status: 500 }); }) as unknown as typeof fetch });
+  test("every HL venue confirms only on Hyperliquid's own ok; there is no venue without a confirm", async () => {
     const agent = "0x00000000000000000000000000000000000000aa", master = "0x00000000000000000000000000000000000000bb" as const;
     const ap = { body: null, signature: `0x${"11".repeat(65)}` as const, validUntilMs: 1 };
-    expect(await c.confirm("rhc-spot", master, agent, ap)).toEqual({ ok: false, code: "rhc_policy_read_missing" });
-    expect(calls).toEqual([]);
-    // with a reader: only the agent the policy names, and a failed read confirms nothing
-    const named = (a: string | null) => httpConfirmer("testnet", { rhcPolicyAgent: async () => a });
-    expect((await named(agent.toUpperCase().replace("0X", "0x")).confirm("rhc-spot", master, agent, ap)).ok).toBe(true);
-    expect((await named("0x00000000000000000000000000000000000000cc").confirm("rhc-spot", master, agent, ap)).ok).toBe(false);
-    expect((await named(null).confirm("rhc-spot", master, agent, ap)).ok).toBe(false);
-    expect((await httpConfirmer("testnet", { rhcPolicyAgent: async () => { throw new Error("rpc"); } }).confirm("rhc-spot", master, agent, ap))).toEqual({ ok: false, code: "chain_read_failed" });
+    const c = httpConfirmer("testnet", { fetch: (async () => new Response("{}", { status: 500 })) as unknown as typeof fetch });
     expect((await c.confirm("nowhere" as never, master, agent, ap)).ok).toBe(false);
     // hl and arcus: only the venue's own acceptance confirms
     const venue = (status: number, body: unknown) => httpConfirmer("testnet", { fetch: (async () => new Response(JSON.stringify(body), { status })) as unknown as typeof fetch });
@@ -124,16 +114,8 @@ describe("the newcomer path", () => {
     expect((await venue(200, { status: "ok" }).confirm("hl-tradexyz", master, agent, hlAp)).ok).toBe(true);
     expect((await venue(200, { status: "err", response: "Must deposit before performing actions" }).confirm("hl-tradexyz", master, agent, hlAp)).ok).toBe(false);
     expect((await venue(500, {}).confirm("hl-tradexyz", master, agent, hlAp)).ok).toBe(false);
-    expect((await venue(403, { error: "address not on access whitelist" }).confirm("arcus", master, agent, hlAp)).ok).toBe(false);
-    // over the API, with the confirmer refusing rhc-spot as production does
-    const w = await world();
-    w.env.poster.confirm = async (v) => { w.env.poster.calls++; return v === "rhc-spot" ? { ok: false, code: "rhc_policy_read_missing" } : { ok: true }; };
-    const r = await onboardAt(w, newUser(), "rhc-spot");
-    expect(r.ask.status).toBe(200);
-    expect(r.reply.typedData).toBeNull();
-    expect(r.active.status).toBe(502);
-    expect(w.env.vault.stats().seats).toBe(0);
-    expect(w.sealer.writes).toBe(0);
+    expect((await venue(403, { error: "address not on access whitelist" }).confirm("hl-kinetiq", master, agent, hlAp)).ok).toBe(false);
+    expect((await venue(200, { status: "ok" }).confirm("hl-core", master, agent, hlAp)).ok).toBe(true);
   });
 
   test("a ticket is refused when forged, expired, for another master or already used; a used agent can never be activated again (R2, P5)", async () => {
@@ -246,7 +228,7 @@ describe("the newcomer path", () => {
     const huge: unknown[] = []; while (JSON.stringify(huge).length < 7_000) huge.push({});
     const writes = w.sealer.writes, calls = w.env.poster.calls;
     for (const who of ["newcomer", "owner"] as const) {
-      for (const [route, body] of [["agents", { venue: "arcus", accountIndex: huge }], ["agents", { venue: "arcus", accountIndex: 255 }], ["agents", { venue: "hl-tradexyz", accountIndex: 1 }],
+      for (const [route, body] of [["agents", { venue: "hl-kinetiq", accountIndex: huge }], ["agents", { venue: "hl-kinetiq", accountIndex: 255 }], ["agents", { venue: "hl-tradexyz", accountIndex: 1 }],
         ["agents", { venue: "hl-tradexyz", zz: 1 }], ["agents/active", { venue: "hl-tradexyz", signature: huge }], ["agents", []]] as const) {
         w.t += 100;
         const r = who === "owner" ? await own(w, o.u, o.key, "POST", route, body) : await signed(w.app, newUser(), "POST", `/v1/masters/${newUser().address}/${route}`, body, at(w));

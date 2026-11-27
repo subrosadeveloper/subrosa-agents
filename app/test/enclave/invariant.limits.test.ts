@@ -24,11 +24,11 @@ async function runInvariant(): Promise<string> {
     const masters: string[] = [];
     const exposure = new Map<string, Record<string, number>>();
     for (let i = 0; i < MASTERS; i++) {
-      const venue = pick(["hl-tradexyz", "arcus"] as const);
+      const venue = pick(["hl-tradexyz"] as const);
       const kind = pick(["quiet-dip", "protect", "weekend-hedge"] as const);
       const params = kind === "quiet-dip" ? { watchlist: sub(), dipPct: 2 + Math.floor(r() * 8), weeklyLimitUsd: pick([500, 5000, 20_000, 50_000]), venue }
         : kind === "protect" ? { dropPct: 3 + Math.floor(r() * 10), coverRatio: 0.1 + Math.round(r() * 9) / 10, stocks: sub() }
-        : { hedgeRatio: 0.25 + Math.round(r() * 3) / 4, index: venue === "arcus" ? pick(["SPX", "NDX"] as const) : "NDX", venue };
+        : { hedgeRatio: 0.25 + Math.round(r() * 3) / 4, index: "NDX" as const, venue };
       // protect routes to the first venue listing the stock (hl-tradexyz on testnet)
       const v = kind === "protect" ? "hl-tradexyz" : venue;
       const id = `0x${sha256Hex(`invariant-master|${i}`).slice(26)}` as `0x${string}`;

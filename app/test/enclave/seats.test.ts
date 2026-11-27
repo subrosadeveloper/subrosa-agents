@@ -22,9 +22,9 @@ describe("derived agent keys and tickets", () => {
     const id = a.agentId(addr(1), "hl-tradexyz", T0);
     expect(id).toMatch(/^0x[0-9a-f]{40}$/);
     expect(b.agentId(addr(1), "hl-tradexyz", T0)).toBe(id);
-    const others = [a.agentId(addr(2), "hl-tradexyz", T0), a.agentId(addr(1), "rhc-spot", T0), a.agentId(addr(1), "hl-tradexyz", T0 + 1), other.agentId(addr(1), "hl-tradexyz", T0)];
+    const others = [a.agentId(addr(2), "hl-tradexyz", T0), a.agentId(addr(1), "hl-core", T0), a.agentId(addr(1), "hl-tradexyz", T0 + 1), other.agentId(addr(1), "hl-tradexyz", T0)];
     expect(new Set([id, ...others]).size).toBe(5);
-    expect(a.agentId(addr(1), "arcus", T0)).toMatch(/^[0-9a-f]{64}$/);
+    expect(a.agentId(addr(1), "hl-kinetiq", T0)).toMatch(/^[0-9a-f]{64}$/);
     expect(sealer.writes).toBe(0); // deriving stores nothing
     // the signer the runner gets is the key the seat's id names
     const env = await makeEnv({ sealer: new MemorySealer(ROOT) });
@@ -36,14 +36,14 @@ describe("derived agent keys and tickets", () => {
 
   test("a ticket is at most 512 characters, checks with its HMAC alone, and any change to it is refused", async () => {
     const st = await SeatStore.open(new MemorySealer(ROOT)), other = await SeatStore.open(new MemorySealer(new Uint8Array(32).fill(8)));
-    const tk = st.issueTicket({ master: addr(1), venue: "arcus", t: T0, accountIndex: 9 });
+    const tk = st.issueTicket({ master: addr(1), venue: "hl-kinetiq", t: T0, accountIndex: 9 });
     expect(tk.length).toBeLessThanOrEqual(TICKET_MAX_CHARS);
     expect(tk).toMatch(/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/);
-    expect(st.readTicket(tk)).toEqual({ master: addr(1), venue: "arcus", t: T0, accountIndex: 9 });
+    expect(st.readTicket(tk)).toBeNull(); // no W1 venue takes an account index: a ticket naming one is refused
     expect(st.readTicket(st.issueTicket({ master: addr(1), venue: "hl-tradexyz", t: T0 }))).toEqual({ master: addr(1), venue: "hl-tradexyz", t: T0 });
     expect(other.readTicket(tk)).toBeNull(); // another enclave's ticket
     const [body, mac] = tk.split(".") as [string, string];
-    const forged = Buffer.from(JSON.stringify([1, addr(2), "arcus", T0, 9])).toString("base64url");
+    const forged = Buffer.from(JSON.stringify([1, addr(2), "hl-kinetiq", T0, 9])).toString("base64url");
     for (const bad of [`${forged}.${mac}`, `${body}.${mac.slice(0, -1)}A`, `${body}`, `${body}.${mac}.x`, "", "x".repeat(600), `${body}.${"A".repeat(43)}`]) expect(st.readTicket(bad)).toBeNull();
   });
 });
@@ -74,8 +74,8 @@ describe("the seat record", () => {
     const st = await SeatStore.open(sealer, { nowMs: T0 });
     const m = addr(1);
     st.admit(m, "hl-tradexyz", { t: T0, id: st.agentId(m, "hl-tradexyz", T0), validUntilMs: T0 + 30 * DAY }, KEY, T0);
-    st.admit(m, "rhc-spot", { t: T0 + 1, id: st.agentId(m, "rhc-spot", T0 + 1), validUntilMs: T0 + 30 * DAY }, KEY, T0 + 1);
-    st.admit(m, "arcus", { t: T0 + 2, id: st.agentId(m, "arcus", T0 + 2), validUntilMs: T0 + 30 * DAY, accountIndex: 9 }, KEY, T0 + 2);
+    st.admit(m, "hl-core", { t: T0 + 1, id: st.agentId(m, "hl-core", T0 + 1), validUntilMs: T0 + 30 * DAY }, KEY, T0 + 1);
+    st.admit(m, "hl-kinetiq", { t: T0 + 2, id: st.agentId(m, "hl-kinetiq", T0 + 2), validUntilMs: T0 + 30 * DAY }, KEY, T0 + 2);
     await st.save(m);
     expect(sealer.blobCount).toBe(1);
     expect(sealer.largestEver).toBeLessThanOrEqual(SEAT_RECORD_MAX_BYTES);
@@ -93,7 +93,7 @@ describe("the seat record", () => {
     expect(() => put(st, addr(1), T0)).toThrow(/forward/);
     expect(() => put(st, addr(1), T0 - 1)).toThrow(/forward/);
     put(st, addr(1), T0 + 1);
-    expect(() => st.admit(addr(2), "arcus", { t: T0, id: "ab".repeat(32), validUntilMs: T0 + DAY, accountIndex: 255 }, KEY, T0)).toThrow();
+    expect(() => st.admit(addr(2), "hl-kinetiq", { t: T0, id: "ab".repeat(32), validUntilMs: T0 + DAY, accountIndex: 255 }, KEY, T0)).toThrow();
     expect(() => st.admit(addr(2), "hl-tradexyz", { t: T0, id: "x".repeat(9_000), validUntilMs: T0 + DAY }, KEY, T0)).toThrow();
     expect(() => st.admit(addr(2), "hl-tradexyz", { t: T0, id: addr(9), validUntilMs: T0 + DAY, accountIndex: 1 }, KEY, T0)).toThrow();
     expect(st.has(addr(2))).toBe(false);

@@ -9,7 +9,11 @@ export const TEMPLATE_IDS: readonly TemplateId[] = ["weekend-hedge", "protect", 
 
 export interface WeekendHedgeParams { hedgeRatio: number; index: "SPX" | "NDX"; venue: PerpVenue }
 export interface ProtectParams { dropPct: number; coverRatio: number; stocks: string[] }
-export interface QuietDipParams { watchlist: string[]; dipPct: number; weeklyLimitUsd: number; venue: "hl-tradexyz" | "arcus" | "rhc-spot" }
+export interface QuietDipParams { watchlist: string[]; dipPct: number; weeklyLimitUsd: number; venue: PerpVenue }
+
+/** Venue names a mandate may give: the W1 perp venues, and Elysium spot, which is named so it can be refused (D46). */
+const PERP_VENUES = ["hl-tradexyz", "hl-kinetiq", "hl-core"] as const;
+const NAMED_VENUES = [...PERP_VENUES, "elysium-spot"] as const;
 
 export interface Mandate { template: TemplateId; params: unknown; createdMs: number; hash: `0x${string}`; network: Network }
 
@@ -81,7 +85,7 @@ function parseParams(template: TemplateId, params: unknown, network: Network): u
       const o = object(params, ["hedgeRatio", "index", "venue"]);
       const hedgeRatio = num(o, "hedgeRatio", LIMITS.hedgeRatio);
       const index = oneOf(o, "index", ["SPX", "NDX"] as const);
-      const venue = oneOf(o, "venue", ["hl-tradexyz", "arcus"] as const);
+      const venue = oneOf(o, "venue", PERP_VENUES);
       if (!isAllowedMarket(index)) throw new ParseError("index", "market_not_allowed");
       if (!isAllowedVenue(venue)) throw new ParseError("venue", "venue_not_allowed");
       if (venueMarketId(network, venue, index) === undefined) throw new ParseError("venue", "index_not_listed_on_venue");
@@ -98,9 +102,10 @@ function parseParams(template: TemplateId, params: unknown, network: Network): u
     }
     case "quiet-dip": {
       const o = object(params, ["watchlist", "dipPct", "weeklyLimitUsd", "venue"]);
-      const venue = oneOf(o, "venue", ["hl-tradexyz", "arcus", "rhc-spot"] as const);
-      // Stock Token spot needs the vault path (todo 17); until it lands the venue is refused here.
-      if (venue === "rhc-spot") throw new ParseError("venue", "rhc_spot_not_available_yet");
+      const named = oneOf(o, "venue", NAMED_VENUES);
+      // Elysium spot is W2: it needs the vault path and an on-chain price (D45); until both exist it is refused here.
+      if (named === "elysium-spot") throw new ParseError("venue", "elysium_spot_not_available_yet");
+      const venue: PerpVenue = named;
       if (!isAllowedVenue(venue)) throw new ParseError("venue", "venue_not_allowed");
       const dipPct = num(o, "dipPct", LIMITS.dipPct);
       const weeklyLimitUsd = num(o, "weeklyLimitUsd", LIMITS.weeklyLimitUsd);

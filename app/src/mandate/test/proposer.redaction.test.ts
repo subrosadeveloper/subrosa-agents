@@ -47,7 +47,7 @@ describe("R8 proposer.redaction", () => {
   });
 
   test("the redacted mandate carries only template, params, time, hash and network", () => {
-    const m = parseMandate("quiet-dip", { watchlist: ["AAPL"], dipPct: 5, weeklyLimitUsd: 1000, venue: "arcus" }, now);
+    const m = parseMandate("quiet-dip", { watchlist: ["AAPL"], dipPct: 5, weeklyLimitUsd: 1000, venue: "hl-tradexyz" }, now);
     const r = redact({ ...m, owner: MASTER } as typeof m, leaky);
     expect(Object.keys(r.mandate).sort()).toEqual(["createdMs", "hash", "network", "params", "template"]);
     expect(JSON.stringify(r.mandate)).not.toContain(MASTER.slice(2));

@@ -27,7 +27,7 @@ describe("at N_MAX seats on the file sealer", () => {
     for (let i = 0; i < N_MAX_DEFAULT; i++) {
       const key = Buffer.alloc(32, i & 255); // a request key of its own per seat, as in life
       st.admit(addr(i), "hl-tradexyz", { t: TEST_T0, id, validUntilMs: TEST_T0 + 30 * DAY }, key, TEST_T0);
-      st.admit(addr(i), "arcus", { t: TEST_T0, id: "ab".repeat(32), validUntilMs: TEST_T0 + 30 * DAY, accountIndex: 9 }, key, TEST_T0);
+      st.admit(addr(i), "hl-kinetiq", { t: TEST_T0, id: `0x${"ab".repeat(20)}`, validUntilMs: TEST_T0 + 30 * DAY }, key, TEST_T0);
     }
     // every seat with its limits and a full replay ring (64 pairs), as after a busy minute
     for (let i = 0; i < N_MAX_DEFAULT; i++) { const x = st.get(addr(i))!; for (let k = 0; k < 64; k++) expect(x.once(TEST_T0 + k, i * 64 + k)).toBe(true); }

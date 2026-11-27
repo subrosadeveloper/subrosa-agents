@@ -2,6 +2,7 @@
 // Trades with an enclave-held agent Signer; reads with the MASTER address (agents cannot query), always with `dex`.
 // It can only emit HL_AGENT_ACTIONS types (signL1Action enforces it) and never a builder field.
 // Reduce-only orders are never blocked here: the gate hook, read failures and the $10 minimum do not apply to them.
+import type { HlVenue } from "../../../../sdk/src/policy";
 import type { PlaceResult, Signer, VenueAdapter, VenueFill, VenueOrder, VenuePosition } from "../types";
 import { hlAssetId, hlConfig, type HlNet } from "./config";
 import { BACKOFF_MAX_WAIT_MS, postJson } from "./http";
@@ -36,7 +37,7 @@ export interface HyperliquidAdapterOpts {
 export const CH_TTL_MS = 2000;
 
 export class HyperliquidAdapter implements VenueAdapter {
-  readonly id = "hl-tradexyz" as const;
+  readonly id: HlVenue;
   readonly net: HlNet;
   readonly dex: string;
   readonly master: `0x${string}`;
@@ -52,7 +53,9 @@ export class HyperliquidAdapter implements VenueAdapter {
   /** Every action body this adapter posted (for the no-builder / agent-actions scans). */
   readonly posted: unknown[] = [];
 
-  constructor(private opts: HyperliquidAdapterOpts) {
+  /** `id` is the HL venue this adapter serves (one agent and one dex each); trade.xyz when left out. */
+  constructor(private opts: HyperliquidAdapterOpts, id: HlVenue = "hl-tradexyz") {
+    this.id = id;
     const c = hlConfig(opts.net, opts.dex);
     this.net = opts.net; this.dex = c.dex; this.api = c.api; this.master = opts.master; this.agent = opts.agent;
     if (opts.agent.address.toLowerCase() === opts.master.toLowerCase()) throw new Error("agent must differ from master");

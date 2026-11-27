@@ -17,7 +17,7 @@ describe("R5 quiet-dip.limit", () => {
     for (let path = 0; path < 5000; path++) {
       const r = rng(`quiet-dip-${path}`);
       const limit = Math.round(50 + r() * 49_950);
-      const m = parseMandate("quiet-dip", { watchlist: STOCKS, dipPct: 2 + Math.floor(r() * 29), weeklyLimitUsd: limit, venue: r() < 0.5 ? "arcus" : "hl-tradexyz" }, t0);
+      const m = parseMandate("quiet-dip", { watchlist: STOCKS, dipPct: 2 + Math.floor(r() * 29), weeklyLimitUsd: limit, venue: r() < 0.5 ? "hl-tradexyz" : "hl-tradexyz" }, t0);
       const rules = compile(m);
       let s: Record<string, RuleState> = {};
       const price: Record<string, number> = { AAPL: 100, MSFT: 100, NVDA: 100 };
@@ -53,7 +53,7 @@ describe("R5 quiet-dip.limit", () => {
   }, 60_000); // 5,000 paths: the 5 s default flakes on a loaded machine
 
   test("pieces stop once the week is spent and restart on Monday 00:00 ET", () => {
-    const m = parseMandate("quiet-dip", { watchlist: ["AAPL"], dipPct: 5, weeklyLimitUsd: 1000, venue: "arcus" }, 0);
+    const m = parseMandate("quiet-dip", { watchlist: ["AAPL"], dipPct: 5, weeklyLimitUsd: 1000, venue: "hl-tradexyz" }, 0);
     const rules = compile(m);
     let s: Record<string, RuleState> = {};
     let t = et("2026-11-09", 9, 30);
@@ -70,7 +70,7 @@ describe("R5 quiet-dip.limit", () => {
   });
 
   test("reported spend above what the rule proposed still caps it; a tail below 1% is not bought", () => {
-    const m = parseMandate("quiet-dip", { watchlist: ["AAPL"], dipPct: 5, weeklyLimitUsd: 1000, venue: "arcus" }, 0);
+    const m = parseMandate("quiet-dip", { watchlist: ["AAPL"], dipPct: 5, weeklyLimitUsd: 1000, venue: "hl-tradexyz" }, 0);
     const [rule] = compile(m);
     const at = et("2026-11-10", 10);
     expect(propose([rule], view(at, { prices: { AAPL: 90 }, highs20d: { AAPL: 100 }, weekSpentUsd: 980 }), {}).intents).toMatchObject([{ notionalUsd: 20 }]);
@@ -78,7 +78,7 @@ describe("R5 quiet-dip.limit", () => {
   });
 
   test("triggers at exactly the dip threshold, not above it", () => {
-    const [rule] = compile(parseMandate("quiet-dip", { watchlist: ["AAPL"], dipPct: 10, weeklyLimitUsd: 1000, venue: "arcus" }, 0));
+    const [rule] = compile(parseMandate("quiet-dip", { watchlist: ["AAPL"], dipPct: 10, weeklyLimitUsd: 1000, venue: "hl-tradexyz" }, 0));
     const at = et("2026-11-10", 10);
     expect(propose([rule], view(at, { prices: { AAPL: 90.01 }, highs20d: { AAPL: 100 } }), {}).intents).toEqual([]);
     expect(propose([rule], view(at, { prices: { AAPL: 90 }, highs20d: { AAPL: 100 } }), {}).intents.length).toBe(1);

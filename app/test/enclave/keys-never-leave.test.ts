@@ -40,7 +40,7 @@ describe("R1 keys never leave", () => {
 
     await hit(app.fetch(new Request("http://e/v1/health")));
     const reqKey = Buffer.alloc(32, 0x4b);
-    for (const venue of ["hl-tradexyz", "arcus", "rhc-spot"]) {
+    for (const venue of ["hl-tradexyz", "hl-kinetiq", "hl-core"]) {
       const made = await s("POST", `${base}/agents`, { venue });
       expect(made.status).toBe(200);
       const td = made.json().typedData; // RC3: the approval must really be signed by the master before it is relayed
@@ -61,7 +61,7 @@ describe("R1 keys never leave", () => {
     await hit(app.fetch(new Request("http://e/v1/keys/export")));
     await hit(app.fetch(new Request(`http://e${base}/agents/key`)));
     // run the pipeline (this master's agents plus a second one) so the replay log and adapters see the signers
-    const m2 = await addMaster(env, now, "quiet-dip", { watchlist: ["NVDA", "TSLA"], dipPct: 2, weeklyLimitUsd: 5000, venue: "arcus" }, "arcus");
+    const m2 = await addMaster(env, now, "quiet-dip", { watchlist: ["NVDA", "TSLA"], dipPct: 2, weeklyLimitUsd: 5000, venue: "hl-tradexyz" }, "hl-kinetiq");
     env.feeds.snap = { prices: { NVDA: 90, TSLA: 90 }, highs20d: { NVDA: 100, TSLA: 100 }, stockExposureUsd: {} };
     for (let i = 0; i < 20; i++) await env.runner.tick(T0 + i * 60_000);
     // force an internal error: the 500 body must be generic
@@ -89,7 +89,7 @@ describe("R1 keys never leave", () => {
     const day = "2026-11-17";
     const plain = (await env.log.verified(day)).map((x) => JSON.stringify(x));
     const files = filesUnder(dir).filter((f) => !f.endsWith("dev-root.key")).map((f) => readFileSync(f).toString("latin1"));
-    const vaultDump = [JSON.stringify(env.vault), JSON.stringify(await env.vault.signer(u.address, "hl-tradexyz", now)), JSON.stringify(await env.vault.signer(m2, "arcus", now)),
+    const vaultDump = [JSON.stringify(env.vault), JSON.stringify(await env.vault.signer(u.address, "hl-tradexyz", now)), JSON.stringify(await env.vault.signer(m2, "hl-kinetiq", now)),
       JSON.stringify(await env.vault.reporter()), String(Object.keys(await env.vault.signer(u.address, "hl-tradexyz", now)))];
     const haystacks = [...outputs, ...env.logLines, ...captured, ...plain, ...files, ...vaultDump];
     expect(plain.length).toBeGreaterThan(3);

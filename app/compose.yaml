@@ -16,7 +16,7 @@ services:
     environment:
       NET: ${NET:-testnet}
       ENCLAVE_PORT: "8787"
-      ENCLAVE_VENUES: ${ENCLAVE_VENUES:-hl-tradexyz,arcus}
+      ENCLAVE_VENUES: ${ENCLAVE_VENUES:-hl-tradexyz,hl-kinetiq}
       ENCLAVE_JOBS: api,runner
       ENCLAVE_OPERATOR_TOKEN_SHA256: ${ENCLAVE_OPERATOR_TOKEN_SHA256:-}
       ENCLAVE_BOT_TOKEN_SHA256: ${ENCLAVE_BOT_TOKEN_SHA256:-}

@@ -24,7 +24,7 @@ const probe = async (w: { app: { fetch: (r: Request) => Response | Promise<Respo
   const r = await w.app.fetch(new Request(`http://enclave/v1/masters/${master}/${route}`, { method: "POST", body: raw, headers: { "content-type": "application/json", ...headers } }));
   return `${r.status} ${JSON.stringify(await r.json())}`;
 };
-const BODIES = ["{}", "", "not json", "[]", "null", `{"venue":"nowhere"}`, `{"venue":"hl-tradexyz","extra":1}`, `{"venue":"hl-tradexyz"}`, `{"venue":"arcus","accountIndex":77}`];
+const BODIES = ["{}", "", "not json", "[]", "null", `{"venue":"nowhere"}`, `{"venue":"hl-tradexyz","extra":1}`, `{"venue":"hl-tradexyz"}`, `{"venue":"hl-kinetiq","accountIndex":77}`];
 const BAD_MAC = { "x-subrosa-mac": "00".repeat(32), "x-subrosa-epoch": "1", "x-subrosa-ts": String(TEST_T0) };
 
 test("ADM-2: every keyless body gets the same answer for a seated master and a stranger, on both agents routes", async () => {

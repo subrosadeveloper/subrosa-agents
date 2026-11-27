@@ -23,7 +23,7 @@ describe("RC17 region gate on new-strategy routes", () => {
   for (const [name, country, mode] of [["restricted country (US)", "US", "db"], ["unknown country", undefined, "db"], ["header from an untrusted peer", "DE", "header"]] as const) {
     test(`rc17: ${name}: agents, agents/active and mandate get 403`, async () => {
       const { app, u, base, env } = await at(country, mode);
-      expect((await signed(app, u, "POST", `${base}/agents`, { venue: "arcus" })).status).toBe(403);
+      expect((await signed(app, u, "POST", `${base}/agents`, { venue: "hl-kinetiq" })).status).toBe(403);
       expect((await signed(app, u, "POST", `${base}/agents/active`, { ticket: "a.b", signature: `0x${"11".repeat(65)}`, reqKey: `0x${"5a".repeat(32)}` })).status).toBe(403);
       expect((await signed(app, u, "POST", `${base}/mandate`, MANDATE)).status).toBe(403);
       expect(env.poster.calls).toBe(0);

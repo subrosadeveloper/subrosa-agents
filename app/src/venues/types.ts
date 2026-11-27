@@ -15,7 +15,7 @@ export interface VenuePosition { market: string; sizeUsd: number; entryPx: numbe
 
 export interface VenueFill { market: string; side: "buy" | "sell"; usd: number; px: number; atMs: number; fee: number; clientId?: string }
 
-export type VenueId = "hl-tradexyz" | "arcus" | "lighter-rh" | "rhc-spot";
+export type VenueId = "hl-core" | "hl-tradexyz" | "hl-kinetiq";
 
 export type PlaceResult = { ok: true; orderId: string } | { ok: false; code: string; raw: unknown };
 

@@ -13,12 +13,12 @@
 // Timers: reap() only. It never runs inside a request.
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { privateKeyToAccount } from "viem/accounts";
-import { arcusKeyFromSeed } from "../venues/arcus";
+import { HL_VENUES, type HlVenue } from "../../../sdk/src/policy";
 import { recordWriter, SEAT_RECORD_MAX_BYTES, type RecordWriter } from "./records";
 import { fromUtf8, type Sealer } from "./sealer";
 
-export type SeatVenue = "hl-tradexyz" | "rhc-spot" | "arcus";
-const VENUES: readonly SeatVenue[] = ["hl-tradexyz", "rhc-spot", "arcus"];
+export type SeatVenue = HlVenue;
+const VENUES: readonly SeatVenue[] = HL_VENUES;
 
 export const N_MAX_DEFAULT = 10_000;
 export const TICKET_TTL_MS = 10 * 60_000;
@@ -128,8 +128,8 @@ const isInt = (x: unknown, lo: number, hi: number): x is number => typeof x === 
 function venueSeatOf(v: SeatVenue, x: unknown): VenueSeat {
   const o = x as Record<string, unknown>;
   if (!o || typeof o !== "object" || !isInt(o.t, 1, Number.MAX_SAFE_INTEGER) || !isInt(o.validUntilMs, 1, Number.MAX_SAFE_INTEGER)) throw new SeatError("bad seat record");
-  if (typeof o.id !== "string" || !(v === "arcus" ? /^[0-9a-f]{64}$/ : /^0x[0-9a-f]{40}$/).test(o.id)) throw new SeatError("bad seat record");
-  if (o.accountIndex !== undefined && (v !== "arcus" || !isInt(o.accountIndex, 0, 9))) throw new SeatError("bad seat record");
+  if (typeof o.id !== "string" || !/^0x[0-9a-f]{40}$/.test(o.id)) throw new SeatError("bad seat record");
+  if (o.accountIndex !== undefined) throw new SeatError("bad seat record"); // no venue scopes a seat to a sub-account
   return o.accountIndex === undefined ? { t: o.t, id: o.id, validUntilMs: o.validUntilMs } : { t: o.t, id: o.id, validUntilMs: o.validUntilMs, accountIndex: o.accountIndex as number };
 }
 
@@ -192,12 +192,12 @@ export class SeatStore {
   private prf(label: string, master: string, venue: SeatVenue, t: number, alg: "sha256" | "sha512" = "sha256"): Buffer {
     return createHmac(alg, this.#root).update(`${label}|${master}|${venue}|${t}`).digest();
   }
-  /** The agent key for (master, venue, t): 32 bytes, a secp256k1 scalar or the Ed25519 seed for arcus. The caller wipes it. */
+  /** The agent key for (master, venue, t): 32 bytes, a secp256k1 scalar. The caller wipes it. */
   agentKey(master: string, venue: SeatVenue, t: number): Buffer { return Buffer.from(this.prf("agent/v1", master, venue, t, "sha512").subarray(0, 32)); }
-  /** The public side of that key: the agent address (lowercase), or the Ed25519 public key hex for arcus. */
+  /** The public side of that key: the agent address (lowercase). */
   agentId(master: string, venue: SeatVenue, t: number): string {
     const k = this.agentKey(master, venue, t);
-    try { return venue === "arcus" ? arcusKeyFromSeed(k).publicKeyHex : privateKeyToAccount(`0x${hex(k)}`).address.toLowerCase(); } finally { k.fill(0); }
+    try { return privateKeyToAccount(`0x${hex(k)}`).address.toLowerCase(); } finally { k.fill(0); }
   }
   /** Bytes that fix an approval's public name and validity for (master, venue, t); secret, so both look random. */
   approvalEntropy(master: string, venue: SeatVenue, t: number): Buffer { return this.prf("approval/v1", master, venue, t); }
@@ -222,8 +222,7 @@ export class SeatStore {
     if (!Array.isArray(a) || a.length < 4 || a.length > 5 || a[0] !== 1) return null;
     const [, master, venue, t, ai] = a as unknown[];
     if (typeof master !== "string" || !MASTER_RE.test(master) || typeof venue !== "string" || !(VENUES as readonly string[]).includes(venue) || !isInt(t, 1, Number.MAX_SAFE_INTEGER)) return null;
-    if (ai !== undefined && (venue !== "arcus" || !isInt(ai, 0, 9))) return null;
-    if (venue === "arcus" && ai === undefined) return null;
+    if (ai !== undefined) return null;
     return ai === undefined ? { master, venue: venue as SeatVenue, t } : { master, venue: venue as SeatVenue, t, accountIndex: ai as number };
   }
 

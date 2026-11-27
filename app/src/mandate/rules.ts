@@ -14,10 +14,8 @@ export interface MarketView {
   stockExposureUsd: Record<string, number>;
   positions: Record<string, number>; // `${venue}|${market}` (posKey) -> signed notional USD; never netted across venues
   weekSpentUsd: number;
-  /** D32: each stock token's current uiMultiplier (split factor), when the feed knows it. */
-  multipliers?: Record<string, number>;
-  /** Board line 79: the view comes from the market feed. A stock without a 20-day high, a holding (protect) or a
-   *  multiplier then gets no new position, and a missing holding is never read as zero. Closes are never held back. */
+  /** Board line 79: the view comes from the market feed. A stock without a 20-day high or a holding (protect) then
+   *  gets no new position, and a missing holding is never read as zero. Closes are never held back. */
   strict?: boolean;
   /** Simplification 2: what each rule's own orders did, judged by their client ids (never from the net position on
    *  the venue, which the user's own trades share). Keyed by rule id; absent = nothing sent yet. */
@@ -169,19 +167,16 @@ function protect(id: string, p: ProtectParams, stock: string, venue: PerpVenue):
       if (!fresh(v, venue)) return { intents: [], next: s }; // stale book: no open, re-send, give-up or recovery
       const price = v.prices[stock];
       if (!finitePos(price)) return { intents: [], next: s };
-      // D32: a split or reverse split changes the uiMultiplier; the high-water mark moves to the new share basis
-      // (high x old/new), so a 2:1 split never reads as a 50% crash and a reverse split never hides a real drop.
-      const mult = v.multipliers?.[stock];
-      let high0 = s.high as number;
-      const seen: RuleState = finitePos(mult) ? { mult } : finitePos(s.mult) ? { mult: s.mult } : {};
-      if (finitePos(mult) && finitePos(s.mult) && mult !== s.mult) high0 = high0 * (s.mult / mult);
-      // the reference is the higher of the high since the mandate started and the feed's 20-day high (current basis)
+      // a HIP-3 perp has no share basis to re-base (no split multiplier), so the high carries over as is
+      const high0 = s.high as number;
+      const seen: RuleState = {};
+      // the reference is the higher of the high since the mandate started and the feed's 20-day high
       const h20 = v.highs20d?.[stock];
       const high = Math.max(high0, price, finitePos(h20) ? h20 : 0);
       const known = typeof v.stockExposureUsd[stock] === "number" && Number.isFinite(v.stockExposureUsd[stock]);
       const exposure = finitePos(v.stockExposureUsd[stock]) ? v.stockExposureUsd[stock] : 0;
-      // fail closed (strict view): nothing new without a 20-day high, a holding and a multiplier for this stock
-      const complete = !v.strict || (finitePos(h20) && known && finitePos(mult));
+      // fail closed (strict view): nothing new without a 20-day high and a holding for this stock
+      const complete = !v.strict || (finitePos(h20) && known);
       if (s.hedged) {
         // recovered above high x (1 - drop/2), or nothing left to protect (a holding that could not be read is not zero)
         const recovered = price * 200 > high * (200 - p.dropPct) || (exposure <= 0 && (known || !v.strict));
@@ -199,7 +194,7 @@ function protect(id: string, p: ProtectParams, stock: string, venue: PerpVenue):
 }
 
 function quietDip(id: string, p: QuietDipParams): Rule {
-  const venue = p.venue as PerpVenue; // rhc-spot is refused at parse time
+  const venue = p.venue; // Elysium spot is refused at parse time
   return {
     id,
     initial: () => ({ week: "", proposedUsd: 0, last: {} }),
@@ -215,7 +210,6 @@ function quietDip(id: string, p: QuietDipParams): Rule {
         if (remaining < p.weeklyLimitUsd * PIECE_MIN_FRAC) break;
         const price = v.prices[stock], high = v.highs20d[stock];
         if (!finitePos(price) || !finitePos(high)) continue;
-        if (v.strict && !finitePos(v.multipliers?.[stock])) continue; // fail closed: basis of the high unknown
         if (last[stock] !== undefined && v.nowMs - last[stock] < PIECE_GAP_MS) continue;
         if (price * 100 > high * (100 - p.dipPct)) continue;
         const usd = cents(Math.min(p.weeklyLimitUsd * PIECE_MAX_FRAC, remaining));

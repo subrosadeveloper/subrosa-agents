@@ -6,7 +6,7 @@ import { nyTime } from "../../../sdk/src/calendar";
 import { heldOn, posKey, type BookState, type Intent } from "../../../sdk/src/policy";
 import { compile, settleRule, type Obligation, type Rule, type RuleState } from "../mandate/rules";
 import type { Mandate } from "../mandate/parse";
-import { VENUE_MARKETS, venueMarketId, type Network, type PerpVenue } from "../mandate/markets";
+import { VENUE_MARKETS, heldStockExposure, venueMarketId, type Network, type PerpVenue } from "../mandate/markets";
 import { weekOf } from "../mandate/time";
 import type { VenueAdapter, VenueOrder } from "../venues/types";
 import { sha256Hex, utcDay } from "./canon";
@@ -14,7 +14,7 @@ import { childrenFor, decide, seedCommit, sliceSeed, type EngineConfig, type Gat
 import type { ReplayLog } from "./replay";
 import { BOOK_RECORD_MAX_BYTES, recordWriter, RUNNER_RECORD_MAX_BYTES, type RecordWriter } from "./records";
 import { fromUtf8, type Sealer } from "./sealer";
-import { assertVenueSigner, type AgentVenue, type ArcusVenueSigner, type KeyVault, type VenueSigner } from "./vault";
+import { assertVenueSigner, type AgentVenue, type KeyVault, type VenueSigner } from "./vault";
 
 export const TICK_MS = 60_000;
 export const MAX_RETRIES = 2; //          R10: a failed child is retried at most twice, then dropped
@@ -106,13 +106,12 @@ function splitState(m: MasterState): { core: Core; book: Book } {
 const emptyBook = (): Omit<Book, "ruleFor"> => ({ ruleState: {}, newRiskByDay: {}, week: "", weekSpentUsd: 0, posByVenue: {}, pending: [], resting: [] });
 
 export interface FeedSnapshot {
-  prices: Record<string, number>; highs20d: Record<string, number>; stockExposureUsd: Record<string, number>;
+  prices: Record<string, number>; highs20d: Record<string, number>;
+  /** Exposure held outside the HL venues the runner reads (none in W1; the W2 vault spot path adds it here). The
+   *  master's own HIP-3 stock-perp longs are added by the runner from its position reads. */
+  stockExposureUsd?: Record<string, number>;
   venueTimeMs?: Partial<Record<AgentVenue, number>>;
-  /** D32: stock token uiMultipliers (symbol -> multiplier), so protect re-bases its high after a split. */
-  multipliers?: Record<string, number>;
-  /** Board line 79: when each multiplier took (or takes) effect, epoch ms; 0 = never changed. */
-  multiplierEffectiveAt?: Record<string, number>;
-  /** Board line 79: highs, holdings and multipliers come from the market feed; a stock missing one gets nothing new. */
+  /** Board line 79: highs come from the market feed; a stock missing one gets nothing new. */
   strict?: boolean;
   /** Price feed (todo 19): a reason when `symbol` has no fresh, venue-matched quote for new risk; null to allow.
    *  Never consulted for reduce-only intents, so a stale price never holds back a close. */
@@ -124,7 +123,7 @@ export interface Feeds { snapshot(masterId: string, nowMs: number): Promise<Feed
 /** Production default until the price feed lands: no data, so rules open nothing (closes still run on positions). */
 export const emptyFeeds: Feeds = { snapshot: async () => ({ prices: {}, highs20d: {}, stockExposureUsd: {} }) };
 
-export type AdapterFactory = (masterId: string, venue: AgentVenue, signer: VenueSigner | ArcusVenueSigner, rec: { accountIndex?: number }) => VenueAdapter;
+export type AdapterFactory = (masterId: string, venue: AgentVenue, signer: VenueSigner, rec: { accountIndex?: number }) => VenueAdapter;
 
 export interface RunnerOpts {
   vault: KeyVault; log: ReplayLog; sealer: Sealer; kill: KillSwitch; config: EngineConfig;
@@ -295,13 +294,12 @@ export class Runner {
   }
 
   private symbolOf(net: Network, venue: AgentVenue, market: string): string {
-    if (venue === "rhc-spot") return market;
     const map = VENUE_MARKETS[net][venue as PerpVenue];
     for (const [sym, id] of Object.entries(map)) if (id === market) return sym;
     return market;
   }
   private marketId(net: Network, venue: AgentVenue, sym: string): string {
-    return venue === "rhc-spot" ? sym : (venueMarketId(net, venue as PerpVenue, sym) ?? sym);
+    return venueMarketId(net, venue as PerpVenue, sym) ?? sym;
   }
 
   private keyState(m: MasterState, venue: AgentVenue, nowMs: number): "ok" | "expired" {
@@ -564,8 +562,15 @@ export class Runner {
       // FS-1: a mandate bound to one venue (quiet dip, weekend hedge) decides on that venue's own prices
       const bound = (m.mandate.params as { venue?: AgentVenue } | null)?.venue;
       const prices = (bound !== undefined ? feed.pricesByVenue?.[bound] : undefined) ?? feed.prices;
-      const view = { nowMs, prices, highs20d: feed.highs20d, stockExposureUsd: feed.stockExposureUsd, positions: this.bookPositions(m), weekSpentUsd: m.weekSpentUsd,
-        ...(feed.multipliers ? { multipliers: feed.multipliers } : {}), ...(feed.strict ? { strict: true } : {}),
+      // holdings: the master's own HIP-3 stock-perp longs from this tick's reads. A venue not read this tick leaves its
+      // holdings unknown, so under a strict feed nothing new is sized from a partial book (closes still run).
+      const positions = this.bookPositions(m);
+      const partial = venues.some((v) => readFailed[v] || expired[v]);
+      const held = feed.strict && partial ? {} : heldStockExposure(positions);
+      const stockExposureUsd = { ...held };
+      for (const [k, u] of Object.entries(feed.stockExposureUsd ?? {})) stockExposureUsd[k] = Math.round(((stockExposureUsd[k] ?? 0) + u) * 100) / 100;
+      const view = { nowMs, prices, highs20d: feed.highs20d, stockExposureUsd, positions, weekSpentUsd: m.weekSpentUsd,
+        ...(feed.strict ? { strict: true } : {}),
         own: this.ownView(m),
         // r3-r3_runner_policy-02: venues not read this tick; a hedge rule makes no decision from their stale book
         stale: venues.filter((v) => readFailed[v] || expired[v]).sort() };

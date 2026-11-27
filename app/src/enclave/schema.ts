@@ -9,7 +9,7 @@ import { AGENT_VENUES, type AgentVenue } from "./vault";
 export type Route = "agents" | "agents/active" | "mandate" | "reduce-only" | "tg-link" | "status";
 export const ROUTES: readonly Route[] = ["agents", "agents/active", "mandate", "reduce-only", "tg-link", "status"];
 
-export interface AgentsBody { venue: AgentVenue; /** arcus only; 1 when the caller left it out. */ accountIndex?: number }
+export interface AgentsBody { venue: AgentVenue; /** No W1 venue takes one; kept so an old field is refused by name. */ accountIndex?: number }
 export interface ActivateBody { ticket: string; signature: `0x${string}`; reqKey: `0x${string}` }
 export interface MandateBody { template: TemplateId; mandate: Mandate }
 export interface BrakeBody { on: boolean }
@@ -22,7 +22,6 @@ export type Parsed<T> = { ok: true; value: T } | { ok: false; status: 400; error
 
 export const TICKET_MAX_CHARS = 512;
 export const ACCOUNT_INDEX_MAX = 9;
-export const ARCUS_DEFAULT_ACCOUNT_INDEX = 1;
 const TICKET_RE = /^[A-Za-z0-9._-]+$/;
 const SIG_RE = /^0x[0-9a-fA-F]{130}$/;
 const KEY_RE = /^0x[0-9a-fA-F]{64}$/;
@@ -62,10 +61,7 @@ function agents(raw: string, ctx: SchemaCtx): Parsed<AgentsBody> {
   const venue = venueOf(own(o, "venue"), ctx);
   if (!venue) return bad("bad_venue");
   const ai = own(o, "accountIndex");
-  if (venue !== "arcus") return ai === undefined ? good({ venue }) : bad("bad_account_index");
-  if (ai === undefined) return good({ venue, accountIndex: ARCUS_DEFAULT_ACCOUNT_INDEX });
-  if (typeof ai !== "number" || !Number.isInteger(ai) || ai < 0 || ai > ACCOUNT_INDEX_MAX) return bad("bad_account_index");
-  return good({ venue, accountIndex: ai });
+  return ai === undefined ? good({ venue }) : bad("bad_account_index");
 }
 
 function activate(raw: string): Parsed<ActivateBody> {

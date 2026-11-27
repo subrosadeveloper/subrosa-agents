@@ -20,10 +20,9 @@
 import { createHmac, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
 import { Hono, type Context } from "hono";
 import { isAddress, recoverMessageAddress, verifyTypedData } from "viem";
-import { splitSig } from "../../../sdk/src/venues/arcus";
+import { splitSig } from "../../../sdk/src/sig";
 import type { Network } from "../mandate/markets";
 import { buildApprovalAt, MAX_AGENT_DAYS } from "../venues/hyperliquid";
-import { keyRequest } from "../venues/arcus";
 import { sha256Hex } from "./canon";
 import { AUTH_WINDOW_MS, DEFAULT_LIMITS, NEWCOMER_UNITS, type ApiLimits } from "./limits";
 import { regionMiddleware, type RegionConfig } from "../region";
@@ -32,7 +31,7 @@ import { cors } from "../cors";
 import { parseBody, ROUTES, type Bodies, type Route } from "./schema";
 import { fromUtf8, utf8, type Sealer } from "./sealer";
 import { Bucket, TICKET_SKEW_MS, TICKET_TTL_MS, type Seat } from "./seats";
-import type { AgentVenue, KeyVault } from "./vault";
+import { AGENT_VENUES, type AgentVenue, type KeyVault } from "./vault";
 
 export { AUTH_WINDOW_MS };
 export const LINK_CODE_MS = 10 * 60_000;
@@ -65,8 +64,8 @@ const newLinkCode = (): string => Array.from({ length: LINK_CODE_LEN }, () => LI
 
 /** What the master signed for its agent on a venue, as the venue wants it. */
 export interface Approval { body: unknown; signature: `0x${string}`; validUntilMs: number }
-/** Every venue confirms an approval before a seat exists. hl-tradexyz and arcus: the venue accepted the master's
- *  signed approval for this agent. rhc-spot: a chain read shows the master's vault policy names this agent. */
+/** Every venue confirms an approval before a seat exists: Hyperliquid accepted the master's signed approveAgent for
+ *  this agent (one agent per HL venue). */
 export interface VenueConfirmer {
   confirm(venue: AgentVenue, master: `0x${string}`, agentId: string, approval: Approval): Promise<{ ok: boolean; code?: string }>;
 }
@@ -269,11 +268,6 @@ export function buildApi(d: ApiDeps): Hono {
   const approvalFor = (master: `0x${string}`, venue: AgentVenue, t: number, accountIndex: number | undefined) => {
     work("derive", 1);
     const id = seats.agentId(master, venue, t);
-    if (venue === "arcus") {
-      const req = keyRequest(master, id, accountIndex ?? 1, t, MAX_AGENT_DAYS, d.network);
-      return { id, body: req.body as unknown, typedData: req.typedData as unknown, validUntilMs: req.body.validUntil as number };
-    }
-    if (venue === "rhc-spot") return { id, body: null as unknown, typedData: null as unknown, validUntilMs: t + MAX_AGENT_DAYS * 86_400_000 };
     const ap = buildApprovalAt(master, id as `0x${string}`, t, seats.approvalEntropy(master, venue, t), d.network);
     return { id, body: ap.action, typedData: ap.typedData, validUntilMs: ap.validUntilMs };
   };
@@ -289,7 +283,7 @@ export function buildApi(d: ApiDeps): Hono {
     } else if (!(await signedByMaster(c, a)) || a.keyless) return unauthorized(c);
     const ap = approvalFor(a.master, venue, t, accountIndex);
     const ticket = seats.issueTicket({ master: a.master, venue, t, accountIndex });
-    return c.json(json({ ...(venue === "arcus" ? { publicKeyHex: ap.id } : { agentAddress: ap.id }), typedData: ap.typedData, ticket, validUntilMs: ap.validUntilMs }));
+    return c.json(json({ agentAddress: ap.id, typedData: ap.typedData, ticket, validUntilMs: ap.validUntilMs }));
   });
 
   // Activates what a ticket names. The seat is written only after the venue confirmed the approval.
@@ -468,45 +462,21 @@ export function buildApi(d: ApiDeps): Hono {
   return app;
 }
 
-/** Reads the agent a master's vault policy names on chain (rhc-spot), lowercase, or null when it names none. */
-export type RhcPolicyAgentReader = (master: `0x${string}`) => Promise<string | null>;
-
-/** The real confirmer. hl-tradexyz: approveAgent via /exchange, confirmed by the venue's "ok". arcus: /v1/createApiKey,
- *  confirmed by the venue accepting it. rhc-spot: a chain read that the master's vault policy names this agent; with
- *  no reader wired, rhc-spot confirms nothing and so can never produce a seat. Never run against a live venue in tests. */
-export function httpConfirmer(net: Network, o: { fetch?: typeof fetch; rhcPolicyAgent?: RhcPolicyAgentReader } = {}): VenueConfirmer {
+/** The real confirmer: approveAgent via Hyperliquid /exchange, confirmed only by the venue's "ok". Every HL venue
+ *  (core, trade.xyz, Kinetiq) approves through the same endpoint; the agent is per venue. Never run against a live
+ *  venue in tests. */
+export function httpConfirmer(net: Network, o: { fetch?: typeof fetch } = {}): VenueConfirmer {
   const f = o.fetch ?? fetch;
   const hl = net === "mainnet" ? "https://api.hyperliquid.xyz" : "https://api.hyperliquid-testnet.xyz";
-  const arcus = net === "mainnet" ? "https://api.arcus.xyz" : "https://api.testnet.arcus.xyz";
   return {
-    async confirm(venue, master, agentId, approval) {
-      if (venue === "rhc-spot") {
-        if (!o.rhcPolicyAgent) return { ok: false, code: "rhc_policy_read_missing" };
-        let named: string | null = null;
-        try { named = await o.rhcPolicyAgent(master); } catch { return { ok: false, code: "chain_read_failed" }; }
-        return typeof named === "string" && /^0x[0-9a-f]{40}$/.test(agentId) && named.toLowerCase() === agentId ? { ok: true } : { ok: false, code: "policy_names_another_agent" };
-      }
-      if (venue !== "hl-tradexyz" && venue !== "arcus") return { ok: false, code: "unknown_venue" };
+    async confirm(venue, _master, _agentId, approval) {
+      if (!(AGENT_VENUES as readonly string[]).includes(venue)) return { ok: false, code: "unknown_venue" };
       const sig = splitSig(approval.signature);
-      const req = venue === "hl-tradexyz"
-        ? { url: `${hl}/exchange`, body: { action: approval.body, nonce: (approval.body as { nonce: number }).nonce, signature: { r: sig.r, s: sig.s, v: parseInt(sig.v, 16) } } }
-        : { url: `${arcus}/v1/createApiKey`, body: { ...(approval.body as object), signature: sig } };
+      const body = { action: approval.body, nonce: (approval.body as { nonce: number }).nonce, signature: { r: sig.r, s: sig.s, v: parseInt(sig.v, 16) } };
       try {
-        const r = await f(req.url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(req.body), signal: AbortSignal.timeout(10_000) });
+        const r = await f(`${hl}/exchange`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(10_000) });
         const j: any = await r.json().catch(() => null);
-        if (venue === "hl-tradexyz") return r.ok && j?.status === "ok" ? { ok: true } : { ok: false, code: `http_${r.status}` };
-        // arcus: only its positive answer counts (ADM-3). Its createApiKey answer names the key, the owner and the
-        // scope (recorded live on testnet, test/fixtures/arcus/key-cannot-withdraw.json); an empty, non-JSON or
-        // unknown-shape 2xx is not a yes, and neither is an answer for another key, owner or subaccount
-        const want = approval.body as { publicKey?: unknown; accountIndex?: unknown };
-        const isObj = j !== null && typeof j === "object" && !Array.isArray(j);
-        const scopeOk = !isObj ? false : want.accountIndex === 255
-          ? j.allSubaccounts === true
-          : j.allSubaccounts !== true && typeof j.accountIndex === "number" && j.accountIndex === want.accountIndex;
-        const yes = r.ok && isObj && j.success !== false && !j.error && scopeOk
-          && typeof j.apiKey === "string" && typeof want.publicKey === "string" && j.apiKey.toLowerCase().replace(/^0x/, "") === want.publicKey.toLowerCase().replace(/^0x/, "")
-          && typeof j.address === "string" && j.address.toLowerCase() === master.toLowerCase();
-        return yes ? { ok: true } : { ok: false, code: r.ok ? "venue_no_positive_answer" : `http_${r.status}` };
+        return r.ok && j?.status === "ok" ? { ok: true } : { ok: false, code: `http_${r.status}` };
       } catch { return { ok: false, code: "network" }; }
     },
   };

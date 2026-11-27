@@ -62,6 +62,5 @@ describe("R3 weekend-hedge.calendar", () => {
   test("NDX on testnet maps to hl-tradexyz; SPX on testnet hl-tradexyz is refused (no SP500 there)", () => {
     expect(() => parseMandate("weekend-hedge", { hedgeRatio: 1, index: "NDX", venue: "hl-tradexyz" }, 0, "testnet")).not.toThrow();
     expect(() => parseMandate("weekend-hedge", { hedgeRatio: 1, index: "SPX", venue: "hl-tradexyz" }, 0, "testnet")).toThrow("venue: index_not_listed_on_venue");
-    expect(() => parseMandate("weekend-hedge", { hedgeRatio: 1, index: "SPX", venue: "arcus" }, 0, "testnet")).not.toThrow();
   });
 });

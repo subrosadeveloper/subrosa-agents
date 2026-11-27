@@ -2,7 +2,8 @@
 // No clock of its own: every answer takes nowMs from the caller (R7).
 import { DEFAULT_LIMITS, type Limits, type OrderVenue, type PriceBook, type PriceSource, type Quote } from "./types";
 
-export const VENUE_SOURCE: Record<OrderVenue, PriceSource> = { "hl-tradexyz": "hl", arcus: "arcus" };
+export const VENUE_SOURCE: Record<OrderVenue, PriceSource> = { "hl-tradexyz": "hl" };
+export const ORDER_VENUES: readonly OrderVenue[] = ["hl-tradexyz"];
 
 const instr = (q: Quote): string => q.instrument ?? q.symbol;
 const keyOf = (q: Quote): string => `${q.source}|${instr(q)}`;
@@ -36,7 +37,7 @@ export class QuoteBook implements PriceBook {
 
   private pending = new Map<string, { px: number; tsMs: number; n: number }>(); // source|instrument -> run of jumps
 
-  private maxAge(source: Quote["source"]): number { return source === "chainlink" ? this.limits.chainlinkMaxAgeMs : this.limits.maxAgeMs; }
+  private maxAge(_source: Quote["source"]): number { return this.limits.maxAgeMs; }
 
   /** R5: drops px <= 0, NaN, future timestamps beyond the skew allowance, and an unconfirmed jump.
    *  A jump stands (RC14, never a permanent deadlock) when: another source agrees, either its last accepted quote or
@@ -84,7 +85,7 @@ export class QuoteBook implements PriceBook {
   fresh(q: Quote, nowMs: number): boolean {
     if (q.open === false) return false;
     const age = nowMs - q.tsMs;
-    const max = q.source === "chainlink" ? this.limits.chainlinkMaxAgeMs : this.limits.maxAgeMs;
+    const max = this.maxAge(q.source);
     return age <= max && age >= -this.limits.maxSkewMs;
   }
 
@@ -137,7 +138,7 @@ export class QuoteBook implements PriceBook {
     for (const symbol of [...this.last.keys()].sort()) {
       const fresh = this.quotes(symbol, nowMs).filter((q) => this.fresh(q, nowMs));
       const s = this.spread(fresh);
-      const ok = (["hl-tradexyz", "arcus"] as OrderVenue[]).some((v) => this.check(symbol, nowMs, v).ok);
+      const ok = ORDER_VENUES.some((v) => this.check(symbol, nowMs, v).ok);
       out[symbol] = { fresh: ok, sources: [...new Set(fresh.map((q) => q.source))].sort(), spreadBps: s ? Math.round(s.bps * 10) / 10 : null };
     }
     return out;

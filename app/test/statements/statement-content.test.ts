@@ -14,16 +14,16 @@ const okReader = (nav: number): VenueReader => ({ venue: "hl-tradexyz", read: as
   positions: [{ market: "xyz:NVDA", notionalUsd: 250.456 }],
   fills: [{ market: "xyz:NVDA", side: "buy", usd: 100.004, px: 181.25, atMs: START + 5000, clientId: "0xc1" },
     { market: "xyz:NVDA", side: "sell", usd: 7, px: 180, atMs: START - 1 }] }) });
-const badReader: VenueReader = { venue: "arcus", read: async () => { throw new Error("502 from venue"); } };
+const badReader: VenueReader = { venue: "hl-kinetiq", read: async () => { throw new Error("502 from venue"); } };
 
 async function logWithSends(masterId: string) {
   const log = new ReplayLog(new MemorySealer(), null);
   await log.append({ nowMs: START + 1000, masterId, kind: "send", inputs: null, decision: null, children: [],
-    venueResults: [{ clientId: "0xa1", ok: true, attempts: 1, usd: 50.1, reduceOnly: false, venue: "arcus", market: "NVDA-PERP", side: "long", atMs: START + 1000 }] });
+    venueResults: [{ clientId: "0xa1", ok: true, attempts: 1, usd: 50.1, reduceOnly: false, venue: "hl-kinetiq", market: "NVDA-PERP", side: "long", atMs: START + 1000 }] });
   await log.append({ nowMs: START + 2000, masterId, kind: "send", inputs: null, decision: null, children: [],
-    venueResults: [{ clientId: "0xa2", ok: false, code: "rejected", attempts: 3, usd: 9, reduceOnly: false, venue: "arcus", market: "NVDA-PERP", side: "long", atMs: START + 2000 }] });
+    venueResults: [{ clientId: "0xa2", ok: false, code: "rejected", attempts: 3, usd: 9, reduceOnly: false, venue: "hl-kinetiq", market: "NVDA-PERP", side: "long", atMs: START + 2000 }] });
   await log.append({ nowMs: START + 3000, masterId: "0xsomeoneelse", kind: "send", inputs: null, decision: null, children: [],
-    venueResults: [{ clientId: "0xb1", ok: true, attempts: 1, usd: 999, reduceOnly: false, venue: "arcus", market: "TSLA-PERP", side: "short", atMs: START + 3000 }] });
+    venueResults: [{ clientId: "0xb1", ok: true, attempts: 1, usd: 999, reduceOnly: false, venue: "hl-kinetiq", market: "TSLA-PERP", side: "short", atMs: START + 3000 }] });
   return log;
 }
 
@@ -50,17 +50,17 @@ describe("R9 statement content", () => {
     const log = await logWithSends(h.masterId);
     const s = await buildStatement({ epoch: 1, day: DAY, dayStartMs: START, dayEndMs: END, holder: h, entries: await log.verified(DAY),
       readers: { "hl-tradexyz": okReader(10), arcus: badReader }, nav: memoryNav() });
-    const arcus = s.venues.find((v) => v.venue === "arcus")!;
-    expect(arcus).toEqual({ venue: "arcus", navUsd: "unavailable", pnlUsd: "unavailable", positions: "unavailable",
+    const arcus = s.venues.find((v) => v.venue === "hl-kinetiq")!;
+    expect(arcus).toEqual({ venue: "hl-kinetiq", navUsd: "unavailable", pnlUsd: "unavailable", positions: "unavailable",
       fills: [{ market: "NVDA-PERP", side: "buy", usd: "50.10", px: "unavailable", atMs: START + 1000, clientId: "0xa1" }] });
     expect(s.navUsd).toBe("unavailable"); // never a partial total
     expect(JSON.stringify(s)).not.toContain("TSLA-PERP");
   });
 
   test("a venue with no reader configured is 'unavailable', not zero", async () => {
-    const h = makeHolder(0, ["arcus"]).holder;
+    const h = makeHolder(0, ["hl-kinetiq"]).holder;
     const s = await buildStatement({ epoch: 1, day: DAY, dayStartMs: START, dayEndMs: END, holder: h, entries: [], readers: {}, nav: memoryNav() });
-    expect(s.venues).toEqual([{ venue: "arcus", navUsd: "unavailable", pnlUsd: "unavailable", positions: "unavailable", fills: [] }]);
+    expect(s.venues).toEqual([{ venue: "hl-kinetiq", navUsd: "unavailable", pnlUsd: "unavailable", positions: "unavailable", fills: [] }]);
   });
 
   test("through the job: buildDay seals content from the replay log that the holder decrypts", async () => {

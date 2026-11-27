@@ -10,8 +10,8 @@ describe("R3 agent key expiry", () => {
     const env = await makeEnv();
     const app = api(env, () => T0);
     const u = newUser();
-    for (const venue of ["hl-tradexyz", "arcus"] as const) {
-      const ts = T0 + (venue === "arcus" ? 1 : 0);
+    for (const venue of ["hl-tradexyz", "hl-kinetiq"] as const) {
+      const ts = T0 + (venue === "hl-kinetiq" ? 1 : 0);
       const r = await signed(app, u, "POST", `/v1/masters/${u.address}/agents`, { venue }, { ts });
       expect(r.status).toBe(200);
       const until = ((await r.json()) as { validUntilMs: number }).validUntilMs; // asking stores nothing: the reply names the expiry
