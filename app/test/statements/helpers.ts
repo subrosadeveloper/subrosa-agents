@@ -119,11 +119,13 @@ export async function chainSetup(n = 0) {
 import type { StatementV1 } from "../../src/statements/types";
 export const stmt = (epoch: number, account = "a"): StatementV1 => ({ v: 1, epoch, day: "2026-11-02", account, navUsd: "0.00", pnlUsd: "0.00", venues: [] });
 
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 /** A throwaway Postgres cluster on a random port (TCP on 127.0.0.1 only, trust auth); stop() stops only it. */
 export async function startPostgres(): Promise<{ url: string; stop(): Promise<void> }> {
-  const bin = (n: string) => [`/opt/homebrew/opt/postgresql@16/bin/${n}`, `/opt/homebrew/bin/${n}`].find((p) => Bun.file(p).size > 0) ?? n;
+  // Homebrew on a Mac; Debian/Ubuntu (the public CI runner) keep initdb and pg_ctl off PATH in /usr/lib/postgresql/<v>/bin.
+  const deb = (() => { try { return readdirSync("/usr/lib/postgresql").filter((v) => /^\d+$/.test(v)).sort((a, b) => +b - +a).map((v) => `/usr/lib/postgresql/${v}/bin`); } catch { return []; } })();
+  const bin = (n: string) => [`/opt/homebrew/opt/postgresql@16/bin/${n}`, `/opt/homebrew/bin/${n}`, ...deb.map((d) => `${d}/${n}`)].find((p) => Bun.file(p).size > 0) ?? n;
   const dir = mkdtempSync(join(tmpdir(), "subrosa-pg-"));
   const data = join(dir, "data"), port = await freePort();
   const sh = async (cmd: string[]) => { const p = Bun.spawn(cmd, { stdout: "ignore", stderr: "pipe", env: { ...process.env, LC_ALL: "C", LANG: "C" } }); const code = await p.exited; if (code) throw new Error(`${cmd[0]} failed: ${(await new Response(p.stderr).text()).slice(0, 200)}`); };
