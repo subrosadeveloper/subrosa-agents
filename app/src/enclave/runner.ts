@@ -485,7 +485,8 @@ export class Runner {
     const g = { killed: this.killed(m.masterId), readFailed: {}, expired: {}, skew: () => false };
     for (const o of m.mustClose) {
       const held = heldOn(this.bookPositions(m), o.venue, o.market);
-      if (!(held < 0) || this.keyState(m, o.venue, nowMs) !== "ok") continue;
+      // P-H-03: a market that read as halted last tick waits for this tick's feed (phase 2 sends it once it trades)
+      if (!(held < 0) || this.keyState(m, o.venue, nowMs) !== "ok" || o.status === "halted") continue;
       await this.closeOnce(m, { venue: o.venue, market: o.market, side: "long", notionalUsd: Math.abs(held), leverage: 1, reduceOnly: true, maintMarginFrac: 0 }, nowMs, cfgHash, seed, g, res);
     }
     await this.sendDue(m, nowMs, res, "reduce-only");
@@ -556,6 +557,10 @@ export class Runner {
       const held = heldOn(this.bookPositions(m), o.venue, o.market);
       if (!(held < 0)) continue;
       owed.add(posKey(o.venue, o.market));
+      // P-H-03: a halted market takes no order: the close stays owed with status "halted" and goes out the first tick
+      // the market trades again. Only a halt read in this tick's feed holds it (no feed: the close is sent).
+      if (feed?.halted?.includes(o.market)) { o.status = "halted"; continue; }
+      delete o.status;
       await this.closeOnce(m, { venue: o.venue, market: o.market, side: "long", notionalUsd: Math.abs(held), leverage: 1, reduceOnly: true, maintMarginFrac: 0 }, nowMs, cfgHash, seed, g, res);
     }
     if (m.mustClose) m.mustClose = m.mustClose.filter((o) => owed.has(posKey(o.venue, o.market)));

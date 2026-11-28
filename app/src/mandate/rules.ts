@@ -50,7 +50,9 @@ export interface Rule {
   obligations?(s: RuleState): { venue: PerpVenue; market: string }[];
 }
 
-export type Obligation = { venue: PerpVenue; market: string };
+/** A close owed by a replaced mandate (RC5). `status: "halted"` (P-H-03): the market read as halted (no book) on the
+ *  last tick, so the close is owed but not sent; it goes out the first tick the market trades again. */
+export type Obligation = { venue: PerpVenue; market: string; status?: "halted" };
 
 /** RC5: commits a rule's next state only for what was accepted (see Rule.settle). */
 export function settleRule(r: Rule, prev: RuleState, out: { intents: Intent[]; next: RuleState }, accepted: boolean[]): RuleState {
