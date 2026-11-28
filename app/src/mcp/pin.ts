@@ -1,5 +1,5 @@
 // Pinned deployment for the hosted MCP server. It must stay EQUAL to the deployment record
-// contracts/deployments/<chainId>.json (test/mcp/pin.test.ts). Before the Elysium deploy there is no 99901 record, so
+// app/deployments/<chainId>.json (test/mcp/config.test.ts). Before the Elysium deploy there is no 99901 record, so
 // the pin is empty and every deployment-using tool answers NOT_DEPLOYED. After the deploy (or a timelock change of a
 // pinned address), copy the record's "addresses" map here in the same commit.
 import { getAddress, type Address } from "viem";

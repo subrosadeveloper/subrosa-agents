@@ -35,15 +35,15 @@ describe("keyless refusal", () => {
   });
   test("a dev deployment file is refused off the local chain, so the hosted chain always uses the pin", () => {
     refuses({ ...BASE, MCP_DEV_DEPLOYMENT_FILE: "/tmp/x.json" }, "MCP_DEV_DEPLOYMENT_FILE");
-    const c = loadConfig({ ...BASE, MCP_CHAIN_ID: "31337", MCP_DEV_DEPLOYMENT_FILE: new URL("../../../contracts/deployments/31337.json", import.meta.url).pathname });
+    const c = loadConfig({ ...BASE, MCP_CHAIN_ID: "31337", MCP_DEV_DEPLOYMENT_FILE: new URL("../../deployments/31337.json", import.meta.url).pathname });
     expect(c.deployment?.AgentVaultFactory).toMatch(/^0x/);
   });
   test("bad values name the variable", () => { refuses({ ...BASE, MCP_HTTP_PORT: "99999" }, "MCP_HTTP_PORT"); refuses({ ...BASE, MCP_RPC_URL: "ftp://x" }, "MCP_RPC_URL"); });
 });
 
 describe("pinned deployment", () => {
-  const recordUrl = new URL("../../../contracts/deployments/99901.json", import.meta.url);
-  test("the 99901 pin equals contracts/deployments/99901.json (empty until the record exists)", () => {
+  const recordUrl = new URL("../../deployments/99901.json", import.meta.url);
+  test("the 99901 pin equals app/deployments/99901.json (empty until the record exists)", () => {
     if (fs.existsSync(recordUrl)) {
       const rec = JSON.parse(fs.readFileSync(recordUrl, "utf8"));
       expect(rec.chainId).toBe(99901);

@@ -15,7 +15,7 @@ Slice=subrosa.slice
 Environment=TZ=UTC
 EnvironmentFile=/etc/subrosa/mcp.env
 WorkingDirectory=/opt/subrosa/backend/app
-ExecStart=/usr/local/bin/bun src/mcp/main.ts
+ExecStart=/usr/local/bin/bun src/bin/mcp.ts
 Restart=always
 RestartSec=5
 # exit 1 = refused configuration (a key present, MCP_PUBLIC not 1): stay stopped instead of a restart loop

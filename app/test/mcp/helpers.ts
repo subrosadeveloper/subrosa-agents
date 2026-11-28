@@ -4,7 +4,7 @@
 import net from "node:net";
 import { randomBytes } from "node:crypto";
 import { createPublicClient, createWalletClient, getAddress, http, keccak256, toHex, type Address, type Hex, type PublicClient } from "viem";
-import { spawnAnvil, type AnvilProc } from "../../../test-support/spawn-anvil";
+import { spawnAnvil, type AnvilProc } from "../support/spawn-anvil";
 import { art, deployStack, type Chain } from "../relayer/helpers";
 import { loadConfig, type McpConfig } from "../../src/mcp/config";
 import { makeTools, type ToolDef } from "../../src/mcp/tools";
