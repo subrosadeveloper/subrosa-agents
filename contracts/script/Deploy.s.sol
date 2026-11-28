@@ -13,6 +13,7 @@ import {AgentVault} from "../src/AgentVault.sol";
 import {MockUSDC} from "../src/mocks/MockUSDC.sol";
 import {MockERC20} from "../src/mocks/MockERC20.sol";
 import {MockPriceSource} from "../src/mocks/MockPriceSource.sol";
+import {ArmGuard} from "./ArmGuard.sol";
 
 /// @notice Cheatcodes this script uses (same address and signatures as forge-std's Vm; forge-std is not vendored).
 interface DeployVm {
@@ -48,7 +49,7 @@ interface DeployVm {
 ///         deploy.sh replaces it with the block of each creation receipt after a broadcast.
 ///         Output: SUBROSA_OUT (the deployments file) and SUBROSA_OUT.stages (one "skip|deploy|n/a <Name>" line each).
 ///         The bash wrapper moves SUBROSA_OUT into deployments/ only after a successful broadcast.
-contract Deploy {
+contract Deploy is ArmGuard {
     DeployVm internal constant vm = DeployVm(address(uint160(uint256(keccak256("hevm cheat code")))));
 
     string internal cfg;
@@ -149,6 +150,7 @@ contract Deploy {
     }
 
     function run() external {
+        _requireArmed();
         cfg = vm.readFile(vm.envString("SUBROSA_CONFIG"));
         prev = vm.readFile(vm.envString("SUBROSA_PREV"));
         string memory outPath = vm.envString("SUBROSA_OUT");

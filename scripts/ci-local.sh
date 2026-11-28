@@ -32,6 +32,8 @@ step forge-build    contracts forge build
 # TEST-7: storage layouts match contracts/storage-layout/; DEP-7: runtime sizes under 95% of EIP-170
 step storage-layout .         /bin/bash scripts/check-storage-layout.sh
 step contract-sizes .         /bin/bash scripts/check-contract-sizes.sh
+# ARMED-GUARD: Deploy.s.sol and Apply.s.sol refuse an unarmed broadcast to 99901 (local anvil, port 48100-48149)
+step armed-guard    .         /bin/bash scripts/deploy/test/test_forge_scripts_refuse_unarmed_99901.sh
 step app-install    app       bun install --frozen-lockfile
 step app-test       app       bun test
 # the admission model, P1 to P6 after every step: 200 seeds x 2,000 steps (app-test above runs its default 20 seeds)

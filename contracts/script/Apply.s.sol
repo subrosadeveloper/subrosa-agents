@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.28;
 
+import {ArmGuard} from "./ArmGuard.sol";
+
 interface ApplyVm {
     function envString(string calldata name) external view returns (string memory);
     function readFile(string calldata path) external view returns (string memory);
@@ -15,13 +17,14 @@ interface ApplyVm {
 ///         selected after reading each eta on chain. One forge run = one keystore password prompt for the batch.
 ///         Input: SUBROSA_CALLS = {"targets":[address...],"datas":[bytes...]} under contracts/cache/deploy.
 ///         Only selectors starting with "apply" are allowed through (checked here as well as in bash).
-contract Apply {
+contract Apply is ArmGuard {
     ApplyVm internal constant vm = ApplyVm(address(uint160(uint256(keccak256("hevm cheat code")))));
 
     bytes4 internal constant APPLY_ASSET = bytes4(keccak256("applyAsset(address)"));
     bytes4 internal constant APPLY_ADAPTER = bytes4(keccak256("applyAdapter(address)"));
 
     function run() external {
+        _requireArmed();
         string memory j = vm.readFile(vm.envString("SUBROSA_CALLS"));
         address[] memory targets = vm.parseJsonAddressArray(j, ".targets");
         bytes[] memory datas = vm.parseJsonBytesArray(j, ".datas");
