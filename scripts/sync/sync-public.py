@@ -18,7 +18,7 @@ Forbidden words (case-insensitive, whole words):
   - personal words from SYNC_FORBIDDEN_FILE (one regex per line, # comments): names, handles, account names. Required.
   - derived from the private repo: every author/committer name and email in the synced history, the git user of
     the private checkout, the origin URL and its owner/repo slug.
-  - home paths (a slash, then Users or home, then a user directory name).
+  - absolute home paths (a slash that starts a path, then Users or home, then a user directory name).
   - the public-guard denylist next to the guard (manifest "guardDenylist"), except in the denylist file itself.
 
 Usage (inside the private checkout):
@@ -48,7 +48,11 @@ import tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 AI_WORDS = ["claude", "anthropic", "chatgpt", "openai", "codex", "copilot", "gemini", "co-authored-by",
             "generated with"]
-HOME_PATH = r"/(?:Users|home)/[A-Za-z0-9._-]+"
+# An absolute home path: a slash, Users or home, a slash and a user directory name, where the first slash starts a
+# path (not preceded by a path or name character) or follows a ".." step. Caught: a file URL, a drive-letter path,
+# a home-relative path that steps up with "..". Not caught: a relative folder named home inside a source tree
+# such as a views folder called home under src. A ".." step into a folder named home is still refused (safe side).
+HOME_PATH = r"(?:(?<![A-Za-z0-9._-])|(?<=\.\.))/(?:Users|home)/[^/\s]+"
 
 
 def die(msg, code=1):

@@ -3,8 +3,10 @@
 
 Run: python3 scripts/sync/test_sync_public.py
 """
+import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -15,6 +17,10 @@ SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sync-public.p
 PUB_NAME, PUB_EMAIL = "Project Bot", "project-bot@example.invalid"
 DEV_NAME, DEV_EMAIL = "Fixture Dev", "fixture-dev@example.invalid"
 HOME_PATH = "/" + "Users" + "/fixtureperson/notes.txt"  # built at runtime so this file holds no home path
+_spec = importlib.util.spec_from_file_location("sync_public", SCRIPT)
+_mod = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_mod)
+HOME_RX = re.compile(_mod.HOME_PATH)
 
 
 def run(cmd, cwd=None, env=None, check=True):
@@ -127,6 +133,28 @@ class SyncPublicTest(unittest.TestCase):
     def test_home_path_in_file_refused(self):
         self.commit({"src/c.ts": "const p = '%s';\n" % HOME_PATH}, "add c")
         self.assert_refused(self.sync(), "file src/c.ts: home path")
+
+    def test_absolute_home_paths_refused_in_every_form(self):
+        u, h = "/" + "Users" + "/", "/" + "home" + "/"  # built at runtime so this file holds no home path
+        forms = [u + "alice/x", h + "bob/y", "file://" + u + "alice", "C:" + u + "alice", '"~/..' + u + 'alice"', "~/../.." + h + "erin",
+                 "(" + h + "carol)", "'" + u + "dave'"]
+        for i, form in enumerate(forms):
+            with self.subTest(form=form):
+                self.assertTrue(HOME_RX.search(form), form)
+        self.commit({"src/h%d.ts" % i: "const p = %r;\n" % f for i, f in enumerate(forms)}, "add h")
+        r = self.sync("--dry-run")
+        for i in range(len(forms)):
+            self.assertIn("file src/h%d.ts: home path" % i, r.stderr)
+        self.assertEqual(r.returncode, 1)
+
+    def test_relative_folder_named_home_allowed(self):
+        paths = ["site/src/views/" + "home" + "/hero.tsx", "./" + "home" + "/x", "src/" + "Users" + "/list.ts"]
+        for p in paths:
+            self.assertIsNone(HOME_RX.search(p), p)
+        self.commit({"src/imports.ts": "".join("import x%d from '%s';\n" % (i, p) for i, p in enumerate(paths))},
+                    "add imports")
+        r = self.sync()
+        self.assertEqual(r.returncode, 0, r.stderr)
 
     def test_private_author_identity_in_file_refused(self):
         self.commit({"src/d.md": "maintained by %s\n" % DEV_NAME}, "add d")
