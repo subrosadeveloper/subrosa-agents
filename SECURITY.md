@@ -202,6 +202,22 @@ Nothing of ours is on this route: no website, relayer or enclave. The same text 
    The admission model (`app/test/enclave/admission-model.ts`) checks these as six properties after every step of
    seeded runs with owners, strangers, funded strangers, the operator and the clock.
 
+## Static-analysis exceptions
+
+Slither runs in CI with no detector excluded (`slither . --fail-high`). The deployed source carries exactly six inline
+`slither-disable-next-line` comments, listed here with the reason each finding does not apply.
+`scripts/check-slither-exceptions.sh` (ci-local and ci.yml) fails when a comment in `contracts/src` has no row here, or a
+row has no comment.
+
+| Id | File | Function | Detector | Why it does not apply |
+| --- | --- | --- | --- | --- |
+| SA-1 | `AgentVault.sol` | `swap` (the `OverPull` check) | `reentrancy-balance` | Slither flags a balance read before an external call and compared after it. That comparison is the point: `inBefore` and `inAfter` are read on each side of the adapter call to measure what the adapter really took. `swap` is `nonReentrant`, so the adapter cannot re-enter any vault function to move the balance in between; the allowance is set to exactly `amountIn` before the call and reset to 0 straight after, so nothing can be pulled later. More taken than `amountIn` reverts (`OverPull`), more handed back reverts (`OverReturn`). Tests: `test_adapter_cannot_reenter_or_steal`, `test_0x_rejects_overpull`. |
+| SA-2 | `AgentVault.sol` | `swap` (the `Slippage` check) | `reentrancy-balance` | Same pattern for the output: `got` is the `tokenOut` balance after the call minus `outBefore`, re-read under the same `nonReentrant` lock, and is checked against the vault's own `minOut` (set from the oracle and the owner's slippage bound, not by the agent). Tests: the `Slippage` cases in `AgentVault.t.sol`, `test_adapter_cannot_reenter_or_steal`. |
+| SA-3 | `AgentVault.sol` | `_spend` (clearing skipped buckets) | `weak-prng` | `b % SLOTS` is the index into the 9-slot ring of 3-hour spend buckets, derived from `block.timestamp / BUCKET`. It is not used as randomness; a block producer nudging the timestamp by seconds can at most move a spend into the neighbouring bucket, and the cap check sums the whole 24-hour window. Tests: `test_day_cap_rolls_and_cannot_double_at_midnight`, `testFuzz_any_24h_stays_inside_the_day_cap`. |
+| SA-4 | `AgentVault.sol` | `_spend` (recording the spend) | `weak-prng` | Same ring index (`cur % SLOTS`) for the current bucket. Tests: `test_trade_and_day_caps`, `testFuzz_day_cap_holds`. |
+| SA-5 | `AgentVault.sol` | `_windowUsed` | `weak-prng` | Same ring index, read side: the sum of the buckets still inside the window. Tests: `testFuzz_any_24h_stays_inside_the_day_cap`. |
+| SA-6 | `prices/PythPriceSource.sol` | `priceUsd18` | `pyth-unchecked-confidence` | The detector looks for a confidence check right after `getPriceUnsafe`; this function checks it a few lines later (`conf * 10_000 > price * maxConfBps` reverts `Uncertain`), after the staleness and exponent checks. Test: `test_refuses_wide_confidence`. Not deployed on Elysium in W1 (no Pyth there yet, accepted risk 6). |
+
 ## Contacts and monitoring
 
 - Security contact: report privately through GitHub's private vulnerability reporting on this repository (above). The
