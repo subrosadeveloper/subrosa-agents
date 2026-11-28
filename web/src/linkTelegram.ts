@@ -24,6 +24,6 @@ export const linkLine = (code: string, tag: string): string => `/link ${code} ${
 
 /** The bot's public name from config (VITE_BOT_NAME), without the @; null when not set or malformed. */
 export function botName(): string | null {
-  const v = (import.meta.env as Record<string, unknown>).VITE_BOT_NAME;
+  const v = import.meta.env.VITE_BOT_NAME;
   return typeof v === "string" && /^@?[A-Za-z][A-Za-z0-9_]{4,31}$/.test(v) ? v.replace(/^@/, "") : null;
 }

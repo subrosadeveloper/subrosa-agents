@@ -12,24 +12,29 @@ function clean(name: string, v: unknown): string {
   return v.replace(/\/+$/, "");
 }
 
+// Every value is read by its full static name: a dynamic read (import.meta.env[name]) makes Vite inline the WHOLE env
+// object, which on Vercel carried the build's VERCEL_GIT_* values (private repo owner and name) into the public bundle.
+// Read at call time (tests change env between calls), always by full static name.
+function raw(k: keyof Api): unknown {
+  if (k === "enclave") return import.meta.env.VITE_ENCLAVE_URL;
+  if (k === "relayer") return import.meta.env.VITE_RELAYER_URL;
+  return import.meta.env.VITE_STATEMENTS_URL;
+}
+
 export function api(): Api {
-  const e = import.meta.env as Record<string, unknown>;
-  return {
-    enclave: clean(NAMES.enclave, e[NAMES.enclave]), relayer: clean(NAMES.relayer, e[NAMES.relayer]),
-    statements: clean(NAMES.statements, e[NAMES.statements]),
-  };
+  return { enclave: clean(NAMES.enclave, raw("enclave")), relayer: clean(NAMES.relayer, raw("relayer")), statements: clean(NAMES.statements, raw("statements")) };
 }
 
 /** One service, validated alone: a missing URL for a service the exit does not need must never break the exit. */
 export function service(k: keyof Api): string {
-  return clean(NAMES[k], (import.meta.env as Record<string, unknown>)[NAMES[k]]);
+  return clean(NAMES[k], raw(k));
 }
 
-export const rpcUrl = (): string => clean("VITE_RPC_URL", (import.meta.env as Record<string, unknown>).VITE_RPC_URL);
-export const hlApi = (): string => ((import.meta.env as Record<string, unknown>).VITE_HL_API as string | undefined) ?? "https://api.hyperliquid.xyz";
-export const hlMainnet = (): boolean => (import.meta.env as Record<string, unknown>).VITE_HL_NETWORK !== "testnet";
+export const rpcUrl = (): string => clean("VITE_RPC_URL", import.meta.env.VITE_RPC_URL);
+export const hlApi = (): string => (import.meta.env.VITE_HL_API as string | undefined) ?? "https://api.hyperliquid.xyz";
+export const hlMainnet = (): boolean => import.meta.env.VITE_HL_NETWORK !== "testnet";
 
 /** The Reown (WalletConnect) project id; empty when the build has none, and then only the browser wallet is offered. */
-export const wcProjectId = (): string => String((import.meta.env as Record<string, unknown>).VITE_WC_PROJECT_ID ?? "").trim();
+export const wcProjectId = (): string => String(import.meta.env.VITE_WC_PROJECT_ID ?? "").trim();
 /** Said when the build has no Reown project id: the installed wallets still connect. */
 export const WC_UNAVAILABLE = "WalletConnect is unavailable in this build. Pick an installed wallet instead.";
