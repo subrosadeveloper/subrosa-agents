@@ -58,7 +58,8 @@ step token-ca-test  .         python3 -I app/scripts/token-ca/test/test_token_ca
 step invariants-rows .        /bin/bash .github/scripts/check-invariants-rows.sh
 step monitor-test   app/scripts/monitor /opt/homebrew/bin/bun test
 step hygiene       .         python3 -I .github/scripts/check-hygiene.py
-step readme-deployments . python3 -I .github/scripts/readme-deployments.py --check
+# README contracts table == app/deployments/99901.json (passes and says so before the deploy), and the checker's own test
+step readme-deployments . sh -c 'python3 -I .github/scripts/readme-deployments.py --check && python3 -I .github/scripts/test_readme_deployments.py'
 step gitleaks       .         gitleaks git --redact --no-banner --log-opts="--all" -c .github/gitleaks.toml .
 
 echo "passed:${PASSED:- none}"
