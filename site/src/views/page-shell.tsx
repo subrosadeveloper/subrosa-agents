@@ -15,7 +15,7 @@ export interface PageShellProps {
   children: ReactNode;
 }
 
-/** Shell for the plain text pages (/roadmap, /changelog): the home page's navbar and
+/** Shell for the plain text pages (/roadmap, /changelog, /contracts): the home page's navbar and
  *  footer around a single reading column. Static: no headers(), no cookies. */
 export const PageShell = ({ label, icon, title, lead, children }: PageShellProps) => (
   <FooterReveal footer={<SiteFooter content={home.footer} />}>

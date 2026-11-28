@@ -45,11 +45,13 @@ through their timelocked queues, owned by a Safe. There are no external Solidity
 
 ### Deployment
 
-<!-- deployments:start -->
+<!-- contracts:99901:start -->
+| Chain | Contract | Address | Explorer | Sourcify |
+|---|---|---|---|---|
+| Elysium (99901) | Not deployed yet | | | |
+<!-- contracts:99901:end -->
 
-Not deployed yet. This section is generated from `app/deployments/<chainId>.json` (`python3 .github/scripts/readme-deployments.py`) once a public network has a deployment.
-
-<!-- deployments:end -->
+Generated from `app/deployments/<chainId>.json` by `python3 .github/scripts/readme-deployments.py --write`; CI checks they agree.
 
 ### Services (`app/src`)
 

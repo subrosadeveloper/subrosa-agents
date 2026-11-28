@@ -1,72 +1,107 @@
 #!/usr/bin/env python3
-"""Keep the README's Deployment section equal to app/deployments (the one committed deployment record).
+"""README "Contracts" table == app/deployments/<chainId>.json (the one deploy record, written by deploy.sh).
 
-    python3 .github/scripts/readme-deployments.py           # rewrite the block between the markers in README.md
-    python3 .github/scripts/readme-deployments.py --check   # CI: exit 1 if README.md differs from the files
+  python3 -I .github/scripts/readme-deployments.py            check (ci-local and CI); exit 1 on any difference
+  python3 -I .github/scripts/readme-deployments.py --write    rewrite the README table from the record (after a deploy)
+  --check                                             the same as no flag (kept for CI callers)
+  --root DIR                                          repo root (tests use a scratch copy)
 
-The block sits between `<!-- deployments:start -->` and `<!-- deployments:end -->`. app/scripts/deploy/deploy.sh
-writes app/deployments/<chainId>.json; after a deploy, run this without --check and commit both files together.
-Only the public networks are listed (Elysium 99901 and its testnet 99801); 31337 is the local test chain.
+The table sits between <!-- contracts:99901:start --> and <!-- contracts:99901:end --> markers. Before the deploy there
+is no record: the table (if the block exists yet) must hold only the "Not deployed yet" row, and the check passes and
+says so. With a record, a missing block fails. After the deploy the table must list every address in the record, in the record's order, with its
+explorer and Sourcify links, and nothing else.
 """
 import json
-import pathlib
+import os
+import re
 import sys
 
-ROOT = pathlib.Path(__file__).resolve().parents[2]
-DEPLOY = ROOT / "app" / "deployments"
-README = ROOT / "README.md"
-START, END = "<!-- deployments:start -->", "<!-- deployments:end -->"
-NETWORKS = [(99901, "Elysium"), (99801, "Elysium testnet")]
+CHAINS = {99901: ("Elysium", "https://elysium.kinetiq.xyz/explorer")}
+SOURCIFY = "https://repo.sourcify.dev"
+HEADER = "| Chain | Contract | Address | Explorer | Sourcify |\n|---|---|---|---|---|\n"
 
 
-def load(chain):
-    path = DEPLOY / f"{chain}.json"
-    if not path.exists():
+def markers(cid):
+    return f"<!-- contracts:{cid}:start -->", f"<!-- contracts:{cid}:end -->"
+
+
+def render(cid, record):
+    name, explorer = CHAINS[cid]
+    if record is None:
+        return HEADER + f"| {name} ({cid}) | Not deployed yet | | | |\n"
+    rows = []
+    for contract, addr in record["addresses"].items():
+        rows.append(f"| {name} ({cid}) | `{contract}` | `{addr}` | [explorer]({explorer}/address/{addr}) "
+                    f"| [Sourcify]({SOURCIFY}/{cid}/{addr}) |")
+    return HEADER + "\n".join(rows) + "\n"
+
+
+def load_record(root, cid):
+    p = os.path.join(root, "app", "deployments", f"{cid}.json")
+    if not os.path.exists(p):
         return None
-    d = json.loads(path.read_text())
-    if d.get("chainId") != chain:
-        sys.exit(f"app/deployments/{chain}.json names chain {d.get('chainId')}")
-    return d
+    with open(p) as f:
+        rec = json.load(f)
+    if rec.get("chainId") != cid:
+        raise SystemExit(f"app/deployments/{cid}.json names chain {rec.get('chainId')}")
+    for k, a in rec.get("addresses", {}).items():
+        if not re.fullmatch(r"0x[0-9a-fA-F]{40}", a):
+            raise SystemExit(f"app/deployments/{cid}.json: {k} is not an address: {a}")
+    return rec
 
 
-def render():
-    out = [START, ""]
-    found = False
-    for chain, name in NETWORKS:
-        d = load(chain)
-        if not d:
+def main(argv):
+    root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+    if "--root" in argv:
+        root = os.path.abspath(argv[argv.index("--root") + 1])
+    write = "--write" in argv
+    readme_path = os.path.join(root, "README.md")
+    with open(readme_path) as f:
+        readme = f.read()
+    bad = 0
+    for cid in CHAINS:
+        start, end = markers(cid)
+        m = re.search(re.escape(start) + r"\n(.*?)" + re.escape(end), readme, re.S)
+        rec = load_record(root, cid)
+        if not m:
+            if rec is None and not write:
+                print(f"no deploy record for {cid} yet (pre-deploy) and README.md has no {start} block yet: nothing to compare")
+            else:
+                print(f"README.md has no {start} ... {end} block; add it under the Contracts or Deployment section, "
+                      "then run python3 .github/scripts/readme-deployments.py --write")
+                bad += 1
             continue
-        found = True
-        block = f", deployed at block `{d['deployBlock']}`" if d.get("deployBlock") else ""
-        out += [f"{name} (chain ID `{chain}`){block}. Every address is in "
-                f"[`app/deployments/{chain}.json`](app/deployments/{chain}.json).", "",
-                "| Contract | Address |", "| --- | --- |"]
-        out += [f"| `{k}` | `{v}` |" for k, v in (d.get("addresses") or {}).items()]
-        if d.get("token"):
-            out.append(f"| Token | `{d['token']}` |")
-        out.append("")
-    if not found:
-        out += ["Not deployed yet. This section is generated from `app/deployments/<chainId>.json` "
-                "(`python3 .github/scripts/readme-deployments.py`) once a public network has a deployment.", ""]
-    out.append(END)
-    return "\n".join(out)
-
-
-def main():
-    text = README.read_text()
-    if START not in text or END not in text:
-        sys.exit(f"README.md has no {START} ... {END} block")
-    head, rest = text.split(START, 1)
-    _, tail = rest.split(END, 1)
-    new = head + render() + tail
-    if "--check" in sys.argv:
-        if new != text:
-            sys.exit("README.md deployment section differs from app/deployments: run .github/scripts/readme-deployments.py")
-        print("README deployment section matches app/deployments")
-        return
-    README.write_text(new)
-    print("README deployment section rewritten from app/deployments")
+        want = render(cid, rec)
+        if write:
+            readme = readme[:m.start(1)] + want + readme[m.end(1):]
+            print(f"wrote the {cid} table ({'not deployed yet' if rec is None else str(len(rec['addresses'])) + ' contracts'})")
+            continue
+        have = m.group(1)
+        if rec is None:
+            stray = re.findall(r"0x[0-9a-fA-F]{40}", have)
+            if stray or have != want:
+                print(f"no deploy record for {cid}, but the README table is not the pre-deploy row: {stray or have!r}")
+                bad += 1
+            else:
+                print(f"no deploy record for {cid} yet (pre-deploy): README shows \"Not deployed yet\"; nothing to compare")
+            continue
+        have_addrs = re.findall(r"`(0x[0-9a-fA-F]{40})`", have)
+        want_addrs = list(rec["addresses"].values())
+        if have != want:
+            missing = [a for a in want_addrs if a not in have_addrs]
+            extra = [a for a in have_addrs if a not in want_addrs]
+            print(f"README {cid} table differs from app/deployments/{cid}.json"
+                  f" (missing {missing or 'none'}, not in the record {extra or 'none'});"
+                  " run python3 .github/scripts/readme-deployments.py --write")
+            bad += 1
+        else:
+            print(f"README {cid} table matches app/deployments/{cid}.json ({len(want_addrs)} addresses)")
+    if write:
+        with open(readme_path, "w") as f:
+            f.write(readme)
+        return 0
+    return 1 if bad else 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main(sys.argv[1:]))
