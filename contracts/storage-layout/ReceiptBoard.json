@@ -1,0 +1,183 @@
+{
+  "storage": [
+    {
+      "label": "books",
+      "offset": 0,
+      "slot": "0",
+      "type": "t_mapping(t_bytes32,t_struct(Book)_storage)"
+    },
+    {
+      "label": "pendingRotation",
+      "offset": 0,
+      "slot": "1",
+      "type": "t_mapping(t_bytes32,t_struct(Rotation)_storage)"
+    },
+    {
+      "label": "roots",
+      "offset": 0,
+      "slot": "2",
+      "type": "t_mapping(t_bytes32,t_mapping(t_uint64,t_struct(Root)_storage))"
+    },
+    {
+      "label": "frozen",
+      "offset": 0,
+      "slot": "3",
+      "type": "t_mapping(t_bytes32,t_bool)"
+    }
+  ],
+  "types": {
+    "t_address": {
+      "encoding": "inplace",
+      "label": "address",
+      "numberOfBytes": "20"
+    },
+    "t_bool": {
+      "encoding": "inplace",
+      "label": "bool",
+      "numberOfBytes": "1"
+    },
+    "t_bytes32": {
+      "encoding": "inplace",
+      "label": "bytes32",
+      "numberOfBytes": "32"
+    },
+    "t_mapping(t_bytes32,t_bool)": {
+      "encoding": "mapping",
+      "key": "t_bytes32",
+      "label": "mapping(bytes32 => bool)",
+      "numberOfBytes": "32",
+      "value": "t_bool"
+    },
+    "t_mapping(t_bytes32,t_mapping(t_uint64,t_struct(Root)_storage))": {
+      "encoding": "mapping",
+      "key": "t_bytes32",
+      "label": "mapping(bytes32 => mapping(uint64 => struct ReceiptBoard.Root))",
+      "numberOfBytes": "32",
+      "value": "t_mapping(t_uint64,t_struct(Root)_storage)"
+    },
+    "t_mapping(t_bytes32,t_struct(Book)_storage)": {
+      "encoding": "mapping",
+      "key": "t_bytes32",
+      "label": "mapping(bytes32 => struct ReceiptBoard.Book)",
+      "numberOfBytes": "32",
+      "value": "t_struct(Book)_storage"
+    },
+    "t_mapping(t_bytes32,t_struct(Rotation)_storage)": {
+      "encoding": "mapping",
+      "key": "t_bytes32",
+      "label": "mapping(bytes32 => struct ReceiptBoard.Rotation)",
+      "numberOfBytes": "32",
+      "value": "t_struct(Rotation)_storage"
+    },
+    "t_mapping(t_uint64,t_struct(Root)_storage)": {
+      "encoding": "mapping",
+      "key": "t_uint64",
+      "label": "mapping(uint64 => struct ReceiptBoard.Root)",
+      "numberOfBytes": "32",
+      "value": "t_struct(Root)_storage"
+    },
+    "t_struct(Book)_storage": {
+      "encoding": "inplace",
+      "label": "struct ReceiptBoard.Book",
+      "members": [
+        {
+          "label": "admin",
+          "offset": 0,
+          "slot": "0",
+          "type": "t_address"
+        },
+        {
+          "label": "reporter",
+          "offset": 0,
+          "slot": "1",
+          "type": "t_address"
+        },
+        {
+          "label": "attestation",
+          "offset": 0,
+          "slot": "2",
+          "type": "t_bytes32"
+        },
+        {
+          "label": "lastEpoch",
+          "offset": 0,
+          "slot": "3",
+          "type": "t_uint64"
+        },
+        {
+          "label": "rotationDelay",
+          "offset": 8,
+          "slot": "3",
+          "type": "t_uint64"
+        }
+      ],
+      "numberOfBytes": "128"
+    },
+    "t_struct(Root)_storage": {
+      "encoding": "inplace",
+      "label": "struct ReceiptBoard.Root",
+      "members": [
+        {
+          "label": "root",
+          "offset": 0,
+          "slot": "0",
+          "type": "t_bytes32"
+        },
+        {
+          "label": "dataHash",
+          "offset": 0,
+          "slot": "1",
+          "type": "t_bytes32"
+        },
+        {
+          "label": "postedAt",
+          "offset": 0,
+          "slot": "2",
+          "type": "t_uint64"
+        },
+        {
+          "label": "leaves",
+          "offset": 8,
+          "slot": "2",
+          "type": "t_uint32"
+        }
+      ],
+      "numberOfBytes": "96"
+    },
+    "t_struct(Rotation)_storage": {
+      "encoding": "inplace",
+      "label": "struct ReceiptBoard.Rotation",
+      "members": [
+        {
+          "label": "reporter",
+          "offset": 0,
+          "slot": "0",
+          "type": "t_address"
+        },
+        {
+          "label": "attestation",
+          "offset": 0,
+          "slot": "1",
+          "type": "t_bytes32"
+        },
+        {
+          "label": "eta",
+          "offset": 0,
+          "slot": "2",
+          "type": "t_uint64"
+        }
+      ],
+      "numberOfBytes": "96"
+    },
+    "t_uint32": {
+      "encoding": "inplace",
+      "label": "uint32",
+      "numberOfBytes": "4"
+    },
+    "t_uint64": {
+      "encoding": "inplace",
+      "label": "uint64",
+      "numberOfBytes": "8"
+    }
+  }
+}

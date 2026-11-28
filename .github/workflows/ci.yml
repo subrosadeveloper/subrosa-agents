@@ -36,6 +36,10 @@ jobs:
       # Unit, fuzz and invariant tests. Fork tests skip because no RPC URL is set.
       - run: forge test
         working-directory: contracts
+      # TEST-7: every deployed contract's storage layout matches its snapshot in contracts/storage-layout/.
+      - run: bash scripts/check-storage-layout.sh
+      # DEP-7: runtime code under 95% of the 24,576-byte EIP-170 limit.
+      - run: bash scripts/check-contract-sizes.sh
       # Every test named in INVARIANTS.md still exists.
       - run: bash scripts/check-invariants-rows.sh
       # The deep invariant profile: 256 runs x 500 calls, with the not-vacuous check after each run.

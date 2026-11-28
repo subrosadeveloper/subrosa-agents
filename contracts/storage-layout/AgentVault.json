@@ -1,0 +1,128 @@
+{
+  "storage": [
+    {
+      "label": "owner",
+      "offset": 0,
+      "slot": "0",
+      "type": "t_address"
+    },
+    {
+      "label": "factory",
+      "offset": 0,
+      "slot": "1",
+      "type": "t_address"
+    },
+    {
+      "label": "registry",
+      "offset": 0,
+      "slot": "2",
+      "type": "t_contract(AgentRegistry)"
+    },
+    {
+      "label": "policy",
+      "offset": 0,
+      "slot": "3",
+      "type": "t_struct(Policy)_storage"
+    },
+    {
+      "label": "lastBucket",
+      "offset": 0,
+      "slot": "5",
+      "type": "t_uint64"
+    },
+    {
+      "label": "_spent",
+      "offset": 0,
+      "slot": "6",
+      "type": "t_array(t_uint64)9_storage"
+    },
+    {
+      "label": "_lock",
+      "offset": 0,
+      "slot": "9",
+      "type": "t_uint8"
+    },
+    {
+      "label": "hlAccount",
+      "offset": 1,
+      "slot": "9",
+      "type": "t_address"
+    },
+    {
+      "label": "hlRegistrar",
+      "offset": 0,
+      "slot": "10",
+      "type": "t_address"
+    }
+  ],
+  "types": {
+    "t_address": {
+      "encoding": "inplace",
+      "label": "address",
+      "numberOfBytes": "20"
+    },
+    "t_array(t_uint64)9_storage": {
+      "base": "t_uint64",
+      "encoding": "inplace",
+      "label": "uint64[9]",
+      "numberOfBytes": "96"
+    },
+    "t_contract(AgentRegistry)": {
+      "encoding": "inplace",
+      "label": "contract AgentRegistry",
+      "numberOfBytes": "20"
+    },
+    "t_struct(Policy)_storage": {
+      "encoding": "inplace",
+      "label": "struct Policy",
+      "members": [
+        {
+          "label": "agent",
+          "offset": 0,
+          "slot": "0",
+          "type": "t_address"
+        },
+        {
+          "label": "agentUntil",
+          "offset": 20,
+          "slot": "0",
+          "type": "t_uint64"
+        },
+        {
+          "label": "dayCapUsd6",
+          "offset": 0,
+          "slot": "1",
+          "type": "t_uint64"
+        },
+        {
+          "label": "maxTradeUsd6",
+          "offset": 8,
+          "slot": "1",
+          "type": "t_uint64"
+        },
+        {
+          "label": "maxSlippageBps",
+          "offset": 16,
+          "slot": "1",
+          "type": "t_uint16"
+        }
+      ],
+      "numberOfBytes": "64"
+    },
+    "t_uint16": {
+      "encoding": "inplace",
+      "label": "uint16",
+      "numberOfBytes": "2"
+    },
+    "t_uint64": {
+      "encoding": "inplace",
+      "label": "uint64",
+      "numberOfBytes": "8"
+    },
+    "t_uint8": {
+      "encoding": "inplace",
+      "label": "uint8",
+      "numberOfBytes": "1"
+    }
+  }
+}

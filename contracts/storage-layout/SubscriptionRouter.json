@@ -1,0 +1,203 @@
+{
+  "storage": [
+    {
+      "label": "owner",
+      "offset": 0,
+      "slot": "0",
+      "type": "t_address"
+    },
+    {
+      "label": "pendingOwner",
+      "offset": 0,
+      "slot": "1",
+      "type": "t_address"
+    },
+    {
+      "label": "ops",
+      "offset": 0,
+      "slot": "2",
+      "type": "t_address"
+    },
+    {
+      "label": "treasury",
+      "offset": 0,
+      "slot": "3",
+      "type": "t_address"
+    },
+    {
+      "label": "perks",
+      "offset": 0,
+      "slot": "4",
+      "type": "t_address"
+    },
+    {
+      "label": "burn",
+      "offset": 0,
+      "slot": "5",
+      "type": "t_address"
+    },
+    {
+      "label": "plans",
+      "offset": 0,
+      "slot": "6",
+      "type": "t_mapping(t_uint8,t_struct(Plan)_storage)"
+    },
+    {
+      "label": "_paidUntil",
+      "offset": 0,
+      "slot": "7",
+      "type": "t_mapping(t_bytes32,t_uint64)"
+    },
+    {
+      "label": "pendingPlan",
+      "offset": 0,
+      "slot": "8",
+      "type": "t_mapping(t_uint8,t_struct(PendingPlan)_storage)"
+    },
+    {
+      "label": "pendingPayees",
+      "offset": 0,
+      "slot": "9",
+      "type": "t_struct(PendingPayees)_storage"
+    }
+  ],
+  "types": {
+    "t_address": {
+      "encoding": "inplace",
+      "label": "address",
+      "numberOfBytes": "20"
+    },
+    "t_bool": {
+      "encoding": "inplace",
+      "label": "bool",
+      "numberOfBytes": "1"
+    },
+    "t_bytes32": {
+      "encoding": "inplace",
+      "label": "bytes32",
+      "numberOfBytes": "32"
+    },
+    "t_mapping(t_bytes32,t_uint64)": {
+      "encoding": "mapping",
+      "key": "t_bytes32",
+      "label": "mapping(bytes32 => uint64)",
+      "numberOfBytes": "32",
+      "value": "t_uint64"
+    },
+    "t_mapping(t_uint8,t_struct(PendingPlan)_storage)": {
+      "encoding": "mapping",
+      "key": "t_uint8",
+      "label": "mapping(uint8 => struct SubscriptionRouter.PendingPlan)",
+      "numberOfBytes": "32",
+      "value": "t_struct(PendingPlan)_storage"
+    },
+    "t_mapping(t_uint8,t_struct(Plan)_storage)": {
+      "encoding": "mapping",
+      "key": "t_uint8",
+      "label": "mapping(uint8 => struct SubscriptionRouter.Plan)",
+      "numberOfBytes": "32",
+      "value": "t_struct(Plan)_storage"
+    },
+    "t_struct(PendingPayees)_storage": {
+      "encoding": "inplace",
+      "label": "struct SubscriptionRouter.PendingPayees",
+      "members": [
+        {
+          "label": "ops",
+          "offset": 0,
+          "slot": "0",
+          "type": "t_address"
+        },
+        {
+          "label": "treasury",
+          "offset": 0,
+          "slot": "1",
+          "type": "t_address"
+        },
+        {
+          "label": "perks",
+          "offset": 0,
+          "slot": "2",
+          "type": "t_address"
+        },
+        {
+          "label": "burn",
+          "offset": 0,
+          "slot": "3",
+          "type": "t_address"
+        },
+        {
+          "label": "eta",
+          "offset": 20,
+          "slot": "3",
+          "type": "t_uint64"
+        }
+      ],
+      "numberOfBytes": "128"
+    },
+    "t_struct(PendingPlan)_storage": {
+      "encoding": "inplace",
+      "label": "struct SubscriptionRouter.PendingPlan",
+      "members": [
+        {
+          "label": "plan",
+          "offset": 0,
+          "slot": "0",
+          "type": "t_struct(Plan)_storage"
+        },
+        {
+          "label": "eta",
+          "offset": 0,
+          "slot": "1",
+          "type": "t_uint64"
+        }
+      ],
+      "numberOfBytes": "64"
+    },
+    "t_struct(Plan)_storage": {
+      "encoding": "inplace",
+      "label": "struct SubscriptionRouter.Plan",
+      "members": [
+        {
+          "label": "priceUsd6",
+          "offset": 0,
+          "slot": "0",
+          "type": "t_uint96"
+        },
+        {
+          "label": "periodSecs",
+          "offset": 12,
+          "slot": "0",
+          "type": "t_uint32"
+        },
+        {
+          "label": "active",
+          "offset": 16,
+          "slot": "0",
+          "type": "t_bool"
+        }
+      ],
+      "numberOfBytes": "32"
+    },
+    "t_uint32": {
+      "encoding": "inplace",
+      "label": "uint32",
+      "numberOfBytes": "4"
+    },
+    "t_uint64": {
+      "encoding": "inplace",
+      "label": "uint64",
+      "numberOfBytes": "8"
+    },
+    "t_uint8": {
+      "encoding": "inplace",
+      "label": "uint8",
+      "numberOfBytes": "1"
+    },
+    "t_uint96": {
+      "encoding": "inplace",
+      "label": "uint96",
+      "numberOfBytes": "12"
+    }
+  }
+}

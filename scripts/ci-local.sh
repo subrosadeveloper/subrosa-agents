@@ -29,6 +29,9 @@ step sdk-install    sdk       bun install --frozen-lockfile
 step sdk-test       sdk       bun run test
 step sdk-tsc        sdk       bunx tsc --noEmit
 step forge-build    contracts forge build
+# TEST-7: storage layouts match contracts/storage-layout/; DEP-7: runtime sizes under 95% of EIP-170
+step storage-layout .         /bin/bash scripts/check-storage-layout.sh
+step contract-sizes .         /bin/bash scripts/check-contract-sizes.sh
 step app-install    app       bun install --frozen-lockfile
 step app-test       app       bun test
 # the admission model, P1 to P6 after every step: 200 seeds x 2,000 steps (app-test above runs its default 20 seeds)
