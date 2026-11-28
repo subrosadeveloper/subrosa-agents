@@ -118,7 +118,7 @@ describe("the seat contract on the wire", () => {
 
   it("a renewal by an owner is not signed; when the seat is gone (401) it is sent once more, signed", async () => {
     const { m, base } = await ready();
-    const agent = privateKeyToAccount(generatePrivateKey()).address;
+    let agent = privateKeyToAccount(generatePrivateKey()).address;
     let seat = false;
     const net = mockFetch((s) => {
       if (s.url.endsWith("/status")) return { status: 401, json: { error: "stale_ts", now: NOW, epoch: EPOCH, after: NOW - 1 } };
@@ -133,7 +133,8 @@ describe("the seat contract on the wire", () => {
     expect(agents.map((s) => !!s.headers["x-subrosa-sig"])).toEqual([false, true]);
     seat = true;
     const before = net.seen.length;
-    _resetSeenForTests();
+    // a renewal is a fresh agent key: the page keeps (in memory and in storage) every address it approved and refuses reuse
+    agent = privateKeyToAccount(generatePrivateKey()).address;
     await approveHl(m, () => NOW);
     expect(net.seen.slice(before).map((s) => !!s.headers["x-subrosa-sig"])).toEqual([false, false]);
   });
