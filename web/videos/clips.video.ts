@@ -92,7 +92,7 @@ test("03-approve-agent", async ({ browser }) => {
   await c.click(nav(c, "Agent keys"), 200);
   await c.begin();
   await c.caption("Agent keys are for trading, and each one expires.", 2400);
-  const hl = c.page.getByRole("article").filter({ has: c.page.getByRole("heading", { name: "Hyperliquid (trade.xyz)" }) });
+  const hl = c.page.getByRole("article").filter({ has: c.page.getByRole("heading", { name: "Hyperliquid", exact: true }) });
   await c.scrollTo(hl);
   await sleep(1600);
   await c.caption("Approve a key. It expires after 30 days.", 600);
