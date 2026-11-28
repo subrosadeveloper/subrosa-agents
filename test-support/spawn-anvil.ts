@@ -2,7 +2,8 @@
 // a timeout, Ctrl-C or SIGKILL (which no handler can catch), and only ever kills the PID this helper started.
 //   - process "exit" (which also fires at the end of a bun test run; each test file still calls kill() in its own afterAll), SIGINT and SIGTERM all kill that one PID.
 //   - A small watchdog shell (also ours) polls the parent PID and stops anvil if the parent vanishes (SIGKILL / crash),
-//     and enforces a hard lifetime (default 15 min) because anvil has no lifetime flag of its own.
+//     and enforces a hard lifetime (default 15 min) because anvil has no lifetime flag of its own. POSIX sh only: on
+//     Linux /bin/sh is dash, which has no $SECONDS (an empty $SECONDS ended the loop and killed anvil at once).
 // Never uses pkill or a pattern kill.
 import { spawn } from "node:child_process";
 import { foundryBin } from "./foundry-bin";
@@ -13,8 +14,9 @@ const WATCHDOG = `P="$1"; L="$2"; shift 2
 "$@" >/dev/null 2>&1 &
 A=$!
 echo "$A"
+END=$(( $(date +%s) + L ))
 trap 'kill "$A" 2>/dev/null' TERM INT EXIT
-while kill -0 "$P" 2>/dev/null && kill -0 "$A" 2>/dev/null && [ "$SECONDS" -lt "$L" ]; do sleep 1; done
+while kill -0 "$P" 2>/dev/null && kill -0 "$A" 2>/dev/null && [ "$(date +%s)" -lt "$END" ]; do sleep 1; done
 kill "$A" 2>/dev/null
 exit 0`;
 
