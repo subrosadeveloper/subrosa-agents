@@ -14,6 +14,7 @@ import { vaultBalances, vaultsOf } from "./factory";
 import { clear, currentMasters, derive, sessionVersion, subscribeSession } from "./session";
 import { keysFromStatus, serviceStateOf, SERVICE_COPY, statementRows, type CheckedStatement, type StatusKey } from "./live-map";
 import { loadStatements } from "./statements";
+import { shouldAskStatus } from "./seats";
 import { ACCOUNT_SALT, openPolicy, openVault, predictedVault } from "./vault";
 import { getWallet, injectedWallet, setWallet, subscribeWallet } from "./wallet";
 import { useSyncExternalStore } from "react";
@@ -74,8 +75,9 @@ export function LiveProvider({ children, render }: { children?: ReactNode; rende
       // enclave status for the first account that has one; unreachable means no key list, nothing else
       const keys: VenueKey[] = [];
       for (const a of next.accounts) {
+        const m = masters[a.index];
+        if (!shouldAskStatus(m)) continue; // the enclave already said this account has no seat (seats.ts)
         try {
-          const m = masters[a.index];
           const s = await enclaveCall<{ killed: boolean; mandateHash: string | null; nextRunAt: number | null; keys?: StatusKey[] }>(m, "GET", `/v1/masters/${m.address.toLowerCase()}/status`);
           next.killSwitch ||= s.killed;
           if (s.mandateHash) next.mandate = { template: "Saved", summary: "A mandate is set.", perOrderUsd: limits.current.perOrderUsd, grossUsd: limits.current.grossUsd };

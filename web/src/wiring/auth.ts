@@ -11,6 +11,7 @@ import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
 import { REQUEST_EPOCH_UNKNOWN, newcomerSignMessage, requestMacMessage } from "../../../sdk/src/derive";
 import { currentMasters, masterSigner, requestMacFor, subscribeSession, type Master } from "./session";
 import { service } from "./env";
+import { noteSeat } from "./seats";
 
 export class ApiError extends Error {
   constructor(readonly status: number, readonly code: string, readonly body?: unknown) { super(`${code} (${status})`); }
@@ -51,6 +52,7 @@ export async function enclaveCall<T>(m: Master, method: "GET" | "POST", path: st
     const j = (await res.json().catch(() => ({}))) as { error?: string; code?: string; epoch?: unknown; after?: unknown; now?: unknown };
     if (res.ok) {
       if (typeof j.epoch === "string") k.epoch = j.epoch; // the activation's answer
+      noteSeat(m, "seat");
       return j as T;
     }
     if (res.status === 401 && j.error === "stale_ts") {
@@ -65,6 +67,8 @@ export async function enclaveCall<T>(m: Master, method: "GET" | "POST", path: st
       k.epoch = undefined; signRetried = true;
       continue;
     }
+    // a seat route refused with no seat: remember it, so the page stops asking (seats.ts)
+    if (res.status === 401 && !agents && j.error === "unauthorized") noteSeat(m, "none");
     // on the agents routes the venue's own code sits beside the error; everywhere else `error` is the code
     throw new ApiError(res.status, j.error ?? j.code ?? "error", j);
   }
