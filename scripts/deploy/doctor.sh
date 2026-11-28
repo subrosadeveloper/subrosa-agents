@@ -1,7 +1,12 @@
 #!/bin/bash
 # doctor.sh [testnet|mainnet] [rpc-url]: read-only check of the project wallets. /bin/bash 3.2.
 #   testnet (default; board line 39): the wallets in the private testnet runbook, ~/.subrosa/testnet-keystores, 99801.
-#   mainnet (board line 50): the pack made by scripts/wallets/make-pack.sh, ~/.subrosa/mainnet-keystores, 99901.
+#   mainnet: the live Elysium set ~/.subrosa/elysium-mainnet-keystores/subrosa-elysium-<role> (made 2026-11-27), 99901,
+#            when that folder exists; its addresses come from <dir>/addresses.env or the keys runbook
+#            (<backend>/../docs/runbooks/keys.md, table rows | role | 0x<address> | ...). The live set is read for names,
+#            modes and listed addresses only: no keystore is opened and no password file is ever opened or passed.
+#            Without the live folder (or with SUBROSA_KEYSTORE_DIR): the rotation pack made by
+#            scripts/wallets/make-pack.sh, ~/.subrosa/mainnet-keystores/subrosa-mainnet-<role> (board line 50).
 # A lone rpc-url argument (the old form) means testnet.
 # For each role it checks: keystore present with mode 600, keystore dir mode 700, the address the keystore opens to
 # equals the listed address, and the balance on the chain. Password files are never opened by this script: cast opens
@@ -21,17 +26,25 @@ HERE="$(cd "$(dirname "$0")" && pwd -P)"
 ROOT="$(cd "$HERE/../.." && pwd -P)"
 NET=testnet
 case "${1:-}" in testnet|mainnet) NET="$1"; shift ;; esac
+LIVE=0; PREFIX="subrosa-$NET"
+RUNBOOK="${SUBROSA_WALLETS_RUNBOOK:-$ROOT/../docs/runbooks/testnet-wallets.md}"
 if [ "$NET" = mainnet ]; then
   RPC="${1:-https://rpc.elysium.kinetiq.xyz}"
   CHAIN="${SUBROSA_CHAIN_ID:-99901}"
-  KSDIR="${SUBROSA_KEYSTORE_DIR:-$HOME/.subrosa/mainnet-keystores}"
-  [ -n "${SUBROSA_WALLETS_ENV:-}" ] || SUBROSA_WALLETS_ENV="$KSDIR/addresses.env"
+  if [ -z "${SUBROSA_KEYSTORE_DIR:-}" ] && [ -d "$HOME/.subrosa/elysium-mainnet-keystores" ]; then
+    LIVE=1; KSDIR="$HOME/.subrosa/elysium-mainnet-keystores"; PREFIX="subrosa-elysium"
+    RUNBOOK="${SUBROSA_WALLETS_RUNBOOK:-$ROOT/../docs/runbooks/keys.md}"
+    if [ -z "${SUBROSA_WALLETS_ENV:-}" ] && [ -f "$KSDIR/addresses.env" ]; then SUBROSA_WALLETS_ENV="$KSDIR/addresses.env"; fi
+  else
+    KSDIR="${SUBROSA_KEYSTORE_DIR:-$HOME/.subrosa/mainnet-keystores}"
+    [ -n "${SUBROSA_WALLETS_ENV:-}" ] || SUBROSA_WALLETS_ENV="$KSDIR/addresses.env"
+  fi
 else
   RPC="${1:-https://testnet-rpc.elysium.kinetiq.xyz}"
   CHAIN="${SUBROSA_CHAIN_ID:-99801}"
   KSDIR="${SUBROSA_KEYSTORE_DIR:-$HOME/.subrosa/testnet-keystores}"
 fi
-RUNBOOK="${SUBROSA_WALLETS_RUNBOOK:-$ROOT/../docs/runbooks/testnet-wallets.md}"
+PREFIX="${SUBROSA_KEYSTORE_PREFIX:-$PREFIX}"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/subrosa-doctor.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 LIST="$WORK/roles"
@@ -77,7 +90,7 @@ fi
 
 say "== Roles"
 while read -r role want; do
-  ks="$KSDIR/subrosa-$NET-$role"; pw="$ks.password"; line="$role $want"; fail_here=0
+  ks="$KSDIR/$PREFIX-$role"; pw="$ks.password"; line="$role $want"; fail_here=0
   if [ ! -f "$ks" ]; then
     case "$NET:$role" in
       mainnet:safe-signer-2|mainnet:safe-signer-3) say "  WARN $role: no keystore here (moved to its holder?)"; warn=$((warn + 1)) ;;
@@ -86,10 +99,12 @@ while read -r role want; do
     continue
   fi
   m="$(mode_of "$ks")"; [ "$m" = "600" ] || { problem "$role: keystore mode $m (want 600)"; fail_here=1; }
-  if [ ! -f "$pw" ]; then
+  if [ "$LIVE" = 1 ]; then line="$line  listed (live set: not opened)"
+  elif [ ! -f "$pw" ]; then
     if [ "$NET" = mainnet ]; then line="$line  opens at its prompt (no password file)"; else problem "$role: no password file"; fail_here=1; fi
   else m="$(mode_of "$pw")"; [ "$m" = "600" ] || { problem "$role: password file mode $m (want 600)"; fail_here=1; }; fi
-  if [ "${DOCTOR_NO_DECRYPT:-0}" != "1" ] && [ -f "$pw" ]; then
+  if [ "$LIVE" = 1 ] && [ -f "$pw" ]; then m="$(mode_of "$pw")"; [ "$m" = "600" ] || { problem "$role: password file mode $m (want 600)"; fail_here=1; }; fi
+  if [ "$LIVE" != 1 ] && [ "${DOCTOR_NO_DECRYPT:-0}" != "1" ] && [ -f "$pw" ]; then
     got="$("$CAST" wallet address --keystore "$ks" --password-file "$pw" 2>/dev/null | grep -Eo '0x[0-9a-fA-F]{40}' | head -1 || true)"
     lw="$(printf '%s' "$want" | tr 'A-F' 'a-f')"; lg="$(printf '%s' "$got" | tr 'A-F' 'a-f')"
     if [ -z "$got" ]; then problem "$role: keystore did not open with its password file"; fail_here=1
@@ -103,6 +118,14 @@ while read -r role want; do
   fi
   [ "$fail_here" = "0" ] && say "  ok   $line"
 done < "$LIST"
+
+# keystores in the folder that the list does not name (names only)
+for f in "$KSDIR/$PREFIX"-*; do
+  [ -f "$f" ] || continue
+  case "$f" in *.password) continue ;; esac
+  r="${f##*/}"; r="${r#"$PREFIX"-}"
+  awk -v r="$r" '$1 == r { found = 1 } END { exit !found }' "$LIST" || { say "  WARN keystore $PREFIX-$r has no listed address"; warn=$((warn + 1)); }
+done
 
 if [ "$bad" -gt 0 ]; then say "doctor: $bad problem(s), $warn warning(s)"; exit 1; fi
 say "doctor: all $n $NET wallets in place, $warn warning(s). Read-only: nothing signed or sent."
