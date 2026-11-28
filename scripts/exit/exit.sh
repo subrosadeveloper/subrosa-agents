@@ -16,8 +16,36 @@
 # Tokens: every token the registry ever listed, USDC, the vault's own swap outputs and each --token ADDR are withdrawn.
 # Any other token sent to a vault (anyone can send one) is only listed; --token ADDR or --include-unlisted withdraws
 # it, after every listed token of every account. --vault ADDR limits the run to that vault (repeatable).
+# If Elysium itself will not take your transactions, --forced-inclusion prints the route around its sequencer.
 set -eu
 . "$(cd "$(dirname "$0")" && pwd -P)/lib.sh"
+
+# The route around the Elysium sequencer (Arbitrum Orbit delayed inbox on HyperEVM). Same text as SECURITY.md.
+forced_inclusion_guide() {
+  cat <<'GUIDE'
+If Elysium will not take your transactions (forced inclusion)
+
+Elysium is an Arbitrum Orbit chain on HyperEVM. If its sequencer refuses your exit calls or stops, there is a
+slower route around it that needs no one's permission. Use it only if sending on Elysium has failed for hours.
+Contracts on HyperEVM (chain 999), read 2026-11-27 from the Elysium Rollup's getters:
+  Inbox (delayed inbox)  0xce59f8B65ad41C9DAE4c07A0571a39824bD92cff
+  SequencerInbox         0x7f3Ff53aecB87261206ad3bDc27A88b6D8420fa6
+  Rollup                 0x508C173dFe5F737B3493195Bf785d71fA76fD217
+
+1. Make the Elysium transaction, signed and not sent: `cast mktx ... --chain 99901` for a call from your wallet
+   (for example withdrawBySig with a signature this script printed), or this script's offline signer for a call
+   from the strategy account.
+2. On HyperEVM, from any wallet with a little HYPE, put it in the delayed inbox (0x04 marks a signed transaction):
+   ~/.foundry/bin/cast send 0xce59f8B65ad41C9DAE4c07A0571a39824bD92cff 'sendL2Message(bytes)' 0x04<signed tx without 0x> \
+     --rpc-url https://rpc.hyperliquid.xyz/evm
+3. The sequencer normally takes delayed messages in soon after. If it does not, anyone can force the message in
+   once it is 86,400 seconds (about 24 hours) and 69,120 HyperEVM blocks old: call forceInclusion on the
+   SequencerInbox 0x7f3Ff53aecB87261206ad3bDc27A88b6D8420fa6 (the delay is its maxTimeVariation:
+   ~/.foundry/bin/cast call 0x7f3Ff53aecB87261206ad3bDc27A88b6D8420fa6 'maxTimeVariation()(uint256,uint256,uint256,uint256)' \
+     --rpc-url https://rpc.hyperliquid.xyz/evm). The Arbitrum SDK's InboxTools.forceInclude builds that call.
+4. Run this script again (dry run) to check what is left.
+GUIDE
+}
 
 CHAIN=""; RPC=""; TO=""; INDEXES=""; COUNT=""; VAULTS=""; TOKENS=""; DEPLOYMENTS=""; FACTORY=""; FROM_BLOCK=""
 CHUNK=5000000; MODE=""; WALLET=""; RELAYER=""; EXECUTE=0; VENUES=0; TOPUP=0; SIGN_WITH=""; OUT="${SUBROSA_EXIT_OUT:-$HOME/subrosa-exit}"
@@ -49,7 +77,8 @@ while [ $# -gt 0 ]; do
     --hl-api) HL_API="${2:-}"; shift 2 ;;
     --hl-testnet) HL_TESTNET=1; shift ;;
     --usdc) USDC="${2:-}"; shift 2 ;;
-    -h|--help) sed -n '2,18p' "$0"; exit 0 ;;
+    --forced-inclusion) forced_inclusion_guide; exit 0 ;;
+    -h|--help) sed -n '2,19p' "$0"; exit 0 ;;
     *) die "unknown option $1 (see --help)" ;;
   esac
 done

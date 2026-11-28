@@ -53,6 +53,10 @@ Layers, strongest first. Each one is useful even if the ones below it fail.
 4. The enclave. It protects the strategy and keys from a remote or dishonest operator. It does not protect against
    someone with physical access to the server, so safety does not rest on it.
 
+If Elysium's sequencer will not take your exit transactions, there is a slower route around it through the HyperEVM
+delayed inbox (forced inclusion, about 24 hours): see SECURITY.md "If Elysium will not take your transactions", or run
+`/bin/bash scripts/exit/exit.sh --forced-inclusion` to print it.
+
 See SECURITY.md for what each key can and cannot do and for the accepted risks.
 
 ## Requirements

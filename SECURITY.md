@@ -78,6 +78,35 @@ contract, the steps to reproduce and the impact. We will acknowledge the report 
 | Subscription router owner (the Safe, set in the constructor) | Queue a new or changed plan and new payees (each applies only after the 2-day `DELAY`, by anyone); cancel a queued change; deactivate a plan at once; hand ownership to a new owner in two steps | Move a payer's funds; change a past payment or time already paid for; skip the 2-day delay; touch any vault, agent or venue |
 | Receipt board book admin (the Safe opens the book) | Queue a new reporter key and attestation for its own book, which takes effect only after the book's public `rotationDelay` | Post or rewrite a statement root (only the reporter posts, epochs are strictly sequential with no rewrites); open or change another book; move funds |
 
+## If Elysium will not take your transactions (forced inclusion)
+
+Elysium is an Arbitrum Orbit chain on HyperEVM. Its sequencer (the operator that orders transactions) could refuse
+your exit calls or stop. There is a slower route around it that needs no one's permission. Use it only if sending on
+Elysium (`withdraw`, `withdrawBySig`, `revoke`) has failed for hours. Addresses are on HyperEVM (chain 999), read
+2026-11-27 from the Elysium Rollup's own getters:
+
+| Contract on HyperEVM | Address |
+|---|---|
+| Inbox (the delayed inbox) | `0xce59f8B65ad41C9DAE4c07A0571a39824bD92cff` |
+| SequencerInbox | `0x7f3Ff53aecB87261206ad3bDc27A88b6D8420fa6` |
+| Rollup | `0x508C173dFe5F737B3493195Bf785d71fA76fD217` |
+
+1. Make the Elysium transaction as usual, but sign it and do not send it: `cast mktx ... --chain 99901` for a call
+   from your wallet (for example `withdrawBySig` with a signature the exit script printed), or the exit script's
+   offline signer for a call from the strategy account.
+2. On HyperEVM, from any wallet with a little HYPE, put it in the Elysium delayed inbox (`0x04` marks a signed
+   transaction):
+   `cast send 0xce59f8B65ad41C9DAE4c07A0571a39824bD92cff 'sendL2Message(bytes)' 0x04<signed tx without 0x> --rpc-url https://rpc.hyperliquid.xyz/evm`
+3. The sequencer normally takes delayed messages in soon after. If it does not, anyone can force the message in once
+   it is 86,400 seconds (about 24 hours) and 69,120 HyperEVM blocks old: call `forceInclusion` on the SequencerInbox
+   `0x7f3Ff53aecB87261206ad3bDc27A88b6D8420fa6` (the delay is its `maxTimeVariation`; check it with
+   `cast call 0x7f3Ff53aecB87261206ad3bDc27A88b6D8420fa6 'maxTimeVariation()(uint256,uint256,uint256,uint256)' --rpc-url https://rpc.hyperliquid.xyz/evm`).
+   The Arbitrum SDK's `InboxTools.forceInclude` builds that call for you.
+4. Run the exit script again (dry run) to check what is left.
+
+Nothing of ours is on this route: no website, relayer or enclave. The same text is printed by
+`/bin/bash scripts/exit/exit.sh --forced-inclusion`.
+
 ## Accepted risks
 
 1. Retired with the move to Elysium (was: an unlisted Arcus gateway). Numbers below are kept so references stay valid.
