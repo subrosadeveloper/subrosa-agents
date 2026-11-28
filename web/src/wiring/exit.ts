@@ -75,7 +75,7 @@ const TTL_S = 3600;
 const RECEIPT_TIMEOUT_MS = 180_000;
 /** Relayer answers about this one step (the relayer itself is working); anything else means skip it from now on. */
 const STEP_CODES = new Set(["bad_sig", "expired", "nonce_used", "sim_revert", "bad_args", "resign_needed"]);
-const RELAY_TIMEOUT_MS = 12_000, RELAY_TRACK_FACTOR = 8, VENUE_FETCH_MS = 15_000;
+const RELAY_TIMEOUT_MS = 12_000, RELAY_TRACK_FACTOR = 8, VENUE_FETCH_MS = 15_000, VAULT_READ_MS = 5_000;
 /** Resolves to `late()` once `ms` passes, whatever `p` does (it is left to settle on its own). */
 function within<T>(p: Promise<T>, ms: number, late: () => T): Promise<T> {
   let t: ReturnType<typeof setTimeout> | undefined;
@@ -232,8 +232,14 @@ export async function* exitAll(ms: Master[], opts: ExitOpts): AsyncGenerator<Exi
   // (1) revokeBySig for every vault
   for (const { m, vault } of found) {
     const id = `revoke:${vault}`, label = `Stop the agent on vault ${short(vault)}`;
-    let empty = false; // the chain says there is nothing to stop; unreadable means send the revoke anyway
-    try { const v = await d.vaultAgent(ch, vault); empty = v.agent.toLowerCase() === ZERO && v.hlAccount.toLowerCase() === ZERO; } catch { /* send it */ }
+    // The chain says there is nothing to stop only when the vault has no agent AND no HyperCore account (revoke clears
+    // both). The read is bounded at VAULT_READ_MS: unreadable or slow means send the revoke anyway, so a read that never
+    // answers cannot hold the exit up. Revoke moves no funds; every withdrawal below runs either way.
+    let empty = false;
+    try {
+      const v = await within(d.vaultAgent(ch, vault), VAULT_READ_MS, () => null);
+      empty = !!v && v.agent.toLowerCase() === ZERO && v.hlAccount.toLowerCase() === ZERO;
+    } catch { /* send it */ }
     if (empty) { yield { id, group: "vault", label, status: "skipped", detail: "This vault has no agent key. Nothing to stop." }; continue; }
     yield { id, group: "vault", label, status: "running" };
     try {

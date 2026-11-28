@@ -39,6 +39,15 @@ describe("exit leaves out calls that could only be refused", () => {
     expect(w.log.filter((l) => l === "relay:withdraw").length).toBe(2);
   });
 
+  it("the vault read never answers: after 5 s the revoke is sent and every withdrawal runs (the exit is not held up)", async () => {
+    const w = await world();
+    const never = () => new Promise<{ agent: Address; hlAccount: Address }>(() => {});
+    const steps = finals(await collect(exitAll(w.ms, { destination: DEST, confirmedDestination: DEST, chainId: 31337, deps: w.deps({ vaultAgent: never }) })));
+    expect(w.log.filter((l) => l === "relay:revoke").length).toBe(2);
+    expect(steps.filter((s) => s.id.startsWith("revoke:")).map((s) => s.status)).toEqual(["ok", "ok"]);
+    expect(steps.filter((s) => s.id.startsWith("withdraw:")).every((s) => s.status === "ok")).toBe(true);
+  }, 20_000);
+
   it("an account the enclave said has no seat: no reduce-only call, its venue exit still runs", async () => {
     const w = await world();
     const seat = (m: { index: number }) => (m.index === 1 ? "none" as const : "unknown" as const);
