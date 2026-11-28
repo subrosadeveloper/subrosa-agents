@@ -21,6 +21,12 @@ or version recorded, and none carries a third-party copyright notice. They are t
 If one of these is later found to derive from a published library, this table gets the project, version and licence in
 the same change that names it.
 
+## Interfaces declared against an upstream ABI
+
+| File | Upstream | Licence upstream | What is in this repository |
+|---|---|---|---|
+| `contracts/src/interfaces/IPyth.sol` | Pyth's `IPyth` and `PythStructs.Price` in `@pythnetwork/pyth-sdk-solidity` (github.com/pyth-network/pyth-crosschain, `target_chains/ethereum/sdk/solidity`; npm 4.3.1 checked 2026-11-27) | Apache-2.0 | One struct (`Price`: `price`, `conf`, `expo`, `publishTime`) and one function (`getPriceUnsafe`), declared so the ABI matches Pyth's contract. No upstream code is copied and the file carries no Pyth notice; it is marked MIT with the rest of the repository. Used only by `contracts/src/prices/PythPriceSource.sol`. Elysium has no Pyth contract today, so nothing deployed reads it. |
+
 ## Dependencies installed from registries
 
 Declared in `app/package.json`, `sdk/package.json` and `web/package.json`; resolved versions are in each `bun.lock`.
