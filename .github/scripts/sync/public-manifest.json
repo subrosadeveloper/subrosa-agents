@@ -30,14 +30,17 @@
   "app/src/mandate/proposer.ts",
   "app/src/mandate/test/proposer*.ts",
   "app/test/fixtures/hl/vectors.json",
-  "site/src/utils/bot-ua.ts"
+  "site/src/utils/bot-ua.ts",
+  "app/src/mcp/landing.ts",
+  "app/test/mcp/http.test.ts"
  ],
  "_aiNamesAllowedInWhy": {
   ".githooks/commit-msg": "the message guard lists the names it refuses",
   ".github/scripts/sync/": "this sync guard and its fixtures (scripts/sync/ before the layout move, kept for history)",
   "app/src/mandate/proposer*": "the product's optional LLM proposer names its vendor API and env var",
   "app/test/fixtures/hl/vectors.json": "upstream SDK fixture text that credits the SDK which produced it",
-  "site/src/utils/bot-ua.ts": "the landing site's crawler list matches a vendor's public crawler user agent string"
+  "site/src/utils/bot-ua.ts": "the landing site's crawler list matches a vendor's public crawler user agent string",
+  "app/src/mcp/landing.ts": "the MCP landing page gives copy-paste setup for named AI agent clients (D71); its test checks that text"
  },
  "guardDenylist": ".githooks/public-guard.denylist"
 }
