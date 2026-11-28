@@ -1,0 +1,9 @@
+[Unit]
+Description=Subrosa launch day: start the token launch steps when the listener spools a checked address
+
+[Path]
+PathExists=/var/lib/subrosa-tokenbot/spool/request.json
+Unit=subrosa-token-ca.service
+
+[Install]
+WantedBy=paths.target

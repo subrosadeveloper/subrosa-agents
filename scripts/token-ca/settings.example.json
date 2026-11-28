@@ -1,0 +1,26 @@
+{
+  "_about": "Launch-day token bot settings. Installed root-owned (0644, no secrets) at /etc/subrosa/token-ca.json. symbol, decimals and totalSupply are REQUIRED and start empty: the bot refuses to run until the team fills them in (symbol without the $, decimals a whole number, totalSupply the exact supply in base units as a string of digits, e.g. 1000000000 tokens at 18 decimals = \"1000000000000000000000000000\"). Chain facts: Elysium mainnet 99901, public RPC https://rpc.elysium.kinetiq.xyz.",
+  "chainId": 99901,
+  "chainName": "Elysium",
+  "rpcUrl": "https://rpc.elysium.kinetiq.xyz",
+  "symbol": null,
+  "decimals": null,
+  "totalSupply": null,
+  "explorerAddressUrl": "https://elysium.kinetiq.xyz/address/",
+  "ownAddresses": [],
+  "repoDir": "/var/lib/subrosa-release/backend",
+  "releaseUser": "subrosa-release",
+  "releaseHomeDir": "/var/lib/subrosa-release/home",
+  "allowFile": "/etc/subrosa-release/ALLOW_REAL_DEPLOY",
+  "signingKey": null,
+  "workDir": "/var/lib/subrosa-release/token-ca-work",
+  "siteUrl": null,
+  "sync": { "envFile": "/etc/subrosa/public-sync.env", "pushRemote": "origin" },
+  "apiEnv": {
+    "file": "/etc/subrosa/relayer.env",
+    "key": "SUBROSA_TOKEN_ADDRESS",
+    "laterFiles": [],
+    "unit": "subrosa-relayer.service",
+    "healthUrl": "http://127.0.0.1:8788/v1/health"
+  }
+}

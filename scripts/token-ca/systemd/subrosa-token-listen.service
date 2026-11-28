@@ -1,0 +1,33 @@
+[Unit]
+Description=Subrosa launch day: listen in the team group for the token address (unprivileged, read-only checks)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=subrosa-tokenbot
+Group=subrosa-tokenbot
+Environment=TZ=UTC
+Environment=TL_SETTINGS=/etc/subrosa/token-ca.json
+Environment=TL_HOME=/var/lib/subrosa-token-ca
+Environment=TL_SPOOL=/var/lib/subrosa-tokenbot/spool/request.json
+Environment=TL_LISTEN_STATE=/var/lib/subrosa-tokenbot/listen.json
+# only the bot token and the team chat id (a root-made copy of two lines of release.env), never the other secrets
+LoadCredential=tg.env:/etc/subrosa/token-listen.env
+ExecStart=/usr/bin/python3 -I /usr/local/lib/subrosa-release/token_ca.py listen
+Restart=always
+RestartSec=10
+# exit 1 with incomplete settings: stay stopped instead of a restart loop
+RestartPreventExitStatus=1
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ReadWritePaths=/var/lib/subrosa-tokenbot
+MemoryMax=200M
+TasksMax=50
+CPUWeight=20
+
+[Install]
+WantedBy=multi-user.target

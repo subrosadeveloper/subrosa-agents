@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Root-owned; root only (no sudo rule: the path unit runs it as root, and so does the lead by hand).
+#   subrosa-token-ca run      the listener's spooled request: re-checked here, then the launch steps
+#                             (started by subrosa-token-ca.path when the spool file appears)
+#   subrosa-token-ca resume   continue after a failed step (finished steps are not repeated)
+#   subrosa-token-ca status   what was accepted, which steps are done
+#   subrosa-token-ca reset    forget the accepted address (the old state is archived), so a new one can be accepted
+# The pipeline is /usr/local/lib/subrosa-release/token_ca.py (root-owned); settings /etc/subrosa/token-ca.json.
+# The bot token is read by the pipeline from /etc/subrosa/release.env and never printed.
+set -u
+LIB=/usr/local/lib/subrosa-release
+# a test sandbox may point at its own copy, never under sudo
+if [[ -z "${SUDO_UID:-}" && -n "${SUBROSA_TOKEN_CA_LIB:-}" ]]; then LIB="$SUBROSA_TOKEN_CA_LIB"; fi
+die() { echo "subrosa-token-ca: $*" >&2; exit 1; }
+U="usage: subrosa-token-ca run | resume | status | reset"
+[[ $# == 1 ]] || die "$U"
+case "$1" in run|resume|status|reset) ;; *) die "$U" ;; esac
+if [[ "$1" != status && "$(id -u)" != 0 && ( -n "${SUDO_UID:-}" || "${TL_ALLOW_NONROOT:-}" != 1 ) ]]; then
+  die "must run as root"
+fi
+TL_PY="$LIB/token_ca.py"
+[[ -r "$TL_PY" ]] || die "no $TL_PY"
+exec python3 -I "$TL_PY" "$1"
