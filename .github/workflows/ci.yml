@@ -40,7 +40,7 @@ jobs:
       - run: bash .github/scripts/check-storage-layout.sh
       # DEP-7: runtime code under 95% of the 24,576-byte EIP-170 limit.
       - run: bash .github/scripts/check-contract-sizes.sh
-      # Every test named in contracts/INVARIANTS.md still exists.
+      # Every test named in security/INVARIANTS.md still exists.
       - run: bash .github/scripts/check-invariants-rows.sh
       # The deep invariant profile: 256 runs x 500 calls, with the not-vacuous check after each run.
       - run: forge test --match-path "test/invariant/*"

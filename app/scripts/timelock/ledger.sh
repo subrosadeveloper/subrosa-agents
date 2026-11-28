@@ -1,5 +1,5 @@
 #!/bin/bash
-# The pause ledger (contracts/PAUSE-LEDGER.md): append-only, one row per pause, queued unpause, unpause or cancel.
+# The pause ledger (security/PAUSE-LEDGER.md): append-only, one row per pause, queued unpause, unpause or cancel.
 #   /bin/bash app/scripts/timelock/ledger.sh append chain=99901 contract=AgentRegistry lever=adapter target=0x... \
 #        action=pause tx=<hash> by=safe why="..." [ready=YYYY-MM-DDTHH:MMZ] [when=YYYY-MM-DDTHH:MMZ]
 #   /bin/bash app/scripts/timelock/ledger.sh check      verify every row and the hash chain (exit 1 on any fault)
@@ -12,7 +12,7 @@
 # withdraw, withdrawBySig, revoke, revokeBySig and position closes are never paused; the script refuses them.
 set -eu
 . "$(cd "$(dirname "$0")" && pwd -P)/lib.sh"
-LEDGER="${SUBROSA_PAUSE_LEDGER:-$ROOT/contracts/PAUSE-LEDGER.md}"
+LEDGER="${SUBROSA_PAUSE_LEDGER:-$ROOT/security/PAUSE-LEDGER.md}"
 SHASUM=/usr/bin/shasum
 HEADER='| When (UTC) | Chain | Contract | Lever | Target | Action | Tx (no 0x) | Ready (UTC) | By | Why | Prev |'
 
@@ -111,7 +111,7 @@ init_file() {
   [ -f "$LEDGER" ] && return 0
   mkdir -p "$(dirname "$LEDGER")"
   { echo "# Pause ledger"; echo
-    echo "Append-only. Rows are added by \`app/scripts/timelock/ledger.sh append\` and never edited; see contracts/RUNBOOK-TIMELOCK.md."
+    echo "Append-only. Rows are added by \`app/scripts/timelock/ledger.sh append\` and never edited; see security/RUNBOOK-TIMELOCK.md."
     echo; echo "$HEADER"; echo '|---|---|---|---|---|---|---|---|---|---|---|'; } > "$LEDGER"
 }
 

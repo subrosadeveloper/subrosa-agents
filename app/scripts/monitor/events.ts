@@ -126,7 +126,7 @@ const where = (d: Decoded) => `block ${d.block}, tx ${d.tx}`;
 const usd = (n: number) => `$${Math.round(n).toLocaleString("en-US")}`;
 const add = (list: string[], v: string) => { if (!list.includes(v)) list.push(v); };
 const drop = (list: string[], v: string) => { const i = list.indexOf(v); if (i >= 0) list.splice(i, 1); };
-const RUNBOOK = "see contracts/RUNBOOK-TIMELOCK.md";
+const RUNBOOK = "see security/RUNBOOK-TIMELOCK.md";
 const ZERO_ADDR = "0x0000000000000000000000000000000000000000";
 
 export function amountText(ctx: Ctx, token: string, amount: bigint): { text: string; usd?: number } {

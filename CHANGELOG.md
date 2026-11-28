@@ -5,6 +5,13 @@ Format: a section per milestone, newest first.
 
 ## Unreleased
 
+### Security folder
+- New top-level `security/`: `THREAT-MODEL.md` (assets, actors, trust boundaries, each threat with its mitigation and
+  test), `INCIDENT-RUNBOOK.md` (pause through the Safe, reopen through the timelock, relayer stop, enclave kill switch,
+  key rotation, owner exit steps, communication) and `AUDITS.md` (internal reviews; no external audit).
+- `INVARIANTS.md`, `AUDIT-SCOPE.md`, `PAUSE-LEDGER.md`, `RUNBOOK-TIMELOCK.md` and `THIRD_PARTY.md` moved from
+  `contracts/` to `security/`; CI, the ledger script, the watcher and the README point at the new paths.
+
 ### No region limits (D67)
 - No country is blocked anywhere. The region service (`app/src/region/`, `app/env/region.env.example`), the SDK country
   list (`sdk/src/geofence.ts`), the relayer and enclave region checks, the web app's region notices and

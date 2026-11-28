@@ -7,6 +7,12 @@ Trust layers, strongest first: your wallet (the exit is never gated); Hyperliqui
 cannot withdraw or send funds out of your account); the vault's caps on Elysium; then the enclave. Moving funds from
 Elysium back to HyperEVM over the canonical bridge takes about 24 hours (the bridge's challenge period).
 
+More in [security/](security/): the [threat model](security/THREAT-MODEL.md), the
+[incident runbook](security/INCIDENT-RUNBOOK.md), the [invariants and their tests](security/INVARIANTS.md), the
+[timelock and pause run sheet](security/RUNBOOK-TIMELOCK.md), the [pause ledger](security/PAUSE-LEDGER.md), the
+[review scope](security/AUDIT-SCOPE.md), [third-party code](security/THIRD_PARTY.md) and the
+[review history](security/AUDITS.md) (internal reviews only; no external audit).
+
 ## Report a vulnerability
 
 Please report privately through GitHub's private vulnerability reporting on this repository (the "Report a
@@ -249,7 +255,7 @@ row has no comment.
 - Not watched yet: the bridged USDC beacon's `Upgraded` event (who upgrades the token); check it by hand before each
   release until the watcher reads it.
 - Who acts: the Safe signers. Owner changes, timelock queues and reporter rotations follow
-  [contracts/RUNBOOK-TIMELOCK.md](contracts/RUNBOOK-TIMELOCK.md) (an unplanned queue is removed or cancelled by the Safe; removals are
+  [security/RUNBOOK-TIMELOCK.md](security/RUNBOOK-TIMELOCK.md) (an unplanned queue is removed or cancelled by the Safe; removals are
   instant). Relayer ceiling and relayer balance lines follow the relayer runbook (a low balance is topped up with
   HYPE by the owner; the watcher never sends funds). A large outflow is an owner's right; the team checks
   it matches a known user and never touches the vault.

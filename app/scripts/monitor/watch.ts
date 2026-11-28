@@ -173,7 +173,7 @@ export async function runPass(src: Source, ctx: Ctx, st: State, dep: Deployment,
       if (k === "AgentRegistry" && !ctx.bookAdmins.includes(owner)) ctx.bookAdmins.push(owner);
       const pending = asAddr(await src.call(A[k], SEL.pendingOwner));
       alerts.push(...condition(st, `pending-owner:${k}`, pending !== ZERO, nowIso,
-        `${k}: an owner change to ${pending} is waiting to be accepted (current owner ${owner}). If the team did not start it, the owner cancels it by starting a transfer back to itself; see contracts/RUNBOOK-TIMELOCK.md`,
+        `${k}: an owner change to ${pending} is waiting to be accepted (current owner ${owner}). If the team did not start it, the owner cancels it by starting a transfer back to itself; see security/RUNBOOK-TIMELOCK.md`,
         `${k}: no owner change is waiting any more`));
       notes.push(`${k} owner ${owner}, pending ${pending === ZERO ? "none" : pending}`);
     } catch (e) { notes.push(`${k} owner read failed: ${(e as Error).message}`); }
@@ -185,15 +185,15 @@ export async function runPass(src: Source, ctx: Ctx, st: State, dep: Deployment,
     try {
       const mods = Number(wordAt(await src.call(safe, SEL.modules + SENTINEL_PAGE), 2));
       alerts.push(...condition(st, `safe-module:${safe}`, mods > 0, nowIso,
-        `Owner Safe ${safe}: ${mods} module(s) enabled. A module acts as the Safe with no signatures; if not planned, the signers disable it now; see contracts/RUNBOOK-TIMELOCK.md`,
+        `Owner Safe ${safe}: ${mods} module(s) enabled. A module acts as the Safe with no signatures; if not planned, the signers disable it now; see security/RUNBOOK-TIMELOCK.md`,
         `Owner Safe ${safe}: no module enabled any more`));
       const slot = async (h: string) => asAddr("0x" + (await src.call(safe, SEL.storageAt + h + (1).toString(16).padStart(64, "0"))).slice(2 + 128, 2 + 192));
       const guard = await slot(GUARD_SLOT), handler = await slot(HANDLER_SLOT);
       alerts.push(...condition(st, `safe-guard:${safe}`, guard !== ZERO, nowIso,
-        `Owner Safe ${safe}: guard ${guard} set. A guard can block the Safe's transactions, cancels included; if not planned, the signers remove it; see contracts/RUNBOOK-TIMELOCK.md`,
+        `Owner Safe ${safe}: guard ${guard} set. A guard can block the Safe's transactions, cancels included; if not planned, the signers remove it; see security/RUNBOOK-TIMELOCK.md`,
         `Owner Safe ${safe}: no guard any more`));
       alerts.push(...condition(st, `safe-handler:${safe}`, handler !== ZERO && handler !== SAFE_FALLBACK_HANDLER, nowIso,
-        `Owner Safe ${safe}: fallback handler is ${handler}, not the Safe 1.4.1 one; it answers isValidSignature for the Safe. If not planned, the signers set it back; see contracts/RUNBOOK-TIMELOCK.md`,
+        `Owner Safe ${safe}: fallback handler is ${handler}, not the Safe 1.4.1 one; it answers isValidSignature for the Safe. If not planned, the signers set it back; see security/RUNBOOK-TIMELOCK.md`,
         `Owner Safe ${safe}: fallback handler is a known one again`));
       notes.push(`owner Safe ${safe}: ${mods} module(s), guard ${guard === ZERO ? "none" : guard}, handler ${handler === ZERO ? "none" : handler}`);
     } catch (e) { notes.push(`owner Safe ${safe} read failed (module, guard, handler not checked): ${(e as Error).message}`); }

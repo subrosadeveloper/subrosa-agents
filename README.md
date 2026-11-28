@@ -19,13 +19,17 @@ app/         Bun services: enclave runner, relayer, statements, Telegram bot, pr
 web/         React + Vite app (phone first)
 sdk/         TypeScript package (@subrosa-agents/sdk, not published): derivation, policy, hashing, receipts, venues
 site/        Landing site (Next.js static export)
+security/    Threat model, incident runbook, invariants, audit scope, pause ledger, review history
 .audit-grade/  Audit-grade scoring: the latest report, evidence and proofs of concept
 ```
 
-Reference documents: [SECURITY.md](SECURITY.md) (keys, roles, accepted risks), [contracts/INVARIANTS.md](contracts/INVARIANTS.md)
-(each invariant and its test), [contracts/AUDIT-SCOPE.md](contracts/AUDIT-SCOPE.md) (files for a reviewer),
-[contracts/PAUSE-LEDGER.md](contracts/PAUSE-LEDGER.md) (append-only pause record; the timelock steps are linked from SECURITY.md),
-[contracts/THIRD_PARTY.md](contracts/THIRD_PARTY.md) (provenance of helper code), [CHANGELOG.md](CHANGELOG.md).
+Reference documents: [SECURITY.md](SECURITY.md) (keys, roles, accepted risks) and the [security/](security/) folder:
+[THREAT-MODEL.md](security/THREAT-MODEL.md) (assets, actors, trust boundaries, each threat and its test),
+[INCIDENT-RUNBOOK.md](security/INCIDENT-RUNBOOK.md) (pause, reopen, key rotation, owner exit steps),
+[INVARIANTS.md](security/INVARIANTS.md) (each invariant and its test), [AUDIT-SCOPE.md](security/AUDIT-SCOPE.md)
+(files for a reviewer), [PAUSE-LEDGER.md](security/PAUSE-LEDGER.md) (append-only pause record; the timelock steps are
+linked from SECURITY.md), [THIRD_PARTY.md](security/THIRD_PARTY.md) (provenance of helper code),
+[AUDITS.md](security/AUDITS.md) (internal reviews; no external audit yet), [CHANGELOG.md](CHANGELOG.md).
 
 ### Contracts (`contracts/src`)
 
@@ -41,7 +45,7 @@ Reference documents: [SECURITY.md](SECURITY.md) (keys, roles, accepted risks), [
 
 No contract is upgradeable: vaults are minimal clones of a fixed implementation, and the registry and router change only
 through their timelocked queues, owned by a Safe. There are no external Solidity libraries: the small helpers in
-`contracts/src/libraries` and `contracts/src/utils` are part of this repository (see `contracts/THIRD_PARTY.md`).
+`contracts/src/libraries` and `contracts/src/utils` are part of this repository (see `security/THIRD_PARTY.md`).
 
 ### Deployment
 

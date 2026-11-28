@@ -86,6 +86,6 @@ grep -q 'fails its own check' "$WORK/o" && cmp -s "$L" "$WORK/before" || fail "a
 awk 'NR!=9' "$WORK/good" > "$L"
 /bin/bash "$TL/ledger.sh" check > "$WORK/c" 2>&1 && fail "deleted row passed check"
 ok "an edited row or a deleted row breaks the chain: check fails, append refuses"
-SUBROSA_PAUSE_LEDGER="$TL/../../../contracts/PAUSE-LEDGER.md" /bin/bash "$TL/ledger.sh" check > "$WORK/c" 2>&1 || fail "committed PAUSE-LEDGER.md: $(cat "$WORK/c")"
+SUBROSA_PAUSE_LEDGER="$TL/../../../security/PAUSE-LEDGER.md" /bin/bash "$TL/ledger.sh" check > "$WORK/c" 2>&1 || fail "committed PAUSE-LEDGER.md: $(cat "$WORK/c")"
 ok "the committed PAUSE-LEDGER.md passes check"
 printf 'PASS test_ledger\n'

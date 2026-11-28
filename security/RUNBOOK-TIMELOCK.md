@@ -124,7 +124,7 @@ delay a withdrawal is a stop-and-ask, never a run-sheet item.
 
 ## 7. Pause ledger
 
-`PAUSE-LEDGER.md` at the repo root, append-only, written only by `app/scripts/timelock/ledger.sh`:
+`security/PAUSE-LEDGER.md`, append-only, written only by `app/scripts/timelock/ledger.sh`:
 
 ```
 | When (UTC) | Chain | Contract | Lever | Target | Action | Tx (no 0x) | Ready (UTC) | By | Why | Prev |
