@@ -69,6 +69,9 @@ jobs:
           version: ${{ env.FOUNDRY_VERSION }}
       - run: bun install --frozen-lockfile
         working-directory: sdk
+      # Two sdk tests import app code (the enclave sealer, the anvil helper), which reads app/src/config.ts (zod).
+      - run: bun install --frozen-lockfile --ignore-scripts
+        working-directory: app
       - run: bun run test
         working-directory: sdk
       - run: bunx tsc --noEmit
