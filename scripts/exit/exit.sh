@@ -336,7 +336,7 @@ vault_step() { # <index> <master> <vault> [since block]
   elif [ "$(lower "$agent")" != "$ZERO" ]; then
     plan "revoke agent $agent on $v"
     if [ "$EXECUTE" = 1 ]; then
-      if [ "$MODE" = direct ]; then master_tx "$i" "$m" "$v" "$("$CAST" calldata 'revoke()')" || true; else bysig "$i" "$m" revoke "$v" || true; fi
+      if [ "$MODE" = direct ]; then master_tx "$i" "$m" "$v" "$("$CAST" calldata 'revoke()')" && DIRECT_REVOKED=1 || true; else bysig "$i" "$m" revoke "$v" || true; fi
     fi
   else note "  ok:   agent already revoked"; fi
   for t in $(received_tokens "$v" "${4:-}"); do
@@ -554,12 +554,29 @@ sweep_step() { # <index> <master> [since]: whatever the master itself holds (ven
   done
 }
 
+# burn_nonce <index> <master>: P-B-01. A direct revoke does not use the factory nonce, so a bind or policy signature
+# handed out earlier would still land until its deadline. After a direct revoke, and only after every withdrawal of this
+# master (vaults, Hyperliquid, the sweep), the master calls factory invalidateNonce() so those signatures die. It never
+# holds up the exit: a failure here only prints a note and counts as nothing stuck.
+burn_nonce() {
+  local i="$1" m="$2" sum="$SUMMARY" s1="$STUCK" s2="$FAILED" s3="$UNKNOWN" s4="$UNKNOWN_LIST" s5="$SIGNFAIL" s6="$SIGNFAIL_LIST"
+  plan "invalidateNonce() on the factory from master $m, so signatures it gave out earlier stop working (after the withdrawals)"
+  SUMMARY=/dev/null
+  if master_tx "$i" "$m" "$FACTORY" "$("$CAST" calldata 'invalidateNonce()')" > /dev/null; then
+    SUMMARY="$sum"; note "  sent: $LAST_TX (signing nonce burned)"
+  else
+    SUMMARY="$sum"; STUCK="$s1"; FAILED="$s2"; UNKNOWN="$s3"; UNKNOWN_LIST="$s4"; SIGNFAIL="$s5"; SIGNFAIL_LIST="$s6"
+    note "  note: the signing nonce of master $m was not burned (no gas, or the call failed). Your withdrawals above are not affected; a bind or policy signature it gave out earlier stays valid until its deadline. Run again with --direct to retry"
+  fi
+}
+
 LAST_TX=""
 set -- $INDEXES
 for m in $MASTERS; do
   i="$1"; shift
   note ""
   note "master $i: $m"
+  DIRECT_REVOKED=0
   if [ -n "$VAULTS" ]; then
     vs=""; vu=0; for v in $VAULTS; do
       rc=0; rd_addr "$CAST" call "$FACTORY" 'ownerOf(address)(address)' "$v" --rpc-url "$RPC" || rc=$?
@@ -587,6 +604,7 @@ $(if [ -n "$VAULTS" ]; then printf '%s\n' $vs; else printf '%s\n' "$vs"; fi)
 EOF
   if [ "$VENUES" = 1 ]; then hl_step "$i" "$m"; fi
   sweep_step "$i" "$m" "$first"
+  if [ "$DIRECT_REVOKED" = 1 ]; then burn_nonce "$i" "$m"; fi
 done
 
 # the unlisted candidates, only now that every vault, venue and master is done (r3-r3_web_exit-02)

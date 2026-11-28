@@ -31,6 +31,7 @@ ok "through a relayer: master 1 signed, the relayer submitted, 7 USDC reached --
 
 "$CAST" rpc anvil_setBalance "$M2" 0x2386F26FC10000 --rpc-url "$RPC" >/dev/null   # 0.01 ETH of gas money
 run_exit "$WORK/direct" "$(last6 "$DEST")" --to "$DEST" --index 2 --execute --direct || fail "direct: $(cat "$WORK/direct")"
-[ "$(bal "$USDC" "$DEST")" = 41000000 ] && [ "$(lower "$(agent_of "$V2")")" = "$ZERO" ] && [ "$(nonce "$M2")" = 3 ] || fail "direct path: $(cat "$WORK/direct")"
-ok "direct: master 2 sent revoke + withdraw itself; 9 USDC reached --to"
+[ "$(bal "$USDC" "$DEST")" = 41000000 ] && [ "$(lower "$(agent_of "$V2")")" = "$ZERO" ] && [ "$(nonce "$M2")" = 4 ] || fail "direct path: $(cat "$WORK/direct")"
+grep -q 'signing nonce burned' "$WORK/direct" || fail "direct path: no invalidateNonce after the withdrawal"
+ok "direct: master 2 sent revoke + withdraw + invalidateNonce (P-B-01) itself; 9 USDC reached --to"
 pass

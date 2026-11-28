@@ -42,6 +42,8 @@ contract, the steps to reproduce and the impact. We will acknowledge the report 
   call from the owner's wallet (`revoke`, `setPolicy`, `bindHyperCoreAccount`, `withdraw`) does not use the nonce:
   after a direct `revoke` a bind or policy signature handed out earlier still lands until its deadline. To kill held
   signatures too, revoke with `revokeBySig`, or call `invalidateNonce()` on the factory once after the direct revoke.
+  The exit script's `--direct` mode does that last step for you: after a direct revoke and after every withdrawal of
+  that master, the master calls `invalidateNonce()` (a failure there only prints a note; the withdrawals never wait).
   The contract does not burn the nonce on a direct revoke on purpose: a withdraw signature already on its way through
   the relayer must still land (tested in `HeldSignatures.t.sol`).
 - The HyperCore binding (`bindHyperCoreAccount`) is store-only and owner-asserted: `(hlAccount, registrar)` is what the
