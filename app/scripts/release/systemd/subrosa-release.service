@@ -1,0 +1,29 @@
+[Unit]
+Description=Subrosa tech-update release runner (one pass)
+Documentation=file:///opt/subrosa-release/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=subrosa-release
+Group=subrosa-release
+UMask=0022
+WorkingDirectory=/var/lib/subrosa-release
+Environment=HOME=/var/lib/subrosa-release
+Environment=TZ=UTC
+Environment=SUBROSA_RELEASE_CONF=/etc/subrosa-release/paths.conf
+# Half of the arming guard; the other half is the root-owned file /etc/subrosa-release/ALLOW_REAL_RELEASE,
+# created only by the arming step. Tests and agents never set this.
+Environment=SUBROSA_RELEASE_ARMED=1
+ExecStart=/usr/bin/flock -n /var/lib/subrosa-release/.service.lock /usr/bin/python3 /opt/subrosa-release/release.py tick
+TimeoutStartSec=3h
+Nice=10
+IOSchedulingClass=idle
+CPUWeight=20
+MemoryHigh=2G
+MemoryMax=3G
+TasksMax=2000
+PrivateTmp=yes
+ProtectHome=yes
+# NoNewPrivileges is NOT set: the runner reaches the notify and GitHub Release wrappers through two narrow sudo rules.

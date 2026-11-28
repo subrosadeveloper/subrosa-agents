@@ -1,0 +1,11 @@
+[Unit]
+Description=Run the Subrosa release runner every minute (installed disabled; enabled only by the arming step)
+
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=1min
+AccuracySec=15s
+Unit=subrosa-release.service
+
+[Install]
+WantedBy=timers.target

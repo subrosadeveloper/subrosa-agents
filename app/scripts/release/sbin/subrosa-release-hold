@@ -1,0 +1,7 @@
+#!/bin/bash
+# Hold one pending update by hand; updates that need it wait, the rest keep releasing. Usage: subrosa-release-hold SLOT [REASON]
+. /usr/local/sbin/subrosa-release-common.sh
+slot_arg "${1:-}"
+s="$1"; shift
+reason="$(printf '%s' "$*" | tr -cd 'A-Za-z0-9 .,:_-' | cut -c1-200)"
+as_runner hold "$s" "$reason"

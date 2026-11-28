@@ -1,0 +1,6 @@
+#!/bin/bash
+# No argument: remove PAUSE (refused while a rollback is unresolved). SLOT: put a held or rolled-back update back in line.
+. /usr/local/sbin/subrosa-release-common.sh
+if [ $# -eq 0 ]; then as_runner resume; fi
+slot_arg "$1"; [ $# -eq 1 ] || { echo "usage: subrosa-release-resume [SLOT]" >&2; exit 2; }
+as_runner resume "$1"

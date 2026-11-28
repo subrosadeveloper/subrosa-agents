@@ -1,0 +1,29 @@
+# /etc/subrosa-release/paths.conf (root-owned 0644). KEY=VALUE, read by release.py and the wrappers. No secrets here:
+# tokens live in /etc/subrosa-release/env (0600 root: GH_TOKEN, TG_TOKEN, TG_CHAT); sync identity in sync.env.
+STATE_DIR=/var/lib/subrosa-release/state
+REPO=/var/lib/subrosa-release/backend
+GATE_DIR=/var/lib/subrosa-release/gate
+QUEUE_URL=/var/lib/subrosa-release/queue.git
+QUEUE_BRANCH=tu-queue-final
+PRIVATE_REMOTE=git@github-private:<owner>/subrosa-backend.git
+PUBLIC_MIRROR=/var/lib/subrosa-release/public-mirror.git
+PUBLIC_REMOTE=git@github-public:<public-owner>/subrosa.git
+SYNC_ENV=/etc/subrosa-release/sync.env
+NOTES_DIR=/var/lib/subrosa-release/notes
+POSTERS_DIR=/var/lib/subrosa-release/posters
+SBIN=/usr/local/sbin
+SUDO=sudo -n
+GH_API=https://api.github.com
+GH_UPLOADS=https://uploads.github.com
+GH_REPO=<public-owner>/subrosa
+TG_API=https://api.telegram.org
+BUN=/var/lib/subrosa-release/.bun/bin/bun
+FORGE=/var/lib/subrosa-release/.foundry/bin/forge
+# the app tests start their own postgres (initdb); Ubuntu keeps it off PATH
+PG_BIN=/usr/lib/postgresql/18/bin
+SLOT_MINUTES=60
+MIN_GAP_MINUTES=2
+GATE_RETRIES=3
+TRANSIENT_ALERT_AFTER=3
+POST_CHECK=
+SANDBOX=0

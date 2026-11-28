@@ -1,0 +1,31 @@
+#!/usr/bin/env python3
+"""Root wrapper: post the message on stdin to the team Telegram group. Token and chat id live in the root-only env
+file (TG_TOKEN, TG_CHAT); the runner never sees them. Exit 0 only when Telegram answered ok. No arguments."""
+import json, os, sys, urllib.request
+os.umask(0o022)
+if len(sys.argv) > 1:
+    sys.exit("usage: subrosa-release-notify < message")
+def conf(p):
+    d = {}
+    if os.path.exists(p):
+        for l in open(p):
+            l = l.strip()
+            if l and not l.startswith("#") and "=" in l:
+                k, v = l.replace("export ", "", 1).split("=", 1); d[k.strip()] = v.strip().strip('"')
+    return d
+c = conf("/etc/subrosa-release/paths.conf")  # fixed: sudo callers cannot point it elsewhere
+e = conf("/etc/subrosa-release/env")
+api = c.get("TG_API", "https://api.telegram.org")
+if c.get("SANDBOX") == "1" and not api.startswith(("http://127.0.0.1", "http://localhost")):
+    sys.exit("refused: sandbox with a real Telegram API")
+if not e.get("TG_TOKEN") or not e.get("TG_CHAT"):
+    sys.exit("no TG_TOKEN/TG_CHAT in /etc/subrosa-release/env")
+text = sys.stdin.read()[:4000]
+req = urllib.request.Request(f"{api}/bot{e['TG_TOKEN']}/sendMessage", method="POST",
+                             data=json.dumps({"chat_id": e["TG_CHAT"], "text": text, "disable_web_page_preview": True}).encode(),
+                             headers={"Content-Type": "application/json"})
+try:
+    r = json.load(urllib.request.urlopen(req, timeout=20))
+except Exception as x:
+    sys.exit(f"telegram: {str(x)[:200]}")
+sys.exit(0 if r.get("ok") else f"telegram said: {str(r)[:200]}")

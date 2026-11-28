@@ -1,0 +1,62 @@
+#!/usr/bin/env python3
+"""Root wrapper: create (or finish) one GitHub Release on the public repo, idempotent. Request JSON on stdin:
+{"tag": "update-NN", "target": "<public sha>", "title": "...", "body": "...", "posters": ["update-NN.png", "update-NN-wide.png"]}
+Posters are read only from POSTERS_DIR and must be named update-NN(-wide).png. The fine-grained token (public repo,
+Contents read/write) is GH_TOKEN in the root-only env file. Prints the release URL. No arguments."""
+import json, os, re, sys, urllib.parse, urllib.request
+os.umask(0o022)
+if len(sys.argv) > 1:
+    sys.exit("usage: subrosa-release-ghrelease < request.json")
+def conf(p):
+    d = {}
+    if os.path.exists(p):
+        for l in open(p):
+            l = l.strip()
+            if l and not l.startswith("#") and "=" in l:
+                k, v = l.replace("export ", "", 1).split("=", 1); d[k.strip()] = v.strip().strip('"')
+    return d
+c = conf("/etc/subrosa-release/paths.conf")  # fixed: sudo callers cannot point it elsewhere
+e = conf("/etc/subrosa-release/env")
+api, up = c.get("GH_API", "https://api.github.com"), c.get("GH_UPLOADS", "https://uploads.github.com")
+repo, posters = c.get("GH_REPO", ""), c.get("POSTERS_DIR", "/var/lib/subrosa-release/posters")
+if c.get("SANDBOX") == "1" and not all(u.startswith(("http://127.0.0.1", "http://localhost")) for u in (api, up)):
+    sys.exit("refused: sandbox with a real GitHub API")
+if not re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9._-]+", repo) or not e.get("GH_TOKEN"):
+    sys.exit("GH_REPO or GH_TOKEN missing")
+q = json.load(sys.stdin)
+if not re.fullmatch(r"(update|bonus)-\d\d|fix-\d{4}-\d\d-\d\d-[a-z0-9-]{1,40}", q["tag"]) or not re.fullmatch(r"[0-9a-f]{40}", q["target"]):
+    sys.exit("refused: bad tag or target")
+names = [p for p in q.get("posters", []) if re.fullmatch(re.escape(q["tag"]) + r"(-wide)?\.png", p)]
+H = {"Authorization": f"Bearer {e['GH_TOKEN']}", "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
+def call(method, url, data=None, ctype="application/json"):
+    body = json.dumps(data).encode() if isinstance(data, dict) else data
+    r = urllib.request.Request(url, data=body, method=method, headers=dict(H, **({"Content-Type": ctype} if body else {})))
+    try:
+        with urllib.request.urlopen(r, timeout=60) as resp:
+            return resp.status, json.loads(resp.read() or b"{}")
+    except urllib.error.HTTPError as x:
+        return x.code, {"message": x.read()[:200].decode(errors="replace")}
+code, rel = call("GET", f"{api}/repos/{repo}/releases/tags/{q['tag']}")
+if code == 404:
+    code, rel = call("POST", f"{api}/repos/{repo}/releases", {"tag_name": q["tag"], "target_commitish": q["target"],
+                     "name": q["title"], "body": q["body"], "draft": False, "prerelease": False, "make_latest": "true"})
+if code not in (200, 201):
+    sys.exit(f"GitHub {code}: {rel.get('message', '')[:200]}")
+have = {a["name"]: a for a in rel.get("assets", [])}
+for n in names:
+    if n in have:
+        continue
+    p = os.path.join(posters, n)
+    if not os.path.isfile(p):
+        sys.exit(f"poster missing: {p}")
+    code, a = call("POST", f"{up}/repos/{repo}/releases/{rel['id']}/assets?name={urllib.parse.quote(n)}", open(p, "rb").read(), "image/png")
+    if code not in (200, 201):
+        sys.exit(f"GitHub upload {n} {code}: {a.get('message', '')[:200]}")
+    have[n] = a
+top = "".join(f"![{q['title']}]({have[n]['browser_download_url']})\n\n" for n in names[:1])
+want = top + q["body"] + "".join(f"\n\nWide poster: {have[n]['browser_download_url']}" for n in names[1:])
+if rel.get("body") != want:
+    code, rel2 = call("PATCH", f"{api}/repos/{repo}/releases/{rel['id']}", {"body": want})
+    if code != 200:
+        sys.exit(f"GitHub edit {code}: {rel2.get('message', '')[:200]}")
+print(rel.get("html_url", ""))

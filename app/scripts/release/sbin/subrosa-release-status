@@ -1,0 +1,5 @@
+#!/bin/bash
+# Slots with their UTC times and states. No arguments.
+. /usr/local/sbin/subrosa-release-common.sh
+[ $# -eq 0 ] || { echo "usage: subrosa-release-status" >&2; exit 2; }
+as_runner status

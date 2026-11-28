@@ -1,0 +1,6 @@
+#!/bin/bash
+# After fixing a failed rollback by hand: subrosa-release-resolve SLOT released|rolled_back
+. /usr/local/sbin/subrosa-release-common.sh
+slot_arg "${1:-}"
+case "${2:-}" in released|rolled_back) ;; *) echo "usage: subrosa-release-resolve SLOT released|rolled_back" >&2; exit 2;; esac
+as_runner resolve "$1" "$2"
