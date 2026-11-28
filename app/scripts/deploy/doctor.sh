@@ -53,8 +53,9 @@ bad=0; warn=0
 say() { printf '%s\n' "$*"; }
 problem() { say "  FAIL $*"; bad=$((bad + 1)); }
 
-# mode_of <path>: octal permission bits (macOS stat -f, Linux stat -c).
-mode_of() { stat -f '%Lp' "$1" 2>/dev/null || stat -c '%a' "$1" 2>/dev/null || echo '?'; }
+# mode_of <path>: octal permission bits (Linux stat -c first, then macOS stat -f). Not the other order: on Linux
+# "stat -f" is file system status, prints a block of text and then fails, and that text would join the value.
+mode_of() { stat -c '%a' "$1" 2>/dev/null || stat -f '%Lp' "$1" 2>/dev/null || echo '?'; }
 
 if [ -n "${SUBROSA_WALLETS_ENV:-}" ]; then
   [ -f "$SUBROSA_WALLETS_ENV" ] || { say "STOP: wallet list $SUBROSA_WALLETS_ENV not found (mainnet: run app/scripts/wallets/make-pack.sh first)"; exit 1; }

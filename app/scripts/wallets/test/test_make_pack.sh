@@ -14,6 +14,9 @@ WORK="$(mktemp -d "${TMPDIR:-/tmp}/subrosa-$TNAME.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 fail() { printf 'FAIL %s: %s\n' "$TNAME" "$*"; exit 1; }
 ok() { printf 'ok   %s: %s\n' "$TNAME" "$*"; }
+# mode_of <path>: octal permission bits. GNU/uutils stat -c first: on Linux "stat -f" means file system status and
+# prints a block of text before failing, so trying the macOS form first leaks that text into the value.
+mode_of() { stat -c '%a' "$1" 2>/dev/null || stat -f '%Lp' "$1"; }
 
 TH="$WORK/home"; mkdir -p "$TH/.foundry/bin"; ln -s "$REAL_CAST" "$TH/.foundry/bin/cast"
 KS="$TH/.subrosa/mainnet-keystores"; OUT="$WORK/pack"
@@ -44,14 +47,14 @@ run_pack "$WORK/feed" --gas-gwei 1 --margin 1 --floor 0 --save-password relayer 
 ok "pack made from piped passwords (a short and a mismatched entry were retried)"
 
 # Keystores, modes, password files.
-[ "$(stat -f '%Lp' "$KS")" = "700" ] || fail "keystore dir mode"
+[ "$(mode_of "$KS")" = "700" ] || fail "keystore dir mode"
 for r in $ROLES; do
   [ -f "$KS/subrosa-mainnet-$r" ] || fail "no keystore for $r"
-  [ "$(stat -f '%Lp' "$KS/subrosa-mainnet-$r")" = "600" ] || fail "$r keystore mode"
+  [ "$(mode_of "$KS/subrosa-mainnet-$r")" = "600" ] || fail "$r keystore mode"
 done
 ls "$KS" | grep '\.password$' > "$WORK/pwfiles" || true
 [ "$(cat "$WORK/pwfiles")" = "subrosa-mainnet-relayer.password" ] || fail "password files: $(cat "$WORK/pwfiles")"
-[ "$(stat -f '%Lp' "$KS/subrosa-mainnet-relayer.password")" = "600" ] || fail "relayer password file mode"
+[ "$(mode_of "$KS/subrosa-mainnet-relayer.password")" = "600" ] || fail "relayer password file mode"
 ok "8 keystores mode 600 in a 700 dir; only the relayer (asked for) has a password file"
 
 # stdout: header, one "role 0x..." line per role, then paths. Nothing else.
@@ -177,17 +180,21 @@ mv "$WORK/relayer" "$KS/subrosa-mainnet-relayer"
 ok "doctor.sh mainnet: opens only saved-password roles, warns on a moved signer 2/3, fails on a missing bot keystore"
 # The live Elysium set exists: no run without --rotation, nothing in it is touched; --rotation writes the pack dir only.
 LIVE="$TH/.subrosa/elysium-mainnet-keystores"; mkdir -p "$LIVE"; printf 'stand-in, not a key\n' > "$LIVE/subrosa-elysium-deployer"
-before="$(ls -l "$KS" | md5)"; live_sum="$(md5 -q "$LIVE/subrosa-elysium-deployer")"
+before="$(ls -l "$KS" | cksum)"; live_sum="$(cksum < "$LIVE/subrosa-elysium-deployer")"
 SUBROSA_PDF=none run_pack "$WORK/empty" --gas-gwei 1 && fail "ran while the live Elysium set exists, without --rotation"
 grep -q 'already exist in .*elysium-mainnet-keystores; nothing was made or changed' "$WORK/stderr" || fail "live-set refusal not said: $(cat "$WORK/stderr")"
-[ "$(ls -l "$KS" | md5)" = "$before" ] && [ "$(md5 -q "$LIVE/subrosa-elysium-deployer")" = "$live_sum" ] && [ "$(ls "$LIVE")" = "subrosa-elysium-deployer" ] || fail "a refused run changed a keystore"
+[ "$(ls -l "$KS" | cksum)" = "$before" ] && [ "$(cksum < "$LIVE/subrosa-elysium-deployer")" = "$live_sum" ] && [ "$(ls "$LIVE")" = "subrosa-elysium-deployer" ] || fail "a refused run changed a keystore"
 SUBROSA_PDF=none run_pack "$WORK/empty" --gas-gwei 1 --rotation || fail "--rotation re-run failed: $(cat "$WORK/stderr")"
-[ "$(grep -c '(kept, already made)' "$WORK/stdout")" = "8" ] && [ "$(md5 -q "$LIVE/subrosa-elysium-deployer")" = "$live_sum" ] && [ "$(ls "$LIVE")" = "subrosa-elysium-deployer" ] || fail "--rotation touched the live set or remade a keystore"
+[ "$(grep -c '(kept, already made)' "$WORK/stdout")" = "8" ] && [ "$(cksum < "$LIVE/subrosa-elysium-deployer")" = "$live_sum" ] && [ "$(ls "$LIVE")" = "subrosa-elysium-deployer" ] || fail "--rotation touched the live set or remade a keystore"
 rm -rf "$LIVE"
 ok "with the live Elysium set present: refused without --rotation (nothing changed); --rotation never writes the live set"
 # Static: bash 3.2 only, absolute cast path, the password never on a command line, nothing signs or sends.
 M="$W_DIR/make-pack.sh"
-case "$(/bin/bash --version | head -1)" in *"version 3.2."*) ;; *) fail "/bin/bash is not 3.2" ;; esac
+# make-pack.sh is an owner script for macOS: the /bin/bash version is checked there; on Linux (the release runner's
+# box) the construct grep below still holds the 3.2 line.
+if [ "$(uname -s)" = Darwin ]; then
+  case "$(/bin/bash --version | head -1)" in *"version 3.2."*) ;; *) fail "/bin/bash is not 3.2" ;; esac
+fi
 if grep -nE '(^|[^[:alnum:]_])(mapfile|readarray|declare -A|local -A|declare -n|local -n|coproc)([^[:alnum:]_]|$)|\$\{[A-Za-z_][A-Za-z0-9_]*(,,|\^\^)|\|&|&>>|\$\{[A-Za-z_]+\[@\]\}' "$M" "$0" | grep -vE ':[[:space:]]*#|grep -nE'; then
   fail "a construct bash 3.2 lacks"
 fi
