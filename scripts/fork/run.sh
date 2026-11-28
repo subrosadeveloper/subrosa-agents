@@ -295,6 +295,9 @@ exercise() {
   step_tx "Safe delists USDC (instant)" '[ "$("$CAST" call $REG "asset(address)((bool,bool,uint8,address))" $USDC --rpc-url $RPC | tr -d "( " | cut -d, -f1)" = false ] && echo "USDC no longer listed"' -- "$SAFE" "$REG" 'delistAsset(address)' "$USDC"
   local bD; bD="$(bal $USDC $OWNER_B)"; u0="$(bal $USDC $VB)"
   step_tx "owner withdraws after the delist (exit never gated)" 'eq "$(bal $USDC $VB)" 0 && eq "$(bal $USDC $OWNER_B)" $((bD + u0)) && echo "$u0 units back with USDC delisted"' -- "$OWNER_B" "$VB" 'withdraw(address,address,uint256)' "$USDC" "$OWNER_B" "$MAXU"
+  expect_revert "a delisted asset cannot be listed again instantly" 'NotQueued()' "$STRANGER" "$REG" 'applyAsset(address)' "$USDC"
+  step_tx "Safe queues USDC again (listing waits the registry delay)" 'eq "$(rd $REG "delay()(uint64)")" 259200 && echo "queued, due in 3 days"' -- "$SAFE" "$REG" 'queueAsset(address,(bool,bool,uint8,address))' "$USDC" "(true,true,6,$ZERO)"
+  expect_revert "apply the USDC listing early" 'TooEarly()' "$STRANGER" "$REG" 'applyAsset(address)' "$USDC"
   area "Subscriptions"
   step_tx "anyone applies plan 1 after 2 days" 'echo "plan 1 active"' -- "$STRANGER" "$ROUTER" 'applyPlan(uint8)' 1
   expect_revert "apply cancelled plan 2" 'NotQueued()' "$STRANGER" "$ROUTER" 'applyPlan(uint8)' 2
@@ -312,6 +315,8 @@ exercise() {
   area "Receipts"
   warp 604800
   step_tx "anyone applies the rotation after 7 days" 'eq "$("$CAST" call $BOARD "books(bytes32)(address,address,bytes32,uint64,uint64)" $BOOK --rpc-url $RPC | sed -n 2p)" $NEWREP && echo "new reporter"' -- "$STRANGER" "$BOARD" 'applyRotation(bytes32)' "$BOOK"
+  # the run ends with USDC listed again, through the timelock (the saved state is the base for the demo videos)
+  step_tx "anyone applies the USDC listing after the delay" '[ "$("$CAST" call $REG "asset(address)((bool,bool,uint8,address))" $USDC --rpc-url $RPC | tr -d "( ")" = "true,true,6,$ZERO)" ] && echo "USDC listed again at a fixed 1 USD"' -- "$STRANGER" "$REG" 'applyAsset(address)' "$USDC"
   expect_revert "old reporter posts after rotation" 'NotReporter()' "$REPORTER" "$BOARD" 'post(bytes32,uint64,bytes32,bytes32,uint32)' "$BOOK" 2 "$root" "$phA" 2
   step_tx "new reporter posts epoch 2" 'echo ok' -- "$NEWREP" "$BOARD" 'post(bytes32,uint64,bytes32,bytes32,uint32)' "$BOOK" 2 "$root" "$phB" 2
 
