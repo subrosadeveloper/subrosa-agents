@@ -7,3 +7,5 @@ out/
 broadcast/
 scripts/deploy/out/
 ci-local-out/
+__pycache__/
+*.pyc
