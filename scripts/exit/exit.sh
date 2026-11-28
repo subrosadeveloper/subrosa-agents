@@ -184,6 +184,13 @@ list=""; for i in $INDEXES; do list="$list${list:+,}$i"; done
 MASTERS="$(derive_masters "$list")" || { say "could not sign, run again (the offline signer did not derive the account addresses)"; exit 2; }
 note "Exit on chain $CHAIN at $(date -u '+%Y-%m-%d %H:%M UTC'), $([ "$EXECUTE" = 1 ] && echo "EXECUTE ($MODE)" || echo "DRY RUN: nothing will be sent")"
 note "Destination (everything goes here): $TO"
+# A warning only, never a block: --to with contract code on Elysium (a Safe, say) may not exist at the same address on
+# Arbitrum, where Hyperliquid's withdraw3 pays it, or on HyperEVM. Checked before the confirmation is asked for.
+rc=0; rd_uint "$CAST" codesize "$TO" --rpc-url "$RPC" || rc=$?
+if [ "$rc" != 0 ]; then note "could not check whether the destination is a contract; continuing"
+elif [ "$RV" != 0 ]; then
+  note "WARNING: the destination $TO is a contract on Elysium (a Safe or other smart wallet). Hyperliquid's withdrawal pays the same address on Arbitrum, where that contract may not exist or may not be yours. Use a plain wallet address unless you are sure. This is a warning only; nothing is blocked."
+fi
 if [ "$EXECUTE" = 1 ]; then
   want="$(lower "$(printf '%s' "$TO" | cut -c37-42)")"
   if [ -t 0 ]; then printf 'Type the last 6 characters of the destination to confirm: ' > /dev/tty; IFS= read -r typed < /dev/tty || typed=""
