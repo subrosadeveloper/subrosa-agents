@@ -1,148 +1,148 @@
-# Subrosa: Audit (rescore, Elysium build)
+# Subrosa: Audit (rescore, Elysium build, independent check reconciled)
 
-**Repo:** private dev repo · **Commit:** `86bceb1` (2026-11-28, `main`) · **Public copy:** `f1db659` (the sync of
-`86bceb1`) · **Mode:** rescore (picked by the rule: the last report, the full run on `e670266`, is 1 day old) ·
-**Rubric:** v2
-**Grader of record:** this report's author. One grader for this round; the number below is the round's grade.
-**Follows:** delta review `docs/reports/delta-review-2026-11-28.md` (private docs) over `e670266..e0e47c1`, findings
-DR-1 (Medium) and DR-2..DR-4 (Low). DR-1..DR-3 are fixed on `main` with tests (re-checked below); DR-4's code is not on
-`main` (it lives only on the unmerged update queue, which this run does not grade).
-**Previous runs:** full 9.1 on `e670266` (2026-11-27; the independent check's 9.105 is reconciled below; the report is
-kept as `history/REPORT-full-e670266.md`). Rescores 1-12 on the Robinhood Chain build are in `history.tsv`.
-**Rounds:** Elysium grading round 2 (full `e670266`, then this rescore). `ls docs/reports | grep -c round` = 0;
-`MAX_FIX_ROUNDS=3` is not reached and no review or fix lane was spawned by this run.
+**Repo:** private dev repo · **Commit:** `b8aaef7` (2026-11-28, `main`) · **Public copy:** `bc7b620` (the sync of
+`b8aaef7`) · **Mode:** rescore, with the step 9 independent check · **Rubric:** v2
+**Grader of record:** the rescore of `86bceb1` (9.3 provisional, kept as `history/REPORT-rescore-86bceb1.md`), carried
+to `b8aaef7` and recomputed there by the independent check. The number below is the reconciled grade.
+**Follows these delta reviews (private docs):**
+1. `docs/reports/delta-review-2026-11-28.md`, range `e670266..e0e47c1` plus the update queue: DR-1 (Medium), DR-2,
+   DR-3, DR-4 (Low).
+2. `docs/reports/delta-review-2-2026-11-28.md`, range `0715750..df43921` (layout move, region removal D67, the keyless
+   MCP server, the EIP-6963 / WalletConnect picker, security/ docs): DR2-L1..DR2-L5 (Low), DR2-I1..I6 (Info). This
+   closes the "delta review gap" the `86bceb1` rescore flagged.
+3. The fix range `df43921..b8aaef7` (`fde40d3`, `2317799`, `d702fc4`, `6dfb01d`, `d4a4bae`, `119ef4f`, `b8aaef7`) was
+   read by the independent check (below).
+**Previous runs:** full 9.1 (9.105 reconciled) on `e670266` (2026-11-27, `history/REPORT-full-e670266.md`); rescore
+9.3 provisional on `86bceb1`. Rescores 1-12 on the Robinhood Chain build are in `history.tsv`.
+**Rounds:** `ls docs/reports | grep -c round` = 0; `MAX_FIX_ROUNDS=3` is not reached; this run spawned no lanes.
 **Deployment:** nothing from this commit is deployed. Elysium mainnet 99901: not deployed. Testnet 99801: deferred (D61).
 
 ## Verdict
 
-**Grade: 9.3 / 10 (weighted 9.350), provisional.** No cap applies (no open Critical, High or Medium; the full run on
-`e670266` is within 30 days; nothing is live). Change since the reconciled full run: +0.245.
+**Grade: 9.5 / 10 (weighted 9.575).** No cap applies: no open Critical, High or Medium; the full run on `e670266`
+(2026-11-27) is within 30 days; nothing is live. Change since the `86bceb1` rescore: +0.225 (CI-1 fixed: C +0.5,
+F +1.5). The independent check agrees within 0.3 on both commits (below), so the grade is final.
 
-It stays provisional for two reasons:
-1. The step 9 check by a fresh agent has not run on `86bceb1` (this grader cannot spawn one). The skill forbids quoting
-   a 9.0+ grade as final until it is in and reconciled.
-2. **Delta review gap.** The delta review ends at `e0e47c1` plus the fix branch (merged at `0715750`). The 23 commits
-   `0715750..86bceb1` (321 files, +3911/-1528) were not delta-reviewed: the layout move, the region gate removal (D67)
-   in relayer, enclave, sdk and web, WalletConnect in web, and a new 764-line MCP server in `app/src/mcp/` whose
-   `sbr_prepare_*` tools build unsigned owner transactions (open vault, set policy, revoke, withdraw). That last part is
-   the judging guide's "trusted off-chain component that can make users sign things" case. Rescore mode does no new
-   hunting. Scans, tests, coverage and the 45 MCP tests ran over this code, but no reviewer has read it. Run a delta
-   review of `0715750..86bceb1` before the release gate uses this grade.
+What holds it below 9.6: no NatSpec on every external function (G 1.0), no signed tag on the audited commit (G 0.5),
+no symbolic check on the core maths (C 0.5), coverage 90.5% not 95% (C 0.3), and the accepted risks in SECURITY.md
+(A 0.1, B 0.8). The most useful next steps are the signed tag and NatSpec (Path items 1 and 3).
 
 ## Findings
 
-No open Critical, High, Medium or Low. One open Info.
+No open Critical, High, Medium or Low. The independent check found nothing above Info.
 
-### CI-1. Info (open): the sdk tests import app source, so the public CI sdk job fails on this commit
-- id: supply-chain|sdk/test/gcm-tag-length.test.ts|cross-package-test-import
-- location: `sdk/test/gcm-tag-length.test.ts:3` imports `app/src/enclave/sealer.ts`, which now loads `app/src/config.ts`
-  (zod). The CI `sdk` job installs only the sdk packages.
-- evidence: the public CI run on `f1db659` fails the `sdk` job with "Cannot find package 'zod' from app/src/config.ts"
-  (1 fail, 1 error). All other jobs pass (contracts, app, web, site, repo, slither, semgrep, gitleaks). Reproduced on a
-  clean `git archive` of `86bceb1` (sdk installed alone). `ci-local.sh` passes because the full checkout has the app
-  packages installed. No product code is affected, so this is not a security finding. It costs the CI points below.
-- fix: give the sdk test its own copy of the AEAD helper (or a shared module with no app deps), or install app deps in
-  the sdk job. Then get one green run.
+### Closed since the last report (and re-checked on `b8aaef7`)
 
-### Closed this round
-
-| Id | Severity | Status on `86bceb1` | Evidence |
+| Id | Severity | Status on `b8aaef7` | Evidence |
 |---|---|---|---|
-| PI-3 | Low | **fixed** | `61c7252`: SECURITY.md "If Elysium will not take your transactions (forced inclusion)", README pointer, `exit.sh --forced-inclusion`; `app/scripts/exit/test/test_exit_guide.sh` passes |
-| DR-1 | Medium | **fixed** | `9df4c6d`: the relayer answers dust with its own `dust` code (400, self-submit hint); the exit keeps it to that one step (`OWN_STEP_CODES`). `web/test/wiring/exit.dust.test.ts`: 0.001 USDC in the first vault, the second vault's withdraw is still relayed, plus a control. Passes in web vitest 410/410 |
-| DR-2 | Low | **fixed** | `ca5ebb5`: the reduce-only ask is always sent (5 s bound); `exit.nothing-to-stop.test.ts` DR-2 case and control pass |
-| DR-3 | Low | **fixed** | `8b90794`: a persisted nonce more than a day ahead is reseeded from now; `nonce.test.ts` DR-3 case passes. Info: `onReseed` has no caller in `app/src`, so a reseed raises no alert |
-| DR-4 | Low | not on `main` | `RELAYER_MIN_TIP_GWEI` does not exist on `86bceb1` (`git grep` empty). It carries to the update queue's own delta review |
-| P-I-03 leads L1, L2 | Info | fixed | `7405565` (`--to` contract warning), `b3730c8` (guide default ships) |
+| CI-1 | Info | **fixed** | `f03fd4d`: the CI `sdk` job installs app deps for the two sdk tests that import app code. Public CI on `1746019` (copy of `df43921`, after the fix): 9 of 9 jobs green (run 46163540216) |
+| PI-3 | Low | fixed | `61c7252` (as in the `86bceb1` report) |
+| DR-1 | Medium | fixed | `9df4c6d`, extended by `2317799`: `web/src/wiring/exit.ts:84-93` `RELAYER_CODE_CLASS` maps `dust`, `no_value`, `not_relayed`, `too_costly`, `reverted` to `own_step`, which never sets `stalled` (`exit.ts:224-227`); unknown codes fail safe. `exit.dust.test.ts` and `exit.refusal-codes.test.ts` pass |
+| DR-2 | Low | fixed | `ca5ebb5`: the reduce-only ask is always sent (5 s bound); `exit.nothing-to-stop.test.ts` passes |
+| DR-3 | Low | fixed | `8b90794`: a nonce more than a day ahead is reseeded from now; `nonce.test.ts` passes. Info: `onReseed` has no caller, so a reseed raises no alert |
+| DR-4 | Low | fixed, off `main` | its code (`RELAYER_MIN_TIP_GWEI`) is not on `main` (`git grep` empty); the fix is on the update queue branch (`app/src/relayer/env.ts:89-91` refuses a min tip above `MAX_FEE_GWEI`). No deduction here; the queue's own grade re-checks it |
+| DR2-L1 | Low | fixed | `fde40d3`: a `/48` bucket (240/min), a process-wide in-flight cap (32, BUSY before any RPC), a per-call RPC ceiling (32, `RPC_BUDGET`, `retryCount: 0`), and `MCP_RPC_URL` must differ from `RELAYER_RPC_URL`. `app/test/mcp/dr2-limits.anvil.test.ts` passes |
+| DR2-L2 | Low | fixed | `fde40d3`: `safeSymbol` returns a ticker of at most 16 of `[A-Za-z0-9._-]`, else null |
+| DR2-L3 | Low | fixed | `d702fc4`: `web/tests/dist.banned.test.ts` can fail without a Vercel-only value |
+| DR2-L4 | Low | fixed | `2317799`: the three per-step codes are `own_step`; the refusal-code contract test fails when the relayer gains an unclassified code |
+| DR2-L5 | Low | fixed | `6dfb01d`: the MCP surface is in `security/THREAT-MODEL.md`, `security/AUDIT-SCOPE.md` and SECURITY.md |
 
-### Carried accepted risks (re-checked, still in SECURITY.md)
-PB-1 (accepted Low, "Signed actions and held signatures", unchanged since `e670266`), ADM-1 (accepted Medium, risk 11),
-EV-1u (risk 11), R2r (risk 8), EV-4 (risk 9), FS-2 (risk 10). `contracts/src` is byte-identical to `e670266`.
+### Carried accepted risks (re-checked in SECURITY.md on `b8aaef7`)
+PB-1 (accepted Low, SECURITY.md:55 "Signed actions and held signatures", with its reason), ADM-1 (accepted Medium,
+risk 11), EV-1u (risk 11), R2r (risk 8), EV-4 (risk 9), FS-2 (risk 10). `contracts/src` is byte-identical to `e670266`.
 
-**Leads and Info (no deduction):** the 6 mutation survivors are unchanged (AgentVault 64, 145, 151, 206;
-PythPriceSource 33; Factory 153 assembly annotation). The sdk dev-only `tmp` advisory via `solc` is unchanged and not
-reachable. The local runner uses bun 1.4.5, while the repo pins 1.4.4.
+**Leads and Info (no deduction):** DR2-I1..I6 as in delta review 2 (the arbitrary `to` on `sbr_prepare_withdraw` is
+the owner's own signed choice; the zod advisory is in web only). The 6 mutation survivors are unchanged. The sdk
+dev-only `tmp` advisory is not reachable. New from the independent check: `inRange` (`app/src/net.ts`) only picks
+rate-limit buckets, so a too-wide `MCP_TRUSTED_PROXIES` CIDR would let callers inside it pick their bucket through
+X-Forwarded-For (operator config only, Info).
 
 ## Verified this run
 
-All runs were on an isolated worktree of `86bceb1` (branch `audit/rescore-2`), plus a separate scratch copy for mutation.
+All runs on the `audit/rescore-2` worktree rebased onto `b8aaef7` (only `.audit-grade/` differs from `main`).
 
 | Item | Result |
 |---|---|
-| `ci-local.sh` | **31 of 31 steps ok** (forge, forge-deep, sdk, app, admission model, tsc, mcp 45, web build + vitest 410, site, slither, semgrep, sync, token-CA, invariant rows, monitor 19, hygiene, README deployments, gitleaks) |
-| Contracts | 23 suites, 167 passed, 0 failed, 3 skipped (fork). Fork suite against the public Elysium RPC: 3 of 3 passed |
-| App / SDK | app 756 pass, 6 skip, 0 fail (143 files); sdk 82 pass, 0 fail; mcp 45 pass |
-| Shell suites | deploy, exit, timelock, wallets, usage: **61 passed, 0 failed** (`evidence/shell-suites-86bceb1.txt`) |
-| Fork run | `app/scripts/fork/run.sh` on Elysium mainnet state, local anvil: **121 of 121 passed** (`evidence/fork-run-86bceb1.md`) |
-| Coverage (lines) | contracts 538/541 = 99.45%; app 4790/5032 over loaded files, plus 15 files no test loads (about 338 lines, counted uncovered); sdk 396/407 plus 2 unloaded files. Combined **5724/6332 = 90.4%** (`evidence/coverage-86bceb1.txt`) |
+| `ci-local.sh` | **30 of 30 steps ok** (`evidence/ci-local-b8aaef7.txt`) |
+| Contracts | 23 suites, 167 passed, 0 failed, 3 skipped (fork). Fork suite against the public Elysium RPC: 3 of 3 passed (re-run here) |
+| App / SDK / MCP / web | app 773 pass, 6 skip, 0 fail (145 files); sdk 82 pass; mcp 55 pass; web vitest 461/461 |
+| Shell suites | 61/61 on `86bceb1` reused (`evidence/shell-suites-86bceb1.txt`); since then only a path edit in `timelock/ledger.sh` and its test |
+| Fork run | 121/121 on `86bceb1` reused (`evidence/fork-run-86bceb1.md`): `app/scripts/fork`, `contracts/src`, `contracts/test` and `app/deployments` are unchanged since |
+| Coverage (lines) | contracts 538/541 (reused, unchanged); app 4878/5109 over loaded files plus 15 unloaded files (351 est. lines, counted uncovered); sdk 396/407 plus 2 unloaded. Combined **5812/6423 = 90.49%** (`evidence/coverage-b8aaef7.txt`) |
 | Invariants | deep profile: 3 invariants, 256 runs x 500 = 128,000 calls, 0 reverts |
-| Mutation | seed 7, 80 mutants over AgentRegistry, PythPriceSource, AgentVault, AgentVaultFactory: **killed 68, survived 6, did not compile 6**. Score = 68 / (68 + 6) = **91.9%** (`evidence/mutation-86bceb1.txt`). This settles REPORT 74/80 vs BACKLOG 68/74: 68/74 is right; the 74 counted the 6 build failures as kills |
-| Static analysis | slither `--fail-high` ok (45 results, informational); semgrep 0 findings |
-| Secrets | gitleaks over all refs, 829 commits: no leaks. Hygiene scan: only labelled test keys; no bidi Unicode; no agent configs |
-| Advisories | `bun audit`: app 0; sdk 1 High + 1 Low in dev-only `tmp` (not reachable) |
-| Public CI | run 46161693375 on `f1db659`: every job passes except `sdk` (CI-1). The previous green run (46126392125) was on `4c972eb`, the copy of `e0e47c1` |
+| Mutation | reused from `86bceb1` (`evidence/mutation-86bceb1.txt`) because `git diff 86bceb1 b8aaef7 -- contracts/src` is empty. Kills only: 68 killed, 6 survived, 6 did not compile; 68/74 = 91.9%, and 68/80 = 85.0% even over every generated mutant. Either way >= 80% |
+| Static analysis | slither `--fail-high` ok (45 informational results); semgrep 0 findings |
+| Secrets | gitleaks over all refs, 940 commits: no leaks. Hygiene scan ok. `.audit-grade/` names no private repo, account or home path and holds no key |
+| Advisories | unchanged from `86bceb1`: app 0; sdk dev-only `tmp` (not reachable) |
+| Public CI | run 46168695798 on `bc7b620` (copy of `b8aaef7`): **9 of 9 jobs green**. Also green: 46163540216 on `1746019` (copy of `df43921`) |
 
 ## Score
 
-| Cat | Score | Weight | Weighted | Change vs full (reconciled) | Why |
+| Cat | Score | Weight | Weighted | Change vs `86bceb1` | Why |
 |---|---|---|---|---|---|
 | A | 9.9 | 35% | 3.465 | 0 | 10 - 0.1 (PB-1 accepted Low). `contracts/src` unchanged |
-| B | 9.2 | 15% | 1.380 | +0.3 | 10 - 0.4 (ADM-1 accepted Medium) - 4 x 0.1 (EV-1u, R2r, EV-4, FS-2 accepted Lows). PI-3 and DR-1..3 fixed |
-| C | 8.7 | 15% | 1.305 | 0 | Build + tests 1.5 (isolated run). Coverage 90.4% 1.2. Negative 1.0. Fuzz 1.0. Invariants 2.0. Mutation 91.9% 1.0. Fork 1.0 (run here). Symbolic **0**. CI on push **0** (red on this commit, CI-1) |
-| D | 10.0 | 10% | 1.000 | +0.1 | As before 9.0, plus monitoring 1.0. The watcher alerts on the relayer HYPE balance and runway (`a5c7009`, `relayer-balance.test.ts`). Roles, queues, Safe powers, outflows and stale prices are covered. The contact is GitHub private reporting (`53d953b`), with the Safe signers acting per RUNBOOK-TIMELOCK. No keeper runs in W1 |
-| E | 10.0 | 5% | 0.500 | 0 | Unchanged items, re-checked: frozen lockfiles, exact pins on viem/hono/zod/postgres, `minimumReleaseAge` 7 days, no reachable High |
-| F | 8.5 | 10% | 0.850 | +0.1 | Secrets 3.0, env 0.5, CI build/test **0** (CI-1), static analysis in CI 1.0 (slither and semgrep jobs passed on `f1db659`), Actions hardened 1.5, LICENSE + SECURITY.md 1.0, pins 1.0, dev env 0.5 |
-| G | 8.5 | 10% | 0.850 | 0 | Unchanged: NatSpec on every external function **0**, signed tag on the audited commit **0** |
-| **Total** | | | **9.350 -> 9.3** | +0.245 | no cap binds |
+| B | 9.2 | 15% | 1.380 | 0 | 10 - 0.4 (ADM-1 accepted Medium) - 4 x 0.1 (EV-1u, R2r, EV-4, FS-2 accepted Lows). DR2-L1, L2, L4 fixed |
+| C | 9.2 | 15% | 1.380 | +0.5 | Build + tests 1.5. Coverage 90.49% 1.2. Negative 1.0. Fuzz 1.0. Invariants 2.0. Mutation 1.0. Fork 1.0. Symbolic **0**. CI on push 0.5 (green after CI-1) |
+| D | 10.0 | 10% | 1.000 | 0 | Roles with holders, Safe + timelock, upgrade safety, pause with exits open, bounded setters, deploy scripts, `check-deploy.sh`, monitoring 1.0 (`app/scripts/monitor/watch.ts` owner, module, guard and outflow alerts; `security/INCIDENT-RUNBOOK.md`; contact in SECURITY.md "Contacts and monitoring") |
+| E | 10.0 | 5% | 0.500 | 0 | Frozen lockfiles in CI, exact pins (viem 2.57.18, hono, zod, postgres), `minimumReleaseAge = 604800` in app/sdk/web plus bun's default-deny install scripts, no reachable High |
+| F | 10.0 | 10% | 1.000 | +1.5 | Secrets 3.0, env 0.5, CI build/test 1.5 (CI-1 fixed, 9/9 green), static analysis in CI 1.0, Actions hardened 1.5 (every `uses:` on a full SHA, `permissions:` set, `github.event` only in `if:`, gitleaks checksum-verified), LICENSE + SECURITY.md 1.0, pins 1.0, dev env 0.5 |
+| G | 8.5 | 10% | 0.850 | 0 | README 1.5, architecture 1.5, invariants linked to tests 2.0 (`security/INVARIANTS.md`, `check-invariants-rows` ok), threat model 1.5 (`security/THREAT-MODEL.md`, MCP included), NatSpec on every external function **0**, addresses 1.0 (pre-launch), audit history 1.0, readiness **0** (scope file, no signed tag) |
+| **Total** | | | **9.575 -> 9.5** | +0.225 | no cap binds |
 
-Arithmetic: 0.35x9.9 + 0.15x9.2 + 0.15x8.7 + 0.10x10.0 + 0.05x10.0 + 0.10x8.5 + 0.10x8.5
-= 3.465 + 1.380 + 1.305 + 1.000 + 0.500 + 0.850 + 0.850 = 9.350, rounded down to **9.3**.
+Arithmetic: 0.35x9.9 + 0.15x9.2 + 0.15x9.2 + 0.10x10.0 + 0.05x10.0 + 0.10x10.0 + 0.10x8.5
+= 3.465 + 1.380 + 1.380 + 1.000 + 0.500 + 1.000 + 0.850 = 9.575, rounded down to **9.5**.
 
-Caps checked: no open Critical, High or Medium. No leaked secrets. Tests pass in the isolated run. Funds code has
-stateful invariants. Nothing is live. The rescore cap (no full or quick run within 30 days) does not apply, because the
-full run on `e670266` is dated 2026-11-27. The CI red on `f1db659` is a cross-package test import, not a failing
-behaviour. It is scored on the CI items and not as the "tests fail" cap. A reader who counts it as a test failure
-applies the 6.0 cap. CI-1 is the cheapest fix and removes that reading.
+Caps checked: no open Critical, High or Medium; no leaked secret; build and tests pass (local and public CI); every
+fund-holding module has stateful invariants; nothing is live; the full run on `e670266` is within 30 days, so the
+rescore cap does not apply.
 
 ## Deploy verification
 Not deployed. Readiness is unchanged from `e670266` (`check-deploy.sh`, Safe signer set required on 99901, `deploy.sh`
 refuses zero owners). The 99901 rehearsal on the current scripts is still owed before the gate.
 
-## Path to 9.5+ (ranked by points per hour)
+## Path to 9.7 (ranked by points per hour)
 
 | # | Change | Size | Points | Projected |
 |---|---|---|---|---|
-| 0 | Delta review of `0715750..86bceb1` (MCP server, D67, WalletConnect, layout) | M | 0 (precondition) | 9.350 |
-| 1 | CI-1: sdk test stops importing app source; one green public run | S | +0.225 (F +1.5, C +0.5) | 9.575 -> 9.5 |
-| 2 | Signed tag on the audited commit, named in AUDIT-SCOPE.md | S | +0.05 | 9.625 -> 9.6 |
-| 3 | Line coverage to 95%: tests that load `statements/verify.ts`, `statements/main.ts`, `bin/*` | M | +0.045 | 9.670 -> 9.6 |
-| 4 | NatSpec on every external function | M | +0.10 | 9.770 -> 9.7 |
+| 1 | Signed tag on the audited commit, named in `security/AUDIT-SCOPE.md` | S | +0.05 | 9.625 -> 9.6 |
+| 2 | Line coverage to 95%: tests that load `statements/verify.ts`, `statements/main.ts`, `bin/*` | M | +0.045 | 9.670 -> 9.6 |
+| 3 | NatSpec on every external function | M | +0.10 | 9.770 -> 9.7 |
 
 Later: Halmos on the vault cap and registry maths (+0.075), kill the 6 mutation survivors (no points; already over
-80%), PB-1 split nonces (+0.035), ADM-1 and the accepted Lows fixed rather than accepted.
+80%), PB-1 split nonces (+0.035), ADM-1 and the accepted Lows fixed rather than accepted, an alert on `onReseed`.
 
 ## Paste-ready prompt for the dev
 
 ```
-Read .audit-grade/REPORT.md. On a branch from 86bceb1: (1) CI-1: sdk/test/gcm-tag-length.test.ts must not import
-app/src (move the AEAD helper to a module with no app deps, or test it in app/); prove it with a clean `git archive`
-of sdk alone: bun install --frozen-lockfile && bun test. (2) Wire NonceSource onReseed to an ops alert, with a test.
-(3) Tests that load statements/verify.ts and statements/main.ts. One signed commit each, no AI names, no keys, no
-transactions. Run .github/scripts/ci-local.sh and report the tip sha.
+Read .audit-grade/REPORT.md. On a branch from b8aaef7: (1) NatSpec (@notice, @param, @return) on every external
+function in contracts/src; (2) tests that load statements/verify.ts and statements/main.ts; (3) wire NonceSource
+onReseed to an ops alert, with a test. One signed commit each, no AI names, no keys, no transactions. Run
+.github/scripts/ci-local.sh and report the tip sha. The owner adds a signed tag on the audited commit.
 ```
 
 ## Independent check (step 9)
 
-**Full run `e670266`: done and reconciled.** A separate agent got 9.105 against the grader's 9.150 (delta 0.045). Its
-correction C1 is adopted: C coverage 1.5 -> 1.2, because bun's lcov leaves out the files no test loads. It also found
-that the mutation tool counted build failures as kills. That was fixed in `f51242c`, and the re-run here gives 68/74.
-Its leads L1 and L2 are fixed. The grade of record for `e670266` is **9.1 (9.105)**. The `history.tsv` row was added.
+**Result on `b8aaef7`: 9.575, against the grader's own projection for this state of 9.575 (`86bceb1` report, Path
+item 1, CI-1 fixed): delta 0.0. On `86bceb1`: 9.17 against 9.350, delta 0.18 (within 0.3). Reconciled; 9.5 is final.**
 
-**This rescore `86bceb1`: not yet independent.** The grader re-read the rubric against the cited evidence once. It
-re-checked D monitoring (test and SECURITY.md lines), F static analysis (job results of run 46161693375) and C
-invariants (forge-deep log), and found no Medium+. That is a self-check, not step 9. A fresh agent must (a) recompute
-the grade from this report, (b) try to refute the DR-1 closure and the CI-1 treatment (CI items vs the tests-fail cap),
-and (c) read the MCP `sbr_prepare_*` tools. Until then, 9.3 is not quoted as final.
+A fresh agent that had not seen the audit recomputed every category from the rubric on `b8aaef7` from its own runs
+(ci-local 30/30, its own coverage script, the fork suite, gitleaks), then read this report.
+- **Top 3 claims, tried to refute.** (1) *DR-1 is closed.* Confirmed: every relayer code is classified, unknown codes
+  fail safe to "relayer", and the per-vault `busy` (`app/src/relayer/service.ts:371`) is charged only after the
+  owner's signature matched, so an outsider cannot force it. (2) *No open Medium in B with the MCP server.* Confirmed on
+  `b8aaef7`: the `sbr_prepare_*` tools simulate as the factory-recorded owner, check the vault against the pinned
+  factory and implementation, and return unsigned data only. DR2-L1's amplification is now bounded per /64, per /48,
+  process-wide and per call. (3) *D monitoring earns 1.0.* Confirmed (watcher alerts, incident runbook, contact).
+- **Spot-checked points:** F Actions hardening 1.5 (no unpinned `uses:`, gitleaks checksum), E install controls 1.5
+  (release age plus default-deny scripts), the A/B accepted-risk deductions (each id has its SECURITY.md entry and
+  reason).
+- **Correction for `86bceb1`, adopted into `history.tsv`:** DR2-L1, DR2-L2 and DR2-L4 were open Lows on that commit
+  (and DR2-L5 arguably), so B is 8.0 there, not 9.2. Rescore mode does no hunting, and that report said so and asked
+  for the delta review. All four are fixed on `b8aaef7`, so they change nothing in the final grade.
+- **Medium+ hunt over `df43921..b8aaef7`:** none. One Info added (trusted-proxy CIDR width, above).
+
+**Earlier: full run `e670266`.** Reconciled at 9.105 (C coverage 1.5 -> 1.2, and mutation build failures no longer
+counted as kills, `f51242c`). Details in `history/REPORT-full-e670266.md` and `history/REPORT-rescore-86bceb1.md`.
 
 ---
 An AI audit grade is a strong pre-audit signal, not a substitute for a human audit before large TVL.

@@ -1,0 +1,37 @@
+# coverage on b8aaef7, in-scope core (lines), independent check
+## contracts: reused from coverage-86bceb1.txt (git diff 86bceb1 b8aaef7 -- contracts/src contracts/test is empty): 538/541 = 99.45%
+## app and sdk: bun test --coverage --coverage-reporter=lcov; src/ files only (test files excluded); files no test loads added as uncovered (est = raw code lines x the lcov/raw ratio of loaded files)
+sdk: loaded src files 14: 396/407 = 97.30%
+unloaded src files 2: raw code lines 19, est lcov lines 15 (ratio 0.77)
+  src/brand.ts 16
+  src/hash.ts 3
+with unloaded (est): 396/422 = 93.84%
+TOTALS 396 407 15 19
+ 82 pass
+ 0 fail
+Ran 82 tests across 15 files. [837.00ms]
+app: loaded src files 71: 4878/5109 = 95.48%
+unloaded src files 15: raw code lines 435, est lcov lines 351 (ratio 0.81)
+  src/statements/verify.ts 79
+  src/statements/main.ts 62
+  src/bin/bot.ts 54
+  src/bin/relayer.ts 54
+  src/statements/config.ts 37
+  src/bot/types.ts 33
+  src/venues/types.ts 29
+  src/bot/enclaveClient.ts 24
+  src/bin/mcp.ts 18
+  src/bot/tg.ts 14
+  src/bin/statements.ts 11
+  src/bin/enclave.ts 10
+  src/mandate/index.ts 4
+  src/bin/usage.ts 3
+  src/bin/verify-statement.ts 3
+with unloaded (est): 4878/5460 = 89.34%
+TOTALS 4878 5109 351 435
+ 773 pass
+ 6 skip
+ 0 fail
+Ran 779 tests across 145 files. [158.71s]
+
+combined (est): (538+4878+396)/(541+5460+422) = 5812/6423 = 90.49% -> rubric band >=85%: 1.2

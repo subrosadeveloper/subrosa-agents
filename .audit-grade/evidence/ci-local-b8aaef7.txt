@@ -1,0 +1,46 @@
+# ci-local on b8aaef7 (worktree of audit/rescore-2 rebased on b8aaef7): /bin/bash .github/scripts/ci-local.sh
+ok    forge
+ok    forge-deep
+ok    sdk-install
+ok    sdk-test
+ok    sdk-tsc
+ok    forge-build
+ok    storage-layout
+ok    contract-sizes
+ok    armed-guard
+ok    app-install
+ok    app-test
+ok    app-admission
+ok    app-tsc
+ok    mcp-test
+ok    web-install
+ok    web-build
+ok    web-vitest
+ok    site-deps
+ok    site-build
+ok    slither-exceptions
+ok    slither
+ok    semgrep
+ok    vercel-json
+ok    sync-test
+ok    token-ca-test
+ok    invariants-rows
+ok    monitor-test
+ok    hygiene
+ok    readme-deployments
+ok    gitleaks
+passed: forge forge-deep sdk-install sdk-test sdk-tsc forge-build storage-layout contract-sizes armed-guard app-install app-test app-admission app-tsc mcp-test web-install web-build web-vitest site-deps site-build slither-exceptions slither semgrep vercel-json sync-test token-ca-test invariants-rows monitor-test hygiene readme-deployments gitleaks
+ci-local: all steps passed
+exit=0
+
+## counts from ci-local-out logs
+forge: Ran 23 test suites in 891.75ms (3.20s CPU time): 167 tests passed, 0 failed, 3 skipped (170 total tests)
+forge-deep:  AgentVaultInvariantTest invariants (runs: 256, calls: 128000, reverts: 0)
+app:  773 pass  6 skip  0 fail 
+sdk: Ran 82 tests across 15 files. [845.00ms]
+mcp: Ran 55 tests across 5 files. [1.55s]
+web:       Tests  461 passed (461)
+slither: INFO:Slither:. analyzed (28 contracts with 102 detectors), 45 result(s) found
+gitleaks: 12:15PM INF 940 commits scanned. 12:15PM INF no leaks found 
+
+## forge fork suite (ELYSIUM_RPC_URL=<public Elysium RPC> forge test --match-path 'test/fork/*'): 3 passed, 0 failed, 0 skipped
