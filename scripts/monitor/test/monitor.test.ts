@@ -310,6 +310,6 @@ test("telegram: info is never sent, a flood becomes one summary, and no token or
     expect(s).not.toMatch(/"chat_id"\s*:\s*"?-?\d/);
     expect(s).not.toMatch(/eth_sendRawTransaction|eth_sendTransaction|eth_sign|personal_sign|privateKey/);
   }
-  expect(loadConfig(path.join(dir, "config.example.json"), {}).securityContact).toBe("security@example.invalid");
+  expect(loadConfig(path.join(dir, "config.example.json"), {}).securityContact).toBe("report privately through GitHub's private vulnerability reporting on this repository");
   expect(loadConfig(undefined, { MONITOR_SECURITY_CONTACT: "x@example.invalid" }).securityContact).toBe("x@example.invalid");
 });

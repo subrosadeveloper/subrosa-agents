@@ -1,6 +1,6 @@
 {
   "_note": "Copy outside the repo and point MONITOR_CONFIG at it. Telegram token and chat id come from the environment only (MONITOR_TELEGRAM_BOT_TOKEN, MONITOR_TELEGRAM_CHAT_ID), never from this file.",
-  "securityContact": "security@example.invalid",
+  "securityContact": "report privately through GitHub's private vulnerability reporting on this repository",
   "outflowUsd": 100000,
   "burstCount": 5,
   "burstSecs": 3600,

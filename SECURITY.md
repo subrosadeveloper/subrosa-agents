@@ -9,8 +9,8 @@ Elysium back to HyperEVM over the canonical bridge takes about 24 hours (the bri
 
 ## Report a vulnerability
 
-Report privately. Use GitHub's "Report a vulnerability" button on the Security tab of this repository (private
-vulnerability reporting). Do not open a public issue or pull request for a security bug. Include the affected file or
+Please report privately through GitHub's private vulnerability reporting on this repository (the "Report a
+vulnerability" button on its Security tab). There is no security email. Do not open a public issue or pull request for a security bug. Include the affected file or
 contract, the steps to reproduce and the impact. We will acknowledge the report and agree a disclosure date with you.
 
 ## Trust assumptions
@@ -202,9 +202,9 @@ Nothing of ours is on this route: no website, relayer or enclave. The same text 
 
 ## Contacts and monitoring
 
-- Security contact: private vulnerability reporting on this repository (above). The deployment's security email is set
-  in the watcher's config or `MONITOR_SECURITY_CONTACT` (the committed example holds the placeholder
-  `security@example.invalid`), and the watcher prints it at start.
+- Security contact: report privately through GitHub's private vulnerability reporting on this repository (above). The
+  watcher prints the contact from its config or `MONITOR_SECURITY_CONTACT` at start; the committed example holds that
+  same line.
 - Watcher: `scripts/monitor/watch.ts` follows the deployed contracts named in `contracts/deployments/<chain>.json`. It
   is read-only: it reads logs and views, the relayer's `/metrics` and the enclave's `/v1/health`; it never signs,
   sends a transaction or pauses anything. A stale or odd reading is reported to people, who decide. It keeps a state
