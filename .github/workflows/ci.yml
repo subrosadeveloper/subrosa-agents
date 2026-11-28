@@ -90,7 +90,9 @@ jobs:
       - name: Link Foundry into ~/.foundry/bin
         run: |
           mkdir -p "$HOME/.foundry/bin"
-          for t in forge cast anvil; do ln -sf "$(command -v "$t")" "$HOME/.foundry/bin/$t"; done
+          # foundry-toolchain may already install into ~/.foundry/bin; linking a file onto itself would replace it with a self-loop.
+          for t in forge cast anvil; do [ -x "$HOME/.foundry/bin/$t" ] || ln -s "$(command -v "$t")" "$HOME/.foundry/bin/$t"; done
+          "$HOME/.foundry/bin/forge" --version
       - run: forge build
         working-directory: contracts
       # app tests import sdk/src, whose imports (viem) resolve from sdk/node_modules.
