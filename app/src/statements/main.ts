@@ -1,14 +1,14 @@
 // Statements service: `bun run statements` (HTTP + daily job at 00:15 UTC) or `bun run statements --once`.
 // Refuses to start when the reporter is not the book's reporter on chain (R8).
 import { loadDeployments } from "../../../sdk/src/deployments";
-import { HyperliquidAdapter } from "../venues/hyperliquid";
 import { ReplayLog } from "../enclave/replay";
 import { DstackSealer, fromUtf8, utf8, type Sealer } from "../enclave/sealer";
 import { reporterSigner } from "../enclave/vault";
 import { Board } from "./chain";
 import { loadStatementsConfig, StatementsConfigError, type StatementsConfig } from "./config";
-import type { NavMemory, VenueReader } from "./content";
+import type { NavMemory } from "./content";
 import { HolderRegistry } from "./holders";
+import { hlReader } from "./hl-reader";
 import { statementsApi } from "./http";
 import { bindStatements, DAY_MS, ReporterMismatchError, RUN_AT_UTC_MS, StatementsJob } from "./job";
 import { PgStore } from "./store";
@@ -18,16 +18,6 @@ async function makeSealer(c: StatementsConfig): Promise<Sealer> {
   if (c.STATEMENTS_SEALER === "dstack") return new DstackSealer(c.STATEMENTS_DATA_DIR);
   const { DevSealer } = await import("../enclave/sealer-dev");
   return new DevSealer(c.STATEMENTS_DATA_DIR);
-}
-
-/** Read-only Hyperliquid view of a master (public info endpoint). Its signer refuses to sign: no trading key here. */
-function hlReader(c: StatementsConfig): VenueReader {
-  const noSign = { address: `0x${"0".repeat(40)}` as Hex, signTypedData: async () => { throw new Error("read-only"); } };
-  return { venue: "hl-tradexyz", async read(masterId, start) {
-    const a = new HyperliquidAdapter({ net: c.STATEMENTS_NET, dex: c.STATEMENTS_HL_DEX, master: masterId as Hex, agent: noSign });
-    const [navUsd, pos, fills] = await Promise.all([a.equityUsd(), a.positions(), a.fills(start)]);
-    return { navUsd, positions: pos.map((p) => ({ market: p.market, notionalUsd: p.sizeUsd })), fills };
-  } };
 }
 
 const sealedNav = (s: Sealer): NavMemory => {
