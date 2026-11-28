@@ -1,9 +1,32 @@
 # Changelog
 
-All notable changes. No release has been tagged and nothing is deployed to Robinhood Chain mainnet. Dates are commit dates.
+All notable changes. No release has been tagged and nothing is deployed. Dates are commit dates.
 Format: a section per milestone, newest first.
 
 ## Unreleased
+
+### Elysium port
+Subrosa moved from its earlier target chain to Elysium (an Arbitrum Orbit L2 on HyperEVM: chain 99901, testnet 99801).
+Gas is HYPE and the vault's money is bridged USDC.
+- Chains: the web app, SDK, relayer, deploy, exit, fork and testnet scripts target 99901 and 99801 only; the old
+  chains, their listings, tokens and deployment records are gone from the code (the records are kept privately).
+- Venues: Hyperliquid only (core perps and the HIP-3 dexes, the Kinetiq dex included). The other venues, their
+  gateways and the vault's margin route were removed (D48), and the registry no longer keeps a venue list.
+- Prices: assets are priced through a named price source. The old feed-based prices, stock closed-window and
+  sequencer-restart rules were retired with the chain. W1 lists USDC alone at a fixed $1, so vault swaps stay off
+  until a real price source is listed through the timelock. Exits are unaffected.
+- Contracts: a store-only HyperCore binding on the vault (`bindHyperCoreAccount`, cleared by a revoke) and its signed
+  form on the factory (D47). The vault can return HYPE that reached it (`withdrawEth`).
+- Relayer: HYPE runway and top-up metrics, the bind relay, gas caps that ignore the L1 data charge, and a re-estimate
+  right before each send. Its default self-submit guide is `scripts/exit/README.md`.
+- Exit: `exit.sh` covers the vault and every Hyperliquid balance (spot, each dex, vault HYPE), burns the signing nonce
+  after a direct revoke, warns when `--to` is a contract, and `--forced-inclusion` prints the route around the
+  Elysium sequencer. Moving funds from Elysium back to HyperEVM over the canonical bridge takes about 24 hours.
+- Deploy: Elysium configs, a USDC-only W1 listing, owner-Safe checks (no module, guard or unknown code) and a
+  `doctor` that reads the wallet set; testnet uses a stand-in USDC.
+- Monitoring: the watcher alerts when the relayer's HYPE balance runs low or empty.
+- Docs: SECURITY.md gains the forced-inclusion route, the keeper and registrar keys and one security contact
+  (private vulnerability reporting); THIRD_PARTY.md lists the IPyth interface.
 
 ### Changed (contracts, before any deployment)
 - SubscriptionRouter: `pay` takes a fourth argument, the most the payer agrees to pay (`OverMax` above it). The
@@ -22,7 +45,6 @@ Format: a section per milestone, newest first.
   `eip712Domain()`.
 - Gateways: the constructor takes the vault factory, and only vaults that factory opened may deposit. Tokens sent
   to a gateway by mistake can be moved to the registry owner by anyone (`rescue`).
-- Listings for chain 4663: stock `maxStale` 12 hours with the weekly closed window, instead of a flat 26 hours.
 
 ### Changed (enclave)
 - The runner's day budget follows the vault's rolling day cap: new risk is booked in 3-hour buckets and counted over
@@ -32,12 +54,10 @@ Format: a section per milestone, newest first.
 ### Changed (deploy scripts)
 - `deploy.sh` can be resumed: when a broadcast stops part-way, the contracts that landed are recorded in
   `deployments/<chain>.partial.json` and the next run sends only the rest. Each config file names its chain
-  (`chainId`) and the deploy stops on any other. Chain 4663 is deployed only from a clean tree. `blocks` holds the
-  block of each creation receipt. After a broadcast to chain 4663 the sources are published to Sourcify.
-- `queue-listings.sh` checks its gates instead of trusting text: the token's `symbol()` must equal the listing's, a
-  feed description must be exactly `RH<SYM> / USD` or `Robinhood <SYM> / USD`, stock `maxStale` stays between 1 and
-  26 hours with `actionGuard` of a day or more, a stock's `verifiedBy` on 4663 reads `<who> <date> <link>`, and an
-  adapter's `forkProof` names a forge test that is run against the chain and must pass.
+  (`chainId`) and the deploy stops on any other. Chain 99901 is deployed only from a clean tree. `blocks` holds the
+  block of each creation receipt. After a broadcast to 99901 the sources are published to Sourcify.
+- `queue-listings.sh` checks its gates instead of trusting text: the token's `symbol()` must equal the listing's,
+  and an adapter's `forkProof` names a forge test that is run against the chain and must pass.
 
 ### Added
 - Enclave admission redesign, last part (seats on the wire). The web app and the SDK speak the seat contract: a
