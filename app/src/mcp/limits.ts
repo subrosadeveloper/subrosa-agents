@@ -1,11 +1,13 @@
+import { inRange } from "../net";
+
 // Per-caller limit and the caller's address. The address comes from X-Forwarded-For only when the socket peer is a
-// trusted proxy (loopback = Caddy, which overwrites any client-sent header); otherwise it is the socket address.
+// trusted proxy (an address or an IPv4 or IPv6 CIDR; loopback = Caddy, which overwrites any client-sent header); otherwise it is the socket address.
 // IPv4 callers are keyed by address, IPv6 callers by their /64 and also by their /48 (DR2-L1: a routed /48 holds
 // 65,536 /64s, so every /64 of one /48 draws from one shared /48 bucket too, as the relayer does, r2-relayer-03).
 
 export function callerAddress(remote: string | undefined, forwarded: string | null, trusted: string[]): string {
   const peer = normalise(remote ?? "");
-  if (forwarded && trusted.map(normalise).includes(peer)) {
+  if (forwarded && inRange(peer, trusted)) {
     const last = forwarded.split(",").map((s) => s.trim()).filter(Boolean).pop();
     if (last && /^[0-9a-fA-F:.]+$/.test(last)) return normalise(last);
   }

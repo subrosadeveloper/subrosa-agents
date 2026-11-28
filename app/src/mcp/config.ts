@@ -75,7 +75,7 @@ export function loadConfig(env: Record<string, string | undefined>, opts: { pins
   const relayerRpc = env.RELAYER_RPC_URL;
   if (relayerRpc && relayerRpc.trim().replace(/\/+$/, "") === e.MCP_RPC_URL.replace(/\/+$/, "")) throw new ConfigError("MCP_RPC_URL", "must differ from RELAYER_RPC_URL (give the MCP its own RPC endpoint)");
   const trustedProxies = e.MCP_TRUSTED_PROXIES.split(",").map((s) => s.trim()).filter(Boolean);
-  if (trustedProxies.some((p) => !/^[0-9a-fA-F:.]+$/.test(p))) throw new ConfigError("MCP_TRUSTED_PROXIES", "list plain IP addresses");
+  if (trustedProxies.some((p) => !/^[0-9a-fA-F:.]+(\/\d{1,3})?$/.test(p))) throw new ConfigError("MCP_TRUSTED_PROXIES", "list IP addresses or CIDR ranges");
 
   let deployment: Deployment | null;
   if (e.MCP_DEV_DEPLOYMENT_FILE) {
