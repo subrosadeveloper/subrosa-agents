@@ -128,7 +128,10 @@ holds no key, signs nothing and sends nothing.
   Until that record exists, deployment tools answer `NOT_DEPLOYED`; if the chain disagrees with the pin they answer
   `DEPLOYMENT_MISMATCH`. A revert is reported by the contract's own error name.
 - Limits: 60 tool calls a minute per caller (IPv4 address or IPv6 /64, from the proxy header on loopback only),
-  64 KB per request, 20 messages per batch, no sessions, `GET /mcp` for an event stream answers 405.
+  240 a minute per IPv6 /48, 32 tool calls in flight (`BUSY` past that), 32 chain reads per tool call (`RPC_BUDGET`),
+  up to 5 tokens per `sbr_vault`, 64 KB per request, 20 messages per batch, no sessions, `GET /mcp` for an event
+  stream answers 405. The MCP reads the chain through its own `MCP_RPC_URL` (the public RPC by default), never the
+  relayer's. Token symbols are untrusted contract text: only a plain ticker of up to 16 characters is shown.
 - Run: `cd app && MCP_PUBLIC=1 bun run mcp` (template `app/env/mcp.env.example`); tests `bun test ./test/mcp/`.
   Hosting files: `app/hosting/subrosa-mcp.service` and `app/hosting/mcp.Caddyfile`.
 

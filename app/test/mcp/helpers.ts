@@ -21,8 +21,8 @@ export async function portIn(from = 48400, to = 48499): Promise<number> {
   throw new Error("no free port in range");
 }
 
-export async function startChain(): Promise<Chain> {
-  const port = await portIn(48400, 48449);
+export async function startChain(from = 48400, to = 48449): Promise<Chain> {
+  const port = await portIn(from, to);
   const rpc = `http://127.0.0.1:${port}`;
   const proc: AnvilProc = await spawnAnvil(["--chain-id", "31337", "--port", String(port), "--host", "127.0.0.1", "--accounts", "1", "--silent"]);
   const pub = createPublicClient({ transport: http(rpc), pollingInterval: 20 });

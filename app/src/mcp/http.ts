@@ -1,10 +1,12 @@
 // Streamable HTTP transport, JSON responses only, no sessions, no server stream.
 //   POST /mcp       JSON-RPC (one message or a batch of up to 20), 64 KB body, 60 tool calls a minute per caller
+//                   (IPv4 address or IPv6 /64), 240 a minute per IPv6 /48, 32 tool calls in flight process-wide (BUSY
+//                   past that, before any RPC), and a ceiling of 32 upstream RPC requests per tool call (DR2-L1)
 //   GET  /mcp       an event stream is refused with 405; a browser asking for HTML gets the landing page
 //   GET  /          landing page (HTML, or JSON on Accept: application/json)
 // Browser origins, public keyless mode: any Origin is served, CORS open without credentials (nothing here is
 // behind a cookie or a key, so a foreign page gains nothing a plain HTTP client would not have).
-import { callerAddress, callerKey, RateLimiter } from "./limits";
+import { callerAddress, callerKey, callerKey48, InFlight, RateLimiter } from "./limits";
 import { landingHtml, landingJson, LANDING_HEADERS } from "./landing";
 import { SERVER_NAME, SERVER_VERSION, ToolError, type ToolDef } from "./tools";
 import type { McpConfig } from "./config";
@@ -24,9 +26,11 @@ type Msg = { jsonrpc?: string; id?: string | number | null; method?: string; par
 
 export interface Logger { (line: string): void }
 
-export function createHandler(o: { cfg: McpConfig; tools: ToolDef[]; limiter?: RateLimiter; log?: Logger }) {
+export function createHandler(o: { cfg: McpConfig; tools: ToolDef[]; limiter?: RateLimiter; limiter48?: RateLimiter; inFlight?: InFlight; log?: Logger }) {
   const { cfg, tools } = o;
   const limiter = o.limiter ?? new RateLimiter(cfg.ratePerMinute);
+  const limiter48 = o.limiter48 ?? new RateLimiter(cfg.ratePer48Minute);
+  const inFlight = o.inFlight ?? new InFlight(cfg.maxInFlight);
   const log = o.log ?? (() => {});
   const byName = new Map(tools.map((t) => [t.name, t]));
   const toolList = tools.map((t) => ({ name: t.name, description: t.description, inputSchema: t.inputSchema }));
@@ -78,6 +82,10 @@ export function createHandler(o: { cfg: McpConfig; tools: ToolDef[]; limiter?: R
         const name = String(m.params?.name ?? "");
         const t = byName.get(name);
         if (!t) return rpcError(m.id, -32602, `unknown tool ${name.slice(0, 64)}`);
+        if (!inFlight.tryAcquire()) {
+          const err = { error: "BUSY", message: "the server is at its limit of tool calls in flight; retry in a few seconds" };
+          return ok({ content: [{ type: "text", text: JSON.stringify(err) }], structuredContent: err, isError: true });
+        }
         try {
           const out = await t.run(m.params?.arguments ?? {});
           return ok({ content: [{ type: "text", text: JSON.stringify(out) }], structuredContent: out, isError: false });
@@ -85,7 +93,7 @@ export function createHandler(o: { cfg: McpConfig; tools: ToolDef[]; limiter?: R
           const err = e instanceof ToolError ? { error: e.code, message: e.message } : { error: "INTERNAL", message: "the tool failed" };
           if (!(e instanceof ToolError)) log(`tool ${name} failed internally`);
           return ok({ content: [{ type: "text", text: JSON.stringify(err) }], structuredContent: err, isError: true });
-        }
+        } finally { inFlight.release(); }
       }
       default: return rpcError(m.id, -32601, "method not found");
     }
@@ -120,10 +128,15 @@ export function createHandler(o: { cfg: McpConfig; tools: ToolDef[]; limiter?: R
     if (batch && msgs.length === 0) return reply(rpcError(null, -32600, "empty batch"), 400);
     if (msgs.length > MAX_BATCH) return reply(rpcError(null, -32600, `batch over ${MAX_BATCH} messages`), 400);
 
-    const who = callerKey(callerAddress(remote, req.headers.get("x-forwarded-for"), cfg.trustedProxies));
-    const calls = msgs.filter((m) => m && typeof m === "object" && "id" in m && m.id !== undefined).length;
-    const gate = limiter.take(who, Math.max(calls, 1));
+    const addr = callerAddress(remote, req.headers.get("x-forwarded-for"), cfg.trustedProxies);
+    const who = callerKey(addr);
+    const net48 = callerKey48(addr);
+    const calls = Math.max(1, msgs.filter((m) => m && typeof m === "object" && "id" in m && m.id !== undefined).length);
+    // the /48 is checked first and charged only once the /64 accepts, so a refusal never spends either budget
+    if (net48 && !limiter48.fits(net48, calls)) return reply(rpcError(null, -32000, `rate limit: ${cfg.ratePer48Minute} calls a minute per IPv6 /48`), 429, { "retry-after": String(limiter48.take(net48, calls).retryAfterSec) });
+    const gate = limiter.take(who, calls);
     if (!gate.ok) return reply(rpcError(null, -32000, `rate limit: ${cfg.ratePerMinute} calls a minute`), 429, { "retry-after": String(gate.retryAfterSec) });
+    if (net48) limiter48.take(net48, calls);
 
     const out = (await Promise.all(msgs.map(one))).filter((x) => x !== null);
     if (out.length === 0) return new Response(null, { status: 202, headers: CORS });

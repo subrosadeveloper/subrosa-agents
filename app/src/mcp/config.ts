@@ -21,6 +21,9 @@ export interface McpConfig {
   rpcUrl: string;
   publicUrl: string;
   ratePerMinute: number;
+  ratePer48Minute: number;
+  maxInFlight: number;
+  rpcPerCall: number;
   trustedProxies: string[];
   statementsUrl: string | null;
   relayerUrl: string | null;
@@ -37,6 +40,10 @@ const schema = z.object({
   MCP_RPC_URL: url.default("https://rpc.elysium.kinetiq.xyz"),
   MCP_PUBLIC_URL: url.default("https://mcp.subrosa-agents.com/mcp"),
   MCP_RATE_LIMIT_PER_MINUTE: z.coerce.number().int().min(1).max(10000).default(60),
+  // DR2-L1: every /64 of one IPv6 /48 together, tool calls in flight across the process, upstream RPC requests per call
+  MCP_RATE_LIMIT_PER_48_MINUTE: z.coerce.number().int().min(1).max(100000).default(240),
+  MCP_MAX_IN_FLIGHT: z.coerce.number().int().min(1).max(1024).default(32),
+  MCP_RPC_PER_CALL: z.coerce.number().int().min(4).max(256).default(32),
   MCP_TRUSTED_PROXIES: z.string().default("127.0.0.1,::1"),
   MCP_STATEMENTS_URL: url.optional(),
   MCP_RELAYER_URL: url.optional(),
@@ -63,6 +70,10 @@ export function loadConfig(env: Record<string, string | undefined>, opts: { pins
     throw new ConfigError(v, v === "MCP_PUBLIC" ? "must be 1 (only the hosted public keyless mode is built)" : "invalid value");
   }
   const e = r.data;
+  // DR2-L1: the MCP's RPC must not be the relayer's, so public MCP load can never throttle the relayer's endpoint.
+  // MCP_RPC_URL defaults to the chain's public RPC; RELAYER_RPC_URL is read by its full name only when it shares this env.
+  const relayerRpc = env.RELAYER_RPC_URL;
+  if (relayerRpc && relayerRpc.trim().replace(/\/+$/, "") === e.MCP_RPC_URL.replace(/\/+$/, "")) throw new ConfigError("MCP_RPC_URL", "must differ from RELAYER_RPC_URL (give the MCP its own RPC endpoint)");
   const trustedProxies = e.MCP_TRUSTED_PROXIES.split(",").map((s) => s.trim()).filter(Boolean);
   if (trustedProxies.some((p) => !/^[0-9a-fA-F:.]+$/.test(p))) throw new ConfigError("MCP_TRUSTED_PROXIES", "list plain IP addresses");
 
@@ -75,7 +86,8 @@ export function loadConfig(env: Record<string, string | undefined>, opts: { pins
 
   return {
     host: e.MCP_HTTP_HOST, port: e.MCP_HTTP_PORT, chainId: e.MCP_CHAIN_ID, rpcUrl: e.MCP_RPC_URL, publicUrl: e.MCP_PUBLIC_URL,
-    ratePerMinute: e.MCP_RATE_LIMIT_PER_MINUTE, trustedProxies,
+    ratePerMinute: e.MCP_RATE_LIMIT_PER_MINUTE, ratePer48Minute: e.MCP_RATE_LIMIT_PER_48_MINUTE,
+    maxInFlight: e.MCP_MAX_IN_FLIGHT, rpcPerCall: e.MCP_RPC_PER_CALL, trustedProxies,
     statementsUrl: e.MCP_STATEMENTS_URL ?? null, relayerUrl: e.MCP_RELAYER_URL ?? null,
     sha: e.MCP_DEPLOYED_SHA ?? (opts.sha ?? gitSha)(), deployment,
   };

@@ -25,7 +25,7 @@ const NOTES = [
   "Public and keyless: this server holds no key, signs nothing and sends nothing. Prepare tools return unsigned transactions for the vault owner's own wallet.",
   "The limits on an agent are the AgentVault policy on chain (day cap, per-trade cap, slippage, expiry, revoke). The owner can withdraw at any time without the agent or this server.",
   "Until the Subrosa contracts are deployed on this chain, tools that need them answer NOT_DEPLOYED.",
-  "Limits here: 60 tool calls a minute per caller, 64 KB per request, 20 messages per batch, no sessions.",
+  "Limits here: 60 tool calls a minute per caller (240 per IPv6 /48), 32 calls in flight, 64 KB per request, 20 messages per batch, no sessions.",
 ];
 
 export function landingJson(endpoint: string, chainId: number, tools: ToolDef[]) {
