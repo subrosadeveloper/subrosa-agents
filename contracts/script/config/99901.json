@@ -1,8 +1,19 @@
 {
   "chainId": 99901,
   "safe": "0x0000000000000000000000000000000000000000",
+  "safeThreshold": 2,
+  "safeOwners": [
+    "0x441a63D66F9aaC30BeA64Bd9bBEF5157db0Afe9a",
+    "0xD7E03061Edc0828851481a0b5765cB121900426F",
+    "0x27d9fD96907d84DeDB83b354531D94FE9E37088c"
+  ],
   "usdc": "0xb47c4C8F73F009CC0C0d3f92B388d13E293F0B65",
-  "payees": { "ops": "0x0000000000000000000000000000000000000000", "treasury": "0x0000000000000000000000000000000000000000", "perks": "0x0000000000000000000000000000000000000000", "burn": "0x0000000000000000000000000000000000000000" },
+  "payees": {
+    "ops": "0x628C5070Fa2BCe791f0BFB2778981bf4a72A2F0E",
+    "treasury": "0xC698aDA21BF6eD51dCE5db57F029205808Dee7C1",
+    "perks": "0x089E4AFB9aBA1FEB0653A1f20FEcf7735fF6eC3F",
+    "burn": "0x000000000000000000000000000000000000dEaD"
+  },
   "registryDelaySecs": 172800,
   "safeSingletonL2": "0x29fcB43b46531BcA003ddC8FCB67FFE91900C762",
   "safeProxyFactory": "0x4e1DCf7AD4e460CfD30791CCC4F9c8a4f820ec67",
@@ -11,5 +22,5 @@
   "allowanceHolder": "0x0000000000000000000000000000000000000000",
   "lifiDiamond": "0x0000000000000000000000000000000000000000",
   "lifiSelectors": [],
-  "_note": "Elysium mainnet. Addresses from docs/research/elysium-facts.md (USDC 3.1, Safe 1.4.1 5.1, Uniswap 6.2), code checked 2026-11-27. safe and payees are the owner items. The Uniswap adapters are deployed but not listed (D45: no oracle, vault swaps off); 0x and LI.FI are not confirmed on Elysium, so left unset."
+  "_note": "Elysium mainnet. Addresses from docs/research/elysium-facts.md (USDC 3.1, Safe 1.4.1 5.1, Uniswap 6.2), code checked 2026-11-27. safeOwners are the three Safe signers (2 of 3) and payees the router's payees. safe stays the zero address until the Safe exists: safe-signer-1 calls ProxyFactory createProxyWithNonce(safeSingletonL2, setup(safeOwners, 2, 0x0, 0x, CompatibilityFallbackHandler 0xfd0732Dc9E303f09fCEf3a7388Ad10A83459Ec99, 0x0, 0, 0x0), saltNonce 0), then safe is set to the ProxyCreation address (the mainnet-fork rehearsal gives 0x3D0c7777B8a7714Ce172955255DaFf2b3f7F445D for that call; check it has code, and deploy.sh checks its threshold and signers against this file). The Uniswap adapters are deployed but not listed (D45: no oracle, vault swaps off); 0x and LI.FI are not confirmed on Elysium, so left unset."
 }

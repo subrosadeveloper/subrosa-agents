@@ -34,6 +34,19 @@ if [ "$CHAIN" != "31337" ]; then
     if [ -z "$v" ] || [ "$(lower "$v")" = "$ZERO" ]; then die "config/$CHAIN.json: field $f is missing (owner item, docs/runbooks/deploy.md)"; fi
   done
 fi
+# On 99901 the owner Safe's signer set is part of the config: safeThreshold (2 or more) and safeOwners (that many or
+# more addresses). Checked here, before anything is staged or sent, whether or not the Safe has code yet.
+if [ "$CHAIN" = "99901" ]; then
+  WTHR="$(jget "$CFG" .safeThreshold)"
+  WN="$("$JQ" -r '.safeOwners // [] | length' "$CFG")"
+  case "$WTHR" in ''|*[!0-9]*) die "config/$CHAIN.json: field safeThreshold is missing (owner item: the Safe's threshold, 2 or more)" ;; esac
+  [ "$WTHR" -ge 2 ] || die "config/$CHAIN.json: safeThreshold is $WTHR; at least 2 is required on 99901"
+  [ "$WN" -ge 1 ] || die "config/$CHAIN.json: field safeOwners is missing (owner item: the Safe's signer addresses)"
+  for o in $("$JQ" -r '.safeOwners[]' "$CFG"); do
+    printf '%s' "$o" | grep -Eq '^0x[0-9a-fA-F]{40}$' && [ "$(lower "$o")" != "$ZERO" ] || die "config/$CHAIN.json: safeOwners holds a bad address: $o"
+  done
+  [ "$WN" -ge "$WTHR" ] || die "config/$CHAIN.json: safeThreshold $WTHR is more than the $WN safeOwners"
+fi
 # The owner must be a real Safe with the expected signers (lib.sh assert_safe). Always off a local RPC; on a local
 # chain (plain anvil or a fork) whenever the configured Safe has code there.
 if ! is_local_rpc "$RPC" || [ "$("$CAST" codesize "$SAFE" --rpc-url "$RPC" 2>/dev/null || echo 0)" != "0" ]; then
