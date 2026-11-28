@@ -70,10 +70,6 @@ export function Home() {
         <p>Withdrawing from your vault and from Hyperliquid takes one signature. Hyperliquid pays its withdrawal out on Arbitrum, so that part does not wait for the bridge. Moving funds back from Elysium to HyperEVM over the canonical bridge takes about 24 hours. Plan for that wait.</p>
       </section>
 
-      <section aria-labelledby="region">
-        <h2 id="region">Where it is available</h2>
-        <p>Not available in the United States, Canada, the United Kingdom, Switzerland, the UAE, Singapore or in sanctioned jurisdictions. If you are in a closed region, the app lets you withdraw and read your records but opens nothing new.</p>
-      </section>
     </>
   );
 }

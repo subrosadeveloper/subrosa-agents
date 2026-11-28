@@ -41,7 +41,7 @@ describe("R5 exit.partial-failure", () => {
 });
 
 describe("R6 exit.no-gates", () => {
-  it("works with the enclave down, regions closed, statements down and an unset region URL", async () => {
+  it("works with the enclave down and statements down", async () => {
     const w = await world();
     vi.unstubAllEnvs();
     vi.stubEnv("VITE_RELAYER_URL", "http://relayer.test");
@@ -54,7 +54,7 @@ describe("R6 exit.no-gates", () => {
     const steps = finals(await collect(exitAll(w.ms, opts({ deps }))));
     expect(steps.filter((s) => s.id.startsWith("revoke") || s.id.startsWith("withdraw")).every((s) => s.status === "ok")).toBe(true);
     const urls = f.mock.calls.map((c) => String(c[0]));
-    expect(urls.some((u) => u.includes("region") || u.includes("statements"))).toBe(false);
+    expect(urls.some((u) => u.includes("statements"))).toBe(false);
   });
 });
 

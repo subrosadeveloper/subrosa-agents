@@ -3,7 +3,7 @@ import { defineConfig } from "@playwright/test";
 // A random free-ish port per run; workers inherit it through the environment. Service URLs point at hosts that do not
 // exist: every one is answered by the tests' own route mocks, so nothing leaves the machine.
 const port = Number(process.env.PW_PORT ?? (process.env.PW_PORT = String(20000 + Math.floor(Math.random() * 20000))));
-export const MOCK = { enclave: "http://enclave.e2e.test", relayer: "http://relayer.e2e.test", statements: "http://statements.e2e.test", region: "http://region.e2e.test", rpc: "http://rpc.e2e.test", hl: "http://hl.e2e.test" };
+export const MOCK = { enclave: "http://enclave.e2e.test", relayer: "http://relayer.e2e.test", statements: "http://statements.e2e.test", rpc: "http://rpc.e2e.test", hl: "http://hl.e2e.test" };
 
 export default defineConfig({
   testDir: "./e2e",
@@ -18,7 +18,7 @@ export default defineConfig({
     timeout: 120_000,
     env: {
       VITE_ENCLAVE_URL: MOCK.enclave, VITE_RELAYER_URL: MOCK.relayer, VITE_STATEMENTS_URL: MOCK.statements,
-      VITE_REGION_URL: MOCK.region, VITE_RPC_URL: MOCK.rpc, VITE_HL_API: MOCK.hl, VITE_HL_NETWORK: "mainnet",
+      VITE_RPC_URL: MOCK.rpc, VITE_HL_API: MOCK.hl, VITE_HL_NETWORK: "mainnet",
     },
   },
 });

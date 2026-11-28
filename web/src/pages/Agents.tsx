@@ -1,4 +1,3 @@
-import { RegionClosed } from "../components/Layout";
 import type { AppState } from "../types";
 import { HL_AGENT_ACTIONS, HL_USER_ONLY_ACTIONS, brand } from "../sdk";
 import { useState } from "react";
@@ -7,7 +6,6 @@ import { useActions, errorText } from "../wiring/actions";
 import { SERVICE_COPY } from "../wiring/live-map";
 
 export function Agents({ state }: { state: AppState }) {
-  const closed = state.region === "closed";
   const act = useActions();
   const [msg, setMsg] = useState<string | null>(null);
   const approve = () => () => { setMsg(null); act?.approve("hl", 0).catch((e) => setMsg(errorText(e))); };
@@ -23,7 +21,6 @@ export function Agents({ state }: { state: AppState }) {
   return (
     <>
       <h1>Approve agent keys</h1>
-      {closed && <RegionClosed />}
       <p>Each key lasts {brand.agentKeyDays.hyperliquid} days, then stops working. You can revoke it any time from Exit.</p>
       {msg && <p role="alert" className="err">{msg}</p>}
       {(state.service === "full" || state.service === "busy") && <p role="status" className="err">{SERVICE_COPY[state.service]}</p>}
@@ -44,10 +41,10 @@ export function Agents({ state }: { state: AppState }) {
                 : "No key approved yet. A new key will expire 30 days after you approve it."}
             </p>
             {renew
-              ? <button className="btn" disabled={closed} onClick={approve()}>Approve a new key</button>
+              ? <button className="btn" onClick={approve()}>Approve a new key</button>
               : approved
                 ? <p className="muted">A key is active. Approve a new one after it expires.</p>
-                : <button className="btn" disabled={closed} onClick={approve()}>Approve key</button>}
+                : <button className="btn" onClick={approve()}>Approve key</button>}
           </article>
         );
       })}

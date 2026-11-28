@@ -75,8 +75,8 @@ test("exit shows the sign again message when the relayer says resign_needed", as
   await expect(page.getByText(/Withdraw USDC from vault .*: done/)).toBeVisible();
 });
 
-test("exit works with the enclave and the region service down", async ({ page }) => {
-  const world = await mockWorld(page, { down: ["enclave", "region", "statements", "hl"] });
+test("exit works with the enclave down", async ({ page }) => {
+  const world = await mockWorld(page, { down: ["enclave", "statements", "hl"] });
   await connectAndDerive(page);
   await runExit(page);
   await expect(page.getByText(/Stop the agent on vault .*: done/)).toBeVisible();
@@ -85,10 +85,10 @@ test("exit works with the enclave and the region service down", async ({ page })
   expect(world.seen.some((s) => s.url.includes("enclave.e2e.test"))).toBe(true); // it tried, and the exit did not wait
 });
 
-test("RC20 exit completes with region closed: connect and derive are never gated", async ({ page }) => {
-  const world = await mockWorld(page, { regionAllowed: false });
+test("D67 connect shows no region notice, and connect, derive and exit complete", async ({ page }) => {
+  const world = await mockWorld(page);
   await page.goto("/connect");
-  await expect(page.getByText(/Not available in your region/).first()).toBeVisible();
+  await expect(page.getByText(/region/i)).toHaveCount(0);
   await connectAndDerive(page);
   await runExit(page);
   await expect(page.getByText(/Stop the agent on vault .*: done/)).toBeVisible();

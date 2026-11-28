@@ -1,7 +1,7 @@
 // Service URLs come from VITE_* env, validated on use. None of these URLs ever carries a key or the wallet address.
-export interface Api { enclave: string; relayer: string; statements: string; region: string }
+export interface Api { enclave: string; relayer: string; statements: string }
 
-const NAMES = { enclave: "VITE_ENCLAVE_URL", relayer: "VITE_RELAYER_URL", statements: "VITE_STATEMENTS_URL", region: "VITE_REGION_URL" } as const;
+const NAMES = { enclave: "VITE_ENCLAVE_URL", relayer: "VITE_RELAYER_URL", statements: "VITE_STATEMENTS_URL" } as const;
 
 function clean(name: string, v: unknown): string {
   if (typeof v !== "string" || !v) throw new Error(`${name} is not set`);
@@ -16,7 +16,7 @@ export function api(): Api {
   const e = import.meta.env as Record<string, unknown>;
   return {
     enclave: clean(NAMES.enclave, e[NAMES.enclave]), relayer: clean(NAMES.relayer, e[NAMES.relayer]),
-    statements: clean(NAMES.statements, e[NAMES.statements]), region: clean(NAMES.region, e[NAMES.region]),
+    statements: clean(NAMES.statements, e[NAMES.statements]),
   };
 }
 

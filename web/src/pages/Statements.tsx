@@ -10,7 +10,7 @@ export function Statements({ state }: { state: AppState }) {
   return (
     <>
       <h1>Statements</h1>
-      <p>One statement per day. They are encrypted to you and decrypted in this browser. This page works in every region.</p>
+      <p>One statement per day. They are encrypted to you and decrypted in this browser.</p>
       {state.statements.length === 0 && <p className="muted">No statements yet.</p>}
       <ul className="list">
         {state.statements.map((s) => (

@@ -1,4 +1,4 @@
-// Live wiring: builds the AppState the 14a pages render from the chain, the enclave, the relayer, the region service and
+// Live wiring: builds the AppState the 14a pages render from the chain, the enclave, the relayer and
 // the statements service, and provides the actions. Every read is optional: when a service is down the page shows what
 // it can, and the exit never waits on any of them.
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -19,9 +19,7 @@ import { ACCOUNT_SALT, openPolicy, openVault, predictedVault } from "./vault";
 import { getWallet, injectedWallet, setWallet, subscribeWallet } from "./wallet";
 import { useSyncExternalStore } from "react";
 
-// region starts closed: an unknown region is closed for new risk (R2). Only an explicit {allowed: true} opens it. The
-// exit, statements and status never read it.
-const EMPTY: AppState = { nowMs: Date.now(), wallet: { connected: false }, region: "closed", relayer: "up", killSwitch: false, accounts: [], keys: [], statements: [], positions: [], mandate: null, nextRun: null, exitSteps: [] };
+const EMPTY: AppState = { nowMs: Date.now(), wallet: { connected: false }, relayer: "up", killSwitch: false, accounts: [], keys: [], statements: [], positions: [], mandate: null, nextRun: null, exitSteps: [] };
 
 async function getJson<T>(url: string): Promise<T | null> {
   try { const r = await fetch(url, { credentials: "omit", referrerPolicy: "no-referrer" }); return r.ok ? ((await r.json()) as T) : null; } catch { return null; }
@@ -43,16 +41,13 @@ export function LiveProvider({ children, render }: { children?: ReactNode; rende
     chainRef.current = chainId;
     const next: AppState = { ...EMPTY, nowMs: Date.now(), wallet: wallet ? { connected: true, address: wallet.address } : { connected: false } };
     // services: each one optional, none can fail the page
-    let regionUrl = "", relayerUrl = "", statementsUrl = "";
-    try { regionUrl = service("region"); } catch { /* unset */ }
+    let relayerUrl = "", statementsUrl = "";
     try { relayerUrl = service("relayer"); } catch { /* unset */ }
     try { statementsUrl = service("statements"); } catch { /* unset */ }
-    const [region, health, latest] = await Promise.all([
-      regionUrl ? getJson<{ allowed: boolean }>(`${regionUrl}/v1/region`) : null,
+    const [health, latest] = await Promise.all([
       relayerUrl ? getJson<{ ok: boolean }>(`${relayerUrl}/v1/health`) : null,
       statementsUrl ? getJson<{ epoch: number }>(`${statementsUrl}/v1/epochs/latest`) : null,
     ]);
-    next.region = region?.allowed === true ? "open" : "closed";
     next.relayer = relayerUrl && !health ? "down" : "up";
     if (latest?.epoch) {
       next.statements = statementRows(latest.epoch, checked.current);

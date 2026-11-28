@@ -23,7 +23,7 @@ function page(path: string, state: AppState, actions: Partial<Actions>) {
 }
 const MASTER = "0x00000000000000000000000000000000000b0b01", PREDICTED = "0x00000000000000000000000000000000000a11ce";
 const unopened = (balances: { token: string; amount: string }[]): AppState => ({
-  ...mocks.newUser, region: "open",
+  ...mocks.newUser,
   accounts: [{ index: 0, label: "Account 1", master: MASTER, vault: PREDICTED, opened: false, balances }],
 });
 
@@ -71,7 +71,7 @@ describe("todo 29 gap 2: open a vault", () => {
 describe("todo 29 gap 5: buttons with no handler", () => {
   it("Mandate: Save mandate saves the limits", () => {
     const saveLimits = vi.fn(async () => {});
-    page("/mandate", { ...mocks.connected, region: "open" }, { saveLimits });
+    page("/mandate", mocks.connected, { saveLimits });
     fireEvent.click(screen.getByRole("button", { name: "Save mandate" }));
     expect(saveLimits).toHaveBeenCalledWith(500, 5000);
   });

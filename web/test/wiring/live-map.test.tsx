@@ -53,7 +53,7 @@ describe("todo 29 gap 1: a new agent key appears", () => {
   it("a key within the warning window is offered for renewal", () => {
     const keys = keysFromStatus(0, [{ venue: "hl-tradexyz", state: "active", validUntilMs: NOW + DAY, expiresSoon: true }]);
     const approve = vi.fn(async () => {});
-    page("/agents", { ...mocks.connected, region: "open", keys }, { approve });
+    page("/agents", { ...mocks.connected, keys }, { approve });
     fireEvent.click(screen.getByRole("button", { name: "Approve a new key" }));
     expect(approve).toHaveBeenCalledWith("hl", 0);
   });

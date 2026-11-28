@@ -142,7 +142,7 @@ test("05-brake-and-exit", async ({ browser }) => {
   await c.begin();
   await c.caption("1,000 USDC in the vault. Time to leave.", 2000);
   await c.click(c.page.getByRole("link", { name: "Exit and revoke" }).first());
-  await c.caption("Exit works in every region and every state.", 1800);
+  await c.caption("Exit works in every state.", 1800);
   await c.type(c.page.getByLabel("Send everything to this address"), user.address);
   await c.caption("Check every character of the address.", 1400);
   await c.click(c.page.getByLabel("This is my address, and I checked it."), 600);

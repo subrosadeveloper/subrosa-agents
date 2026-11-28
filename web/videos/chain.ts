@@ -83,7 +83,7 @@ export async function openVaultViaRelayer(user: PrivateKeyAccount): Promise<Addr
   const deadline = now + 3600n;
   const sig = await m.account.signTypedData(openTypedData(FACTORY, 31337, m.address, salt, policy, nonce, deadline) as never);
   const body = JSON.stringify({ kind: "open", args: { owner: m.address, salt, deadline, policy }, sig }, (_k, v) => (typeof v === "bigint" ? v.toString() : v));
-  const r = await fetch(`${RELAYER}/v1/relay`, { method: "POST", headers: { "content-type": "application/json", "cf-ipcountry": "DE" }, body });
+  const r = await fetch(`${RELAYER}/v1/relay`, { method: "POST", headers: { "content-type": "application/json" }, body });
   const j = (await r.json()) as { id?: string; state?: string; code?: string };
   if (!r.ok) throw new Error(`relayer refused the open: ${j.code}`);
   for (let i = 0; i < 60 && j.state !== "mined"; i++) {

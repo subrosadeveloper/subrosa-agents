@@ -28,7 +28,6 @@ export function setup(chainId = 31337) {
   vi.stubEnv("VITE_ENCLAVE_URL", "http://enclave.test");
   vi.stubEnv("VITE_RELAYER_URL", "http://relayer.test");
   vi.stubEnv("VITE_STATEMENTS_URL", "http://statements.test");
-  vi.stubEnv("VITE_REGION_URL", "http://region.test");
   vi.stubEnv("VITE_RPC_URL", "http://rpc.test");
   return f;
 }

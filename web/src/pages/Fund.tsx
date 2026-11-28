@@ -1,10 +1,8 @@
 import { useMemo, useState } from "react";
-import { RegionClosed } from "../components/Layout";
 import type { AppState } from "../types";
 import { suggestAmounts } from "../funding";
 
 export function Fund({ state }: { state: AppState }) {
-  const closed = state.region === "closed";
   const [target, setTarget] = useState("1000");
   const [seed, setSeed] = useState(1);
   const [lessPrivate, setLessPrivate] = useState(false);
@@ -18,7 +16,6 @@ export function Fund({ state }: { state: AppState }) {
   return (
     <>
       <h1>Funding guide</h1>
-      {closed && <RegionClosed />}
       <p>Moving money in is where most traces are left. Each strategy account is a fresh address derived from your signature, so fund that fresh address, never your main wallet. This page never asks for a private key and never shows your signature.</p>
 
       <section aria-labelledby="path">

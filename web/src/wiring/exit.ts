@@ -1,6 +1,6 @@
 // One-click exit (R5, R6, R7). Order: (1) revokeBySig for every vault, (2) withdrawBySig of every token balance to the
 // address the user typed, (3) venue close and withdrawals signed by the master, (4) venue key revokes. Each step is
-// independent: a failure is reported and the next step still runs. Nothing here reads the region API, the enclave's
+// independent: a failure is reported and the next step still runs. Nothing here reads the enclave's
 // state, the statements API or the kill switch to decide anything; the exit needs the chain, the master keys, and
 // either the relayer or the user's own wallet. One best-effort call is left out when it could only be refused: the
 // vault revoke when the chain shows no agent and no HyperCore account on the vault (nothing to stop). A read that
@@ -204,7 +204,7 @@ export async function* exitAll(ms: Master[], opts: ExitOpts): AsyncGenerator<Exi
     // Any relayer refusal, failure or timeout offers "send it myself": the user's own wallet is always a way out, and
     // an exit the relayer accepted but never mined must not leave the user waiting on our service.
     // r2-r2_web_exit-02: every relayer call is bounded in time, and every relayer-wide failure
-    // (unreachable, hung, 5xx, busy, region, unmined, or a "self-submit" hint) marks it stalled: later steps do not wait
+    // (unreachable, hung, 5xx, busy, unmined, or a "self-submit" hint) marks it stalled: later steps do not wait
     // on it again and go straight to "send it myself".
     if (opts.signal?.aborted) return { ok: false, detail: "Stopped.", canSelf: true };
     if (stalled) return { ok: false, detail: "The relayer did not send an earlier step. Send this one yourself.", canSelf: true };

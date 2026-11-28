@@ -13,7 +13,6 @@ export interface ExitStep { id: string; group: "vault" | "venue" | "revoke"; lab
 export interface AppState {
   nowMs: number;
   wallet: { connected: boolean; address?: string };
-  region: "open" | "closed";
   relayer: "up" | "down";
   killSwitch: boolean;
   accounts: Account[];

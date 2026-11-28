@@ -5,7 +5,7 @@
 #     --only REGEX   record only the clips whose name matches (e.g. 03-approve)
 #     --fresh-fork   make a new copy of mainnet first (default: reuse the saved one in ~/.subrosa/videos)
 #     --out DIR      where the mp4s go (default: <Subrosa>/docs/videos, outside the repo)
-#   Ports: VIDEO_RPC_PORT (anvil, default 19090) and VIDEO_PORT_BASE (relayer, enclave, region, stubs, web from
+#   Ports: VIDEO_RPC_PORT (anvil, default 19090) and VIDEO_PORT_BASE (relayer, enclave, stubs, web from
 #   there up, default 19100); each is the first free port from that number.
 # The copy: app/scripts/fork/run.sh forks Elysium 99901 at the latest block (chain id 31337), deploys and lists everything and runs
 # every step; its anvil saves its own accounts (our contracts and actors) on exit. Each recording forks 99901 again at the
@@ -73,11 +73,11 @@ REGA="$("$JQ" -r '.addresses.AgentRegistry' "$SAVED/deployments.json")"
 FACTORY="$("$JQ" -r '."31337".addresses.AgentVaultFactory' "$RUN/contracts.json")"
 
 # 2) the web app: the production build with the fork profile, served by vite preview
-P_REL="$(free_port "${VIDEO_PORT_BASE:-19100}")"; P_ENC="$(free_port $((P_REL + 1)))"; P_REG="$(free_port $((P_ENC + 1)))"
-P_STUB="$(free_port $((P_REG + 1)))"; P_WEB="$(free_port $((P_STUB + 1)))"
+P_REL="$(free_port "${VIDEO_PORT_BASE:-19100}")"; P_ENC="$(free_port $((P_REL + 1)))"
+P_STUB="$(free_port $((P_ENC + 1)))"; P_WEB="$(free_port $((P_STUB + 1)))"
 H=http://127.0.0.1
 ( cd "$ROOT/web" && VIDEO_CONTRACTS="$RUN/contracts.json" VITE_ENCLAVE_URL="$H:$P_ENC" VITE_RELAYER_URL="$H:$P_REL" \
-    VITE_STATEMENTS_URL="$H:$P_STUB/statements" VITE_REGION_URL="$H:$P_REG" VITE_RPC_URL="$RPC" VITE_HL_API="$H:$P_STUB/hl" \
+    VITE_STATEMENTS_URL="$H:$P_STUB/statements" VITE_RPC_URL="$RPC" VITE_HL_API="$H:$P_STUB/hl" \
     VITE_HL_NETWORK=testnet "$BUN" x vite build --config videos/vite.config.ts --outDir "$RUN/dist" --emptyOutDir ) \
   > "$RUN/logs/build.log" 2>&1 || { tail -20 "$RUN/logs/build.log"; die "web build failed"; }
 ( cd "$ROOT/web" && VIDEO_CONTRACTS="$RUN/contracts.json" exec /usr/bin/env node node_modules/vite/bin/vite.js preview --config videos/vite.config.ts --outDir "$RUN/dist" --host 127.0.0.1 --port "$P_WEB" --strictPort ) \
@@ -99,16 +99,13 @@ pass() { # pass <desktop|phone>
   "$CAST" rpc anvil_setBalance "$relayer_addr" 0x8ac7230489e80000 --rpc-url "$RPC" >/dev/null
   VIDEO_WEB_ORIGIN="$H:$P_WEB" "$BUN" "$HERE/enclave.ts" "$P_ENC" "$RUN/enclave" > "$RUN/logs/enclave-$kind.log" 2>&1 &
   PIDS="$PIDS $!"
-  ( cd "$ROOT/app" && REGION_PORT="$P_REG" REGION_HOST=127.0.0.1 REGION_CORS_ORIGINS="$H:$P_WEB" REGION_MODE=header REGION_TRUSTED_PROXIES=127.0.0.1,::1,::ffff:127.0.0.1 \
-      REGION_COUNTRY_HEADER=CF-IPCountry exec "$BUN" src/bin/region.ts ) > "$RUN/logs/region-$kind.log" 2>&1 &
-  PIDS="$PIDS $!"
   "$BUN" "$HERE/stubs.ts" "$P_STUB" "$RUN/state" > "$RUN/logs/stubs-$kind.log" 2>&1 &
   PIDS="$PIDS $!"
-  wait_http "$H:$P_REL/v1/health" relayer; wait_http "$H:$P_ENC/" enclave; wait_http "$H:$P_REG/" region; wait_http "$H:$P_STUB/" stubs
+  wait_http "$H:$P_REL/v1/health" relayer; wait_http "$H:$P_ENC/" enclave; wait_http "$H:$P_STUB/" stubs
   echo "pass $kind: recording"
   ( cd "$ROOT/web" && VIDEO_BASE_URL="$H:$P_WEB" VIDEO_RPC="$RPC" VIDEO_CONTRACTS="$RUN/contracts.json" VIDEO_RAW_DIR="$RAW" \
       VIDEO_RELAYER_URL="$H:$P_REL" VIDEO_STATE_DIR="$RUN/state" VIDEO_BOOK="$BOOK" \
-      VIDEO_SERVICE_ORIGINS="$H:$P_ENC,$H:$P_REL,$H:$P_REG" VIDEO_ONLY="$ONLY" \
+      VIDEO_ONLY="$ONLY" \
       "$BUN" x playwright test --config videos/playwright.config.ts --project "$kind" ) 2>&1 | tee "$RUN/logs/playwright-$kind.log" | grep -E "passed|failed|Error|✘" || true
   stop_pids
 }

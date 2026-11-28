@@ -6,7 +6,6 @@ const DAY = 86_400_000;
 const base: AppState = {
   nowMs: NOW,
   wallet: { connected: true, address: "0x1111111111111111111111111111111111111111" },
-  region: "open",
   relayer: "up",
   killSwitch: false,
   accounts: [
@@ -39,7 +38,6 @@ export const mocks: Record<string, AppState> = {
   connected: base,
   disconnected: { ...base, wallet: { connected: false }, accounts: [], keys: [], positions: [], mandate: null, nextRun: null, exitSteps: [] },
   newUser: { ...base, accounts: [], keys: [], positions: [], mandate: null, nextRun: null, exitSteps: [] },
-  regionClosed: { ...base, region: "closed" },
   relayerDown: { ...base, relayer: "down" },
   killOn: { ...base, killSwitch: true },
   expiredKey: { ...base, keys: [{ ...base.keys[0], expiresAtMs: NOW - 2 * DAY, status: "expired" }] },

@@ -53,8 +53,8 @@ for key, m in sorted(marks.items()):
 
 with open(os.path.join(OUT, "README.md"), "w") as f:
     f.write("# Subrosa demo videos\n\nRecorded by `app/scripts/videos/record.sh` (backend repo): the real web app, production build, against a local\n"
-            "copy of Elysium (anvil fork, chain id 31337) with the real deployment scripts, the real relayer, region\n"
-            "service and enclave API. Test wallet made for the run, no real funds, nothing sent to any real network.\n\n"
+            "copy of Elysium (anvil fork, chain id 31337) with the real deployment scripts, the real relayer and\n"
+            "the enclave API. Test wallet made for the run, no real funds, nothing sent to any real network.\n\n"
             "| Clip | Length | What it shows |\n|---|---|---|\n")
     for kind, name, d, g, title, shows in rows:
         f.write(f"| {kind}/{name}-{kind}.mp4 | {d:.0f} s | {title}: {shows} |\n")

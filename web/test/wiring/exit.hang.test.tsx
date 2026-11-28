@@ -55,7 +55,7 @@ describe("r2 web_exit-02 a hanging relayer never holds the exit", () => {
 
 const ADDR = "0x00000000000000000000000000000000000dead1";
 function page(actions: Partial<Actions>, relayer: "up" | "down" = "up") {
-  return render(<MemoryRouter initialEntries={["/exit"]}><ActionsContext.Provider value={actions as Actions}><App state={{ ...mocks.relayerDown, relayer, region: "closed", killSwitch: true }} /></ActionsContext.Provider></MemoryRouter>);
+  return render(<MemoryRouter initialEntries={["/exit"]}><ActionsContext.Provider value={actions as Actions}><App state={{ ...mocks.relayerDown, relayer, killSwitch: true }} /></ActionsContext.Provider></MemoryRouter>);
 }
 const confirm = () => {
   fireEvent.change(screen.getByLabelText(/Send everything to this address/), { target: { value: ADDR } });

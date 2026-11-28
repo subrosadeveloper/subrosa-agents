@@ -8,7 +8,6 @@ export function Accounts({ state }: { state: AppState }) {
   const act = useActions();
   const [msg, setMsg] = useState<{ text: string; err: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
-  const closed = state.region === "closed";
   const open = (i: number, selfSubmit: boolean) => () => {
     setMsg(null); setBusy(true);
     act?.openVault(i, selfSubmit).then(() => setMsg({ text: "The vault is open.", err: false }), (e) => setMsg({ text: errorText(e), err: true })).finally(() => setBusy(false));
@@ -32,8 +31,8 @@ export function Accounts({ state }: { state: AppState }) {
               <h3 id={`open-${a.index}`}>Open the vault</h3>
               <p>This vault is not open yet. Its address is fixed by your account, so you can deposit to it before it opens (see Funding). Once it holds funds, the relayer opens it and pays the gas. You can also open it now and pay the gas from your wallet.</p>
               <p className="row">
-                <button className="btn" disabled={closed || busy || a.balances.length === 0} onClick={open(a.index, false)}>Open with the relayer</button>
-                <button className="btn secondary" disabled={closed || busy} onClick={open(a.index, true)}>Open and pay the gas myself</button>
+                <button className="btn" disabled={busy || a.balances.length === 0} onClick={open(a.index, false)}>Open with the relayer</button>
+                <button className="btn secondary" disabled={busy} onClick={open(a.index, true)}>Open and pay the gas myself</button>
               </p>
               {a.balances.length === 0 && <p className="muted">The relayer opens a vault only after a deposit arrives.</p>}
             </section>
