@@ -135,7 +135,21 @@ else
     export SUBROSA_CONFIG_DIR="$WORK/config" SUBROSA_LISTINGS_DIR="$WORK/listings"
     CONFIG_DIR="$SUBROSA_CONFIG_DIR"; LISTINGS_DIR="$SUBROSA_LISTINGS_DIR"
     mkdir -p "$CONFIG_DIR" "$LISTINGS_DIR"
-    SAFE="$(new_actor)"; DEP="$(new_actor)"
+    # a real Safe 1.4.1 proxy (2 of the config's safeOwners, the 1.4.1 fallback handler) made through the configured
+    # ProxyFactory on the fork, so deploy.sh's Safe checks (codehash, singleton, no module or guard, threshold, signer
+    # set) run as they will on the real chain. Its calls here are impersonated, so no signer key is used.
+    C99="$ROOT/contracts/script/config/99901.json"; DEP="$(new_actor)"; S_MAKER="$(new_actor)"
+    S_OWN="$("$JQ" -r '.safeOwners | join(",")' "$C99")"
+    S_INIT="$("$CAST" calldata 'setup(address[],uint256,address,bytes,address,address,uint256,address)' "[$S_OWN]" \
+      "$("$JQ" -r .safeThreshold "$C99")" "$ZERO" 0x 0xfd0732Dc9E303f09fCEf3a7388Ad10A83459Ec99 "$ZERO" 0 "$ZERO")"
+    S_ARGS="$("$JQ" -r .safeSingletonL2 "$C99") $S_INIT $((RANDOM * 32768 + RANDOM))"
+    S_FAC="$("$JQ" -r .safeProxyFactory "$C99")"
+    # shellcheck disable=SC2086 # three plain words: singleton, init data, salt
+    SAFE="$("$CAST" call "$S_FAC" 'createProxyWithNonce(address,bytes,uint256)(address)' $S_ARGS --from "$S_MAKER" --rpc-url "$RPC")" || fail "Safe address"
+    # shellcheck disable=SC2086
+    "$CAST" send --unlocked --from "$S_MAKER" --rpc-url "$RPC" "$S_FAC" 'createProxyWithNonce(address,bytes,uint256)' $S_ARGS >/dev/null || fail "Safe creation"
+    [ "$("$CAST" codesize "$SAFE" --rpc-url "$RPC")" != 0 ] || fail "no Safe code at $SAFE"
+    impersonate "$SAFE"
     "$JQ" --arg s "$SAFE" --arg o "$(new_actor)" --arg t "$(new_actor)" --arg p "$(new_actor)" \
       '.safe=$s | .payees={ops:$o,treasury:$t,perks:$p,burn:"0x000000000000000000000000000000000000dEaD"}' \
       "$ROOT/contracts/script/config/99901.json" > "$CONFIG_DIR/99901.json"
@@ -143,6 +157,8 @@ else
       "$ROOT/contracts/script/listings/99901.json" > "$LISTINGS_DIR/99901.json"
     SUBROSA_ALLOW_DIRTY=1 SUBROSA_SENDER="$DEP" arm /bin/bash "$ROOT/scripts/deploy/deploy.sh" 99901 "$RPC" > "$LOGD/deploy.log" 2>&1 \
       || fail "deploy.sh 99901: $(tail -1 "$LOGD/deploy.log")"
+    grep -qF "safe: $SAFE is a Safe, 2 of 3 signers" "$LOGD/deploy.log" || fail "deploy.sh 99901 did not run its Safe checks"
+    ok "owner Safe $SAFE is a real Safe 1.4.1 on the fork; deploy.sh checked it (2 of 3 signers, no module, no guard)"
   else
     SAFE="$(jget "$CONFIG_DIR/31337.json" .safe)"
     /bin/bash "$ROOT/scripts/deploy/deploy.sh" 31337 "$RPC" > "$LOGD/deploy.log" 2>&1 || fail "deploy.sh: $(tail -1 "$LOGD/deploy.log")"
