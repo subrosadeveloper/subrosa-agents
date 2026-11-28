@@ -2,13 +2,17 @@
 // address the user typed, (3) venue close and withdrawals signed by the master, (4) venue key revokes. Each step is
 // independent: a failure is reported and the next step still runs. Nothing here reads the region API, the enclave's
 // state, the statements API or the kill switch to decide anything; the exit needs the chain, the master keys, and
-// either the relayer or the user's own wallet.
+// either the relayer or the user's own wallet. Two best-effort calls are left out when they could only be refused:
+// the vault revoke when the chain shows no agent and no HyperCore account on the vault (nothing to stop), and the
+// reduce-only ask when the enclave already told this browser the account has no seat (seats.ts). Any read that
+// fails sends the call as before; neither touches a withdrawal.
 import { isAddress, type Address, type Hex } from "viem";
 import { revokeTypedData, withdrawTypedData } from "../../../sdk/src/vault";
 import { withdraw3TypedData } from "../../../sdk/src/venues/hyperliquid";
 import { HL_DEX_NAME, HL_EXIT_DEXES, HL_SPOT_USDC_TOKEN, exitDexes, parseHlState, parsePerpDexs, parseSpot, sendAssetTypedData, usdClassTransferTypedData, usdUnits, type HlDexState, type SpotBalance } from "./exit-hl";
 import { ChainMismatch, contractsFor, tokensFor } from "./contracts";
-import { callData, ownerNonce, publicClient, tokenBalance, vaultsOf } from "./factory";
+import { callData, ownerNonce, publicClient, tokenBalance, vaultAgent, vaultsOf } from "./factory";
+import { seatState, type SeatState } from "./seats";
 import { hlApi, hlMainnet } from "./env";
 import { relay, track, type RelayResult } from "./relayer";
 import { enclaveCall } from "./auth";
@@ -29,6 +33,10 @@ export interface ExitDeps {
   receipt(chainId: number, hash: Hex): Promise<"success" | "reverted">;
   /** Best effort: ask the enclave to stop opening risk. Exit proceeds whatever this does. */
   reduceOnly(m: Master): Promise<void>;
+  /** What the enclave last told this browser about the master's seat ("none": reduce-only would be refused). */
+  seat(m: Master): SeatState;
+  /** The vault's agent and HyperCore account on chain. Throws when they cannot be read (the revoke is then sent). */
+  vaultAgent(chainId: number, vault: Address): Promise<{ agent: Address; hlAccount: Address }>;
   /** ER-1: one Hyperliquid dex of the account ("" = main, "xyz" = trade.xyz, "mkts" = Markets by Kinetiq). Throws when it cannot be read. */
   hlState(master: Address, dex: string): Promise<HlDexState>;
   /** Moves USDC from a HIP-3 dex to the main dex. Signed by the master; the destination is the master itself. */
@@ -83,6 +91,7 @@ async function venueJson(url: string, init: RequestInit): Promise<{ ok: boolean;
     return { ok: r.ok, j: await r.json().catch(() => { if (ac.signal.aborted) throw new Error("venue unreachable"); return {}; }) };
   } catch { throw new Error("venue unreachable"); } finally { clearTimeout(t); }
 }
+const ZERO = "0x0000000000000000000000000000000000000000";
 const short = (a: string) => `${a.slice(0, 6)}...${a.slice(-4)}`;
 /** wei -> "5" / "0.25" HYPE (18 decimals, trailing zeros dropped). */
 const hype = (w: bigint) => { const f = (w % 10n ** 18n).toString().padStart(18, "0").replace(/0+$/, ""); return `${w / 10n ** 18n}${f ? `.${f}` : ""}`; };
@@ -105,6 +114,8 @@ const defaults: ExitDeps = {
       new Promise((_r, rej) => setTimeout(() => rej(new Error("timeout")), 5000)),
     ]);
   },
+  seat: (m) => seatState(m),
+  async vaultAgent(_chainId, vault) { return vaultAgent(vault); },
   async hlState(master, dex) {
     const r = await venueJson(`${hlApi()}/info`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ type: "clearinghouseState", user: master, ...(dex ? { dex } : {}) }), credentials: "omit" });
     if (!r.ok) throw new Error("venue unreachable");
@@ -221,6 +232,9 @@ export async function* exitAll(ms: Master[], opts: ExitOpts): AsyncGenerator<Exi
   // (1) revokeBySig for every vault
   for (const { m, vault } of found) {
     const id = `revoke:${vault}`, label = `Stop the agent on vault ${short(vault)}`;
+    let empty = false; // the chain says there is nothing to stop; unreadable means send the revoke anyway
+    try { const v = await d.vaultAgent(ch, vault); empty = v.agent.toLowerCase() === ZERO && v.hlAccount.toLowerCase() === ZERO; } catch { /* send it */ }
+    if (empty) { yield { id, group: "vault", label, status: "skipped", detail: "This vault has no agent key. Nothing to stop." }; continue; }
     yield { id, group: "vault", label, status: "running" };
     try {
       const nonce = await nonceFor(m.address), dl = deadline();
@@ -262,7 +276,10 @@ export async function* exitAll(ms: Master[], opts: ExitOpts): AsyncGenerator<Exi
   // (3) venue close and withdrawals, signed by the master
   for (const m of ms) {
     const idc = `close:${m.address}`, lc = `Ask the agent to close positions only (account ${m.index + 1})`;
-    try { await d.reduceOnly(m); yield { id: idc, group: "venue", label: lc, status: "ok" }; }
+    let noSeat = false;
+    try { noSeat = d.seat(m) === "none"; } catch { /* ask anyway */ }
+    if (noSeat) yield { id: idc, group: "venue", label: lc, status: "skipped", detail: "This account has no agent seat, so there is nothing to stop." };
+    else try { await d.reduceOnly(m); yield { id: idc, group: "venue", label: lc, status: "ok" }; }
     catch { yield { id: idc, group: "venue", label: lc, status: "skipped", detail: "The agent service did not answer. Your withdrawal does not depend on it." }; }
     yield* hlSteps(d, m, opts.destination);
   }

@@ -65,6 +65,20 @@ export async function vaultsOf(chainId: number, owner: Address): Promise<Address
   return [...st.vaults];
 }
 
+const VAULT_READS = parseAbi([
+  "function policy() view returns (address agent, uint64 agentUntil, uint64 dayCapUsd6, uint64 maxTradeUsd6, uint16 maxSlippageBps)",
+  "function hlAccount() view returns (address)",
+]);
+/** The vault's agent and HyperCore account as the chain has them now. Throws when they cannot be read. */
+export async function vaultAgent(vault: Address): Promise<{ agent: Address; hlAccount: Address }> {
+  const c = publicClient();
+  const [p, hl] = await Promise.all([
+    c.readContract({ address: vault, abi: VAULT_READS, functionName: "policy" }),
+    c.readContract({ address: vault, abi: VAULT_READS, functionName: "hlAccount" }),
+  ]);
+  return { agent: p[0], hlAccount: hl };
+}
+
 export async function tokenBalance(token: Address, vault: Address): Promise<bigint> {
   return (await publicClient().readContract({ address: token, abi: ERC20, functionName: "balanceOf", args: [vault] })) as bigint;
 }
