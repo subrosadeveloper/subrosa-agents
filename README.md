@@ -24,8 +24,7 @@ site/        Landing site (Next.js static export)
 
 Reference documents: [SECURITY.md](SECURITY.md) (keys, roles, accepted risks), [contracts/INVARIANTS.md](contracts/INVARIANTS.md)
 (each invariant and its test), [contracts/AUDIT-SCOPE.md](contracts/AUDIT-SCOPE.md) (files for a reviewer),
-[contracts/RUNBOOK-TIMELOCK.md](contracts/RUNBOOK-TIMELOCK.md) (queued changes and pauses),
-[contracts/PAUSE-LEDGER.md](contracts/PAUSE-LEDGER.md) (append-only pause record),
+[contracts/PAUSE-LEDGER.md](contracts/PAUSE-LEDGER.md) (append-only pause record; the timelock steps are linked from SECURITY.md),
 [contracts/THIRD_PARTY.md](contracts/THIRD_PARTY.md) (provenance of helper code), [CHANGELOG.md](CHANGELOG.md).
 
 ### Contracts (`contracts/src`)
