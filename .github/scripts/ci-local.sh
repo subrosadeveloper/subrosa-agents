@@ -50,6 +50,8 @@ step site-build     site      sh -c 'npm ci --ignore-scripts --no-audit --no-fun
 step slither-exceptions . /bin/bash .github/scripts/check-slither-exceptions.sh
 step slither        contracts slither . --filter-paths "test/|src/mocks/|script/" --fail-high
 step semgrep        .         /bin/bash .github/scripts/semgrep.sh
+# both Vercel projects: pinned commands, pre-launch noindex on the app, ignoreCommand proved in full and shallow clones
+step vercel-json    .         python3 -I .github/scripts/vercel/test_vercel_json.py
 step sync-test      .         python3 -I .github/scripts/sync/test_sync_public.py
 # the launch-day token bot: fake Bot API, local anvil (chain id 99901) with mock tokens, throwaway repos and key
 step token-ca-test  .         python3 -I app/scripts/token-ca/test/test_token_ca.py

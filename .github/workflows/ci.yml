@@ -148,6 +148,8 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
       # Exact pins that match the lockfile, and the 7-day release-age rule in site/.npmrc.
       - run: bash .github/scripts/check-site-deps.sh
+      # site/ and web/ vercel.json: pinned commands, noindex header, ignoreCommand proved in a shallow clone.
+      - run: python3 -I .github/scripts/vercel/test_vercel_json.py
 
   slither:
     runs-on: ubuntu-latest
