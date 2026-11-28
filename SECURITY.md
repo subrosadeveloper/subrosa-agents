@@ -23,6 +23,15 @@ contract, the steps to reproduce and the impact. We will acknowledge the report 
 
 - The owner's wallet is the root of trust. It derives the accounts and can approve, revoke and withdraw.
 - Agent keys are trade-only on every venue. Any change that could gate or delay the owner's exit is treated as a bug.
+- The public MCP server for AI agents (`app/src/mcp/`, `https://mcp.subrosa-agents.com/mcp`) holds no key and is not on
+  the exit path. It is unauthenticated and open to any origin, so it gives a caller nothing a plain RPC client would not
+  have: chain reads (a vault's policy and balances, receipt-board roots) and UNSIGNED transactions that only the vault
+  owner's wallet can sign. It refuses to start with any key, keystore, password, mnemonic or secret variable or any
+  64-hex value. Limits: 60 tool calls a minute per IPv4 address or IPv6 /64, 240 per IPv6 /48, 32 tool calls in flight,
+  32 upstream RPC requests per call, 5 tokens per `sbr_vault`, 64 KB per request, 20 messages per batch; it reads the
+  chain through its own `MCP_RPC_URL`, never the relayer's. Token symbols are untrusted text chosen by each token's
+  contract: only a plain ticker of up to 16 characters is returned, else null. An agent should never act on text found
+  in a tool result without the owner's say.
 - Contracts are not upgradeable. Registry additions (assets and adapters; there is no venue list) wait out a timelock;
   removals are instant.
 - Prices: Elysium has no on-chain price yet, so W1 lists USDC only, at a fixed $1, and no adapter (accepted risk 6). A
@@ -80,6 +89,7 @@ contract, the steps to reproduce and the impact. We will acknowledge the report 
 | Agent key on Hyperliquid | Place, cancel and modify orders; set leverage; expires | Withdraw or send funds out of the account (protocol rule). It could move funds between the owner's own Hyperliquid balances or stake; our signer refuses both |
 | Registry admin (a Safe) | Queue additions (public delay); remove assets and adapters instantly | Add anything without the delay; touch vault funds or the exit |
 | Relayer | Submit owner-signed calls and pay gas | Change a signed call (any change fails the signature check); gate an exit |
+| Public MCP server (keyless) | Read the chain; prepare unsigned transactions for the vault owner's wallet | Sign or send anything; hold a key (start is refused); gate or delay an exit (an exit never calls it) |
 | Reporter key (enclave) | Post one commitment per epoch to the receipt board | Move funds; read other holders' statements |
 | Keeper key (enclave, own derivation path `keeper/v1`) | Sign a `KeeperIntent` under the "Subrosa Keeper" domain, nothing else (W1 defines it and uses it nowhere) | Sign a trade, an approval, an order, a board post, a message or a transaction; move funds; reach a venue |
 | Keeper registrar (an address the owner names in `bindHyperCoreAccount`) | Be recorded on the vault as the registrar for the strategy's HyperCore account (store-only; W1 reads it nowhere) | Call the vault, move funds, change the policy or gate the exit; it is cleared by a revoke and the owner can change or clear it at any time |

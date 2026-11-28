@@ -35,6 +35,7 @@ Subrosa is pre-launch: nothing in this repository is deployed, and no external a
 | Reporter key (enclave) | Post one commitment per epoch | Honest statements | One post per epoch, in order, reporter only (`test_epochs_sequential_and_reporter_only`); the reporter's attestation is published with each rotation |
 | Elysium sequencer | Order or refuse Elysium transactions | Liveness | Forced inclusion through the HyperEVM delayed inbox, about 24 hours (`app/scripts/exit/exit.sh --forced-inclusion`; SECURITY.md) |
 | Stranger | Call any public function or endpoint, spam, replay, send junk tokens | Nothing | Signature binding and nonces (row 9), rate limits, seat admission (`app/test/enclave/admission.test.ts`, `admission-model.test.ts`), junk tokens are skipped by the exit (`app/scripts/exit/test/test_junk_token.sh`) |
+| AI agent or any caller of the public MCP server (`app/src/mcp/`) | Read chain facts, a vault's policy and balances, and receipt-board roots; get UNSIGNED transactions prepared for the vault owner's wallet | Nothing: the server is keyless and signs and sends nothing | Refuses to start with any key, keystore, password or 64-hex value in its environment (`app/test/mcp/config.test.ts`); limits per /64, per /48, in flight and per call (`app/test/mcp/dr2-limits.anvil.test.ts`); not on the exit path |
 | Bridged USDC owner | Upgrade the USDC beacon on Elysium | Not trusted, but unavoidable | Accepted in SECURITY.md (trust assumptions); fee-on-transfer leaves the router holding nothing (`SubscriptionRouterToken.t.sol`) |
 
 ## Trust boundaries
@@ -61,6 +62,15 @@ Subrosa is pre-launch: nothing in this repository is deployed, and no external a
    Hyperliquid's public API. It never calls a Subrosa host (`app/scripts/exit/test/test_no_subrosa_hosts.sh`) and
    works with the registry emptied and the relayer down (`test_exit_after_delist_all.sh`). If the Elysium sequencer
    refuses, forced inclusion goes around it.
+8. **Public MCP server (`app/src/mcp/`, `mcp.subrosa-agents.com/mcp`).** Keyless by construction: it starts only with
+   `MCP_PUBLIC=1` and refuses any key, keystore, password, mnemonic or secret variable and any 64-hex value
+   (`app/test/mcp/config.test.ts`). It reads the chain through its own `MCP_RPC_URL` (the public RPC by default, refused
+   when equal to `RELAYER_RPC_URL`) and returns unsigned transactions that only the vault owner's wallet can sign. It
+   is not on the exit path: an exit never calls it. Limits: 60 tool calls a minute per IPv4 address or IPv6 /64, 240 a
+   minute per IPv6 /48, 32 tool calls in flight (`BUSY`), 32 upstream RPC requests per call (`RPC_BUDGET`), 5 tokens per
+   `sbr_vault`, 64 KB body, 20 messages per batch, the caller address from `X-Forwarded-For` only from loopback (Caddy).
+   Text a token contract chooses (its symbol) is untrusted: only a plain ticker of up to 16 characters reaches the
+   caller (`app/test/mcp/dr2-limits.anvil.test.ts`).
 
 ## Threats and mitigations
 
@@ -88,6 +98,10 @@ Subrosa is pre-launch: nothing in this repository is deployed, and no external a
 | T20 | The Elysium sequencer refuses exits | Forced inclusion through the HyperEVM delayed inbox, about 24 hours | SECURITY.md "If Elysium will not take your transactions"; `exit.sh --forced-inclusion` |
 | T21 | Subscriptions overcharge or link to vaults | Exact split, no link to vaults, payer charged exactly the quote | `testFuzz_split_exact`, `test_no_link_to_vaults` |
 | T22 | Logs or the bot leak who owns what | Redacted logs, minimal bot storage, no keys in the bot | `app/test/relayer/log-redaction.test.ts`, `app/test/bot/storage-minimal.test.ts`, `app/test/bot/no-keys.test.ts` |
+| T23 | The public MCP server is used to amplify load onto the chain RPC or to starve the relayer's RPC | Per /64 and per /48 buckets, a process-wide in-flight cap, a per-call RPC ceiling, its own RPC endpoint (never the relayer's); the MCP is not on the exit path, so the worst case is a slow convenience API (DR2-L1) | `app/test/mcp/dr2-limits.anvil.test.ts` |
+| T24 | A token's symbol carries instructions into an AI agent's tool result (prompt injection) | Symbols are shown only as a plain ticker of up to 16 of `[A-Za-z0-9._-]`, else null, marked `symbolUntrusted`; the server signs nothing, so any transaction still needs the owner's wallet (DR2-L2) | `app/test/mcp/dr2-limits.anvil.test.ts` |
+| T25 | The MCP server is run with a key and signs or sends for a caller | Keyless mode only; start refused on any key-like name or 64-hex value; prepare tools return unsigned transactions | `app/test/mcp/config.test.ts`, `app/test/mcp/tools.anvil.test.ts` |
+| T26 | One vault's relayer refusal sends every later vault's exit to self-submit (wallet linkage) | Every relayer code is classified; per-step refusals (`dust`, `no_value`, `not_relayed`, `too_costly`, `reverted`) never mark the relayer stalled; self-submit always stays available (DR-1, DR2-L4) | `web/test/wiring/exit.refusal-codes.test.ts`, `web/test/wiring/exit.dust.test.ts` |
 
 ## Accepted and out of scope
 

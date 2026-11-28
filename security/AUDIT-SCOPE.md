@@ -66,7 +66,10 @@ Solidity 0.8.28, evm_version cancun, no upgradeability. Third-party and in-house
 
 ## Tier 3: off-chain services and clients
 
-Keys held by the enclave are trade-only on every venue. The relayer pays gas for exits and never gates them.
+Keys held by the enclave are trade-only on every venue. The relayer pays gas for exits and never gates them. The
+public MCP server (`app/src/mcp/`, hosting files `app/hosting/subrosa-mcp.service` and `app/hosting/mcp.Caddyfile`) is
+keyless, unauthenticated and open to any origin; it reads the chain and prepares unsigned transactions for the owner's
+wallet, and is not on the exit path. Review its limits (DR2-L1) and the untrusted text it returns (DR2-L2).
 
 ### app/src
 
@@ -74,7 +77,7 @@ Keys held by the enclave are trade-only on every venue. The relayer pays gas for
 - `app/src/bot/copy.ts`
 - `app/src/bot/core.ts`
 - `app/src/bot/enclaveClient.ts`
-- `app/src/bin/` (one entry per process: bot, enclave, region, relayer, statements, usage, verify-statement)
+- `app/src/bin/` (one entry per process: bot, enclave, mcp, region, relayer, statements, usage, verify-statement)
 - `app/src/config.ts` (the one place env vars are read)
 - `app/src/bot/push.ts`
 - `app/src/bot/store.ts`
@@ -102,6 +105,13 @@ Keys held by the enclave are trade-only on every venue. The relayer pays gas for
 - `app/src/mandate/proposer.ts`
 - `app/src/mandate/rules.ts`
 - `app/src/mandate/time.ts`
+- `app/src/mcp/abi.ts`
+- `app/src/mcp/config.ts` (keyless refusal, limits, its own `MCP_RPC_URL`)
+- `app/src/mcp/http.ts` (JSON-RPC over HTTP: body, batch, per-/64 and per-/48 limits, in-flight cap)
+- `app/src/mcp/landing.ts`
+- `app/src/mcp/limits.ts`
+- `app/src/mcp/pin.ts`
+- `app/src/mcp/tools.ts` (read and prepare tools, per-call RPC ceiling, untrusted token text)
 - `app/src/prices/book.ts`
 - `app/src/prices/feed.ts`
 - `app/src/prices/http.ts`
