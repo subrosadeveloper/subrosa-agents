@@ -73,12 +73,24 @@ export interface ExitOpts {
 export const LINKAGE_WARNING = "Sending it yourself pays gas from your connected wallet, which links that wallet to this account on chain.";
 const TTL_S = 3600;
 const RECEIPT_TIMEOUT_MS = 180_000;
-/** Relayer answers about this one step (the relayer itself is working); anything else means skip it from now on. */
-const STEP_CODES = new Set(["bad_sig", "expired", "nonce_used", "sim_revert", "bad_args", "resign_needed"]);
-/** DR-1: refusals the relayer gives for one vault's step only (a withdraw too small for it to pay for). They never
- *  mark the relayer stalled, so one vault's dust cannot send every later vault's real withdrawal to self-submit. */
-const OWN_STEP_CODES = new Set(["dust"]);
-const stepOnly = (code: string | undefined) => STEP_CODES.has(code ?? "") || OWN_STEP_CODES.has(code ?? "");
+/** Every code the relayer (or this client, for a timeout or a lost connection) can answer, and what the exit does:
+ *  - "step": about this signature only (sign again or send it yourself); the relayer itself is working.
+ *  - "own_step" (DR-1, DR2-L4): a refusal for this one vault's step (dust, nothing to move, a token or vault the
+ *    relayer does not pay for, a step over its gas cap, a call the chain reverted). It never marks the relayer
+ *    stalled, so one vault's refusal cannot send every later vault's withdrawal to self-submit.
+ *  - "relayer": the relayer is down, busy or out of gas; later steps skip it and go straight to "send it myself".
+ *  Unknown codes count as "relayer" (fail safe: never wait on a relayer we do not understand). The refusal-code
+ *  contract test (web/test/wiring/exit.refusal-codes.test.ts) fails when the relayer gains a code missing here. */
+export const RELAYER_CODE_CLASS: Readonly<Record<string, "step" | "own_step" | "relayer">> = {
+  bad_sig: "step", expired: "step", nonce_used: "step", sim_revert: "step", bad_args: "step", resign_needed: "step",
+  dust: "own_step", no_value: "own_step", not_relayed: "own_step", too_costly: "own_step", reverted: "own_step",
+  busy: "relayer", rpc_down: "relayer", runway_empty: "relayer", rpc_error: "relayer", send_error: "relayer",
+  not_found: "relayer", timeout: "relayer", unreachable: "relayer", error: "relayer",
+};
+const stepOnly = (code: string | undefined) => {
+  const c = code ? RELAYER_CODE_CLASS[code] : undefined;
+  return c === "step" || c === "own_step";
+};
 const RELAY_TIMEOUT_MS = 12_000, RELAY_TRACK_FACTOR = 8, VENUE_FETCH_MS = 15_000, VAULT_READ_MS = 5_000;
 /** Resolves to `late()` once `ms` passes, whatever `p` does (it is left to settle on its own). */
 function within<T>(p: Promise<T>, ms: number, late: () => T): Promise<T> {

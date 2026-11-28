@@ -16,6 +16,10 @@ export function describeCode(code: string | undefined): string {
     case "sim_revert": return "The chain would reject this call, so it was not sent.";
     case "busy": case "runway_empty": return "The relayer is not taking new accounts right now. Try again later.";
     case "dust": return "This vault holds too small an amount for the relayer to move. Send it yourself if you want it.";
+    case "no_value": return "The relayer found nothing that this step would move. Send it yourself if you still want it.";
+    case "not_relayed": return "The relayer does not pay for this step. Send it yourself if you want it.";
+    case "too_costly": return "This step needs more gas than the relayer pays. Send it yourself if you want it.";
+    case "reverted": return "The chain rejected this call. Nothing moved.";
     case "rpc_down": return "The relayer cannot reach the chain. You can send the same signature yourself.";
     default: return "The relayer did not accept this.";
   }
