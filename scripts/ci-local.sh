@@ -28,14 +28,16 @@ step forge-deep     contracts env FOUNDRY_PROFILE=deep forge test --match-path "
 step sdk-install    sdk       bun install --frozen-lockfile
 step sdk-test       sdk       bun run test
 step sdk-tsc        sdk       bunx tsc --noEmit
+step forge-build    contracts forge build
 step app-install    app       bun install --frozen-lockfile
 step app-test       app       bun test
 # the admission model, P1 to P6 after every step: 200 seeds x 2,000 steps (app-test above runs its default 20 seeds)
 step app-admission  app       env ADMISSION_MODEL=enforce ADMISSION_MODEL_SEEDS=200 ADMISSION_MODEL_STEPS=2000 bun test ./test/enclave/admission-model.test.ts
 step app-tsc        app       bunx tsc --noEmit
 step web-install    web       bun install --frozen-lockfile
-step web-vitest     web       bunx vitest run
+# build first: tests/dist.banned.test.ts scans the fresh dist/
 step web-build      web       bun run build
+step web-vitest     web       bunx vitest run
 # the landing site: frozen lockfile, no install scripts, static export (a neutral local origin; set the real one to deploy)
 step site-build     site      sh -c 'npm ci --ignore-scripts --no-audit --no-fund && NEXT_TELEMETRY_DISABLED=1 NEXT_PUBLIC_SITE_URL=http://localhost:3000 npm run build'
 step slither        contracts slither . --filter-paths "test/|src/mocks/|script/" --fail-high
