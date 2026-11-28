@@ -27,13 +27,15 @@
   "scripts/sync/test_sync_public.py",
   "app/src/mandate/proposer.ts",
   "app/src/mandate/test/proposer*.ts",
-  "app/test/fixtures/hl/vectors.json"
+  "app/test/fixtures/hl/vectors.json",
+  "site/src/utils/bot-ua.ts"
  ],
  "_aiNamesAllowedInWhy": {
   ".githooks/commit-msg": "the message guard lists the names it refuses",
   "scripts/sync/": "this sync guard and its fixtures",
   "app/src/mandate/proposer*": "the product's optional LLM proposer names its vendor API and env var",
-  "app/test/fixtures/hl/vectors.json": "upstream SDK fixture text that credits the SDK which produced it"
+  "app/test/fixtures/hl/vectors.json": "upstream SDK fixture text that credits the SDK which produced it",
+  "site/src/utils/bot-ua.ts": "the landing site's crawler list matches a vendor's public crawler user agent string"
  },
  "guardDenylist": ".githooks/public-guard.denylist"
 }
