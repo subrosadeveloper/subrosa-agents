@@ -41,8 +41,12 @@ is_addr() { case "$1" in 0x*) [ "${#1}" = 42 ] && [ -z "$(printf '%s' "${1#0x}" 
 is_uint() { [ -n "$1" ] && [ -z "$(printf '%s' "$1" | tr -d '0-9')" ]; }
 lower() { printf '%s' "$1" | tr 'A-F' 'a-f'; }
 
+# is_local_rpc <url>: true only for plain http to 127.0.0.1 or localhost, an optional port, an optional path. Any "@"
+# (userinfo: the real host comes after it, e.g. http://127.0.0.1:1@remote) or any other host is remote. Same rule as
+# scripts/deploy/lib.sh (P-J-04); kept here so the exit scripts stay self-contained.
 is_local_rpc() {
-  case "$1" in http://127.0.0.1:*|http://localhost:*) return 0 ;; *) return 1 ;; esac
+  case "$1" in *@*) return 1 ;; esac
+  printf '%s' "$1" | grep -Eq '^http://(127\.0\.0\.1|localhost)(:[0-9]+)?(/[^@]*)?$'
 }
 
 # wallet_args <spec>: the user's OWN wallet for cast, as words in WALLET_ARGS. Never a private key argument.
