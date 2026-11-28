@@ -63,6 +63,7 @@ Generated from `app/deployments/<chainId>.json` by `python3 .github/scripts/read
 | Bot | `bin/bot.ts` | Telegram: read-only status, statements and expiry pushes; actions are link-only |
 | Verify statement | `bin/verify-statement.ts` | Checks a published statement against the chain |
 | Usage | `bin/usage.ts` | Read-only usage report for the operator (`app/scripts/usage/`) |
+| MCP server | `bin/mcp.ts` | Keyless server for AI agents: chain and vault reads, unsigned owner transactions. Holds no key |
 
 Other folders: `enclave/` (engine, runner, sealers, seats), `mandate/` (template parser and rules), `prices/`
 (keyless price feed; new risk fails closed), `venues/` (Hyperliquid), `relayer/`, `statements/`, `bot/`, `usage/`,
@@ -98,11 +99,34 @@ bun run enclave
 bun run relayer
 bun run statements
 bun run bot
+MCP_PUBLIC=1 bun run mcp
 ```
 
 Each service reads an env file; `app/env/*.env.example` lists every key with a safe value
 (`bun --env-file=<file> run <service>`). The enclave image is built and pinned by digest with
 `bash app/scripts/enclave/build.sh --pin` (see `app/scripts/enclave/README.md`).
+
+### MCP server for AI agents
+
+`app/src/mcp/` (entry `app/src/bin/mcp.ts`) is a JSON-RPC (MCP, streamable HTTP) server for AI agents. It is built for one mode: hosted, public
+and keyless (`MCP_PUBLIC=1`). It refuses to start if any key, keystore, password, mnemonic or secret variable is set,
+holds no key, signs nothing and sends nothing.
+
+- Tools (`sbr_` is short for Subrosa, not a ticker): `sbr_version`, `sbr_chain`, `sbr_vault`, `sbr_receipts`,
+  `sbr_status`, and four prepare tools that return unsigned transactions for the vault owner's wallet:
+  `sbr_prepare_open_vault`, `sbr_prepare_set_policy` (binds or replaces the agent), `sbr_prepare_revoke_agent`,
+  `sbr_prepare_withdraw`. Each one is simulated as the owner first.
+- The limit on an agent is the AgentVault policy on chain (day cap, per-trade cap, slippage, `agentUntil`, revoke),
+  not this server. The owner's withdraw needs neither the agent nor this server.
+- There is no submit tool: the relayer takes owner-signed typed data for four kinds, not signed transactions, so
+  the owner's wallet sends what a prepare tool returns.
+- Addresses come from the pin in `app/src/mcp/pin.ts`, kept equal to `app/deployments/99901.json` by a test.
+  Until that record exists, deployment tools answer `NOT_DEPLOYED`; if the chain disagrees with the pin they answer
+  `DEPLOYMENT_MISMATCH`. A revert is reported by the contract's own error name.
+- Limits: 60 tool calls a minute per caller (IPv4 address or IPv6 /64, from the proxy header on loopback only),
+  64 KB per request, 20 messages per batch, no sessions, `GET /mcp` for an event stream answers 405.
+- Run: `cd app && MCP_PUBLIC=1 bun run mcp` (template `app/env/mcp.env.example`); tests `bun test ./test/mcp/`.
+  Hosting files: `app/hosting/subrosa-mcp.service` and `app/hosting/mcp.Caddyfile`.
 
 ### Configuration
 

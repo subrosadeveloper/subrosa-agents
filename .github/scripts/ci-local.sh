@@ -39,6 +39,8 @@ step app-test       app       bun test
 # the admission model, P1 to P6 after every step: 200 seeds x 2,000 steps (app-test above runs its default 20 seeds)
 step app-admission  app       env ADMISSION_MODEL=enforce ADMISSION_MODEL_SEEDS=200 ADMISSION_MODEL_STEPS=2000 bun test ./test/enclave/admission-model.test.ts
 step app-tsc        app       bunx tsc --noEmit
+# the public MCP server: keyless refusal, limits, Origin rules, landing page, every tool on a local anvil (48400-48499)
+step mcp-test       app       bun test ./test/mcp/
 step web-install    web       bun install --frozen-lockfile
 # build first: tests/dist.banned.test.ts scans the fresh dist/
 step web-build      web       bun run build
