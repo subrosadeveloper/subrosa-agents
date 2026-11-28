@@ -7,8 +7,6 @@
   "**/plans/**",
   "todos/**",
   "**/todos/**",
-  ".audit-grade/**",
-  "**/.audit-grade/**",
   "**/*RESUME*",
   "**/*STATUS.md",
   "**/.env",
@@ -19,7 +17,9 @@
   "**/*.key",
   "**/*.pdf",
   "**/*.docx",
-  "ci-local-out/**"
+  "ci-local-out/**",
+  ".audit-grade/pocs/**",
+  "**/.audit-grade/pocs/**"
  ],
  "aiNamesAllowedIn": [
   ".githooks/commit-msg",
