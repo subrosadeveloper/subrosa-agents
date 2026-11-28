@@ -4,6 +4,7 @@
 import { createCipheriv, createDecipheriv, createHmac, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { sealerEnv } from "../config";
 
 export interface Sealer {
   /** Deterministic per (app measurement, path). */
@@ -91,7 +92,7 @@ export abstract class FileSealer implements Sealer {
  * DSTACK_SIMULATOR_ENDPOINT (a unix socket path or an http URL). Called directly: no new dependency.
  */
 export class DstackClient {
-  constructor(readonly endpoint: string = process.env.DSTACK_SIMULATOR_ENDPOINT || "/var/run/dstack.sock") {}
+  constructor(readonly endpoint: string = sealerEnv().DSTACK_SIMULATOR_ENDPOINT) {}
 
   async rpc(method: string, body: unknown, timeoutMs = 5000): Promise<any> {
     const http = this.endpoint.startsWith("http://") || this.endpoint.startsWith("https://");

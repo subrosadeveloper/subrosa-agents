@@ -29,7 +29,7 @@ async function sh(cmd: string[], extra: Record<string, string> = {}, cwd = APP) 
 beforeAll(async () => {
   [a, pg, rep] = await Promise.all([startAnvil(), startPostgres(), devReporter()]);
   work = mkdtempSync(join(tmpdir(), "subrosa-e2e-"));
-  const d = await sh(["/bin/bash", join(REPO, "scripts/deploy/deploy.sh"), "31337", a.rpc], { SUBROSA_DEPLOYMENTS_DIR: join(work, "deployments"), SUBROSA_OUT_DIR: join(work, "out") }, REPO);
+  const d = await sh(["/bin/bash", join(REPO, "app/scripts/deploy/deploy.sh"), "31337", a.rpc], { SUBROSA_DEPLOYMENTS_DIR: join(work, "deployments"), SUBROSA_OUT_DIR: join(work, "out") }, REPO);
   if (d.code !== 0) throw new Error(`deploy failed: ${d.out.slice(-300)}`);
   boardAddr = JSON.parse(readFileSync(join(work, "deployments/31337.json"), "utf8")).addresses.ReceiptBoard;
   // test setup: holders registered (as the web app does), one logged send on day 1, the book opened two days ago
@@ -48,7 +48,7 @@ afterAll(async () => { await a?.stop(); await pg?.stop(); rep?.cleanup(); if (wo
 
 describe("R11 statements --once on anvil, verified by the holder CLI", () => {
   test("the deploy file's ReceiptBoard is the committed 31337 address (the CLI's default)", () => {
-    expect(JSON.parse(readFileSync(join(REPO, "contracts/deployments/31337.json"), "utf8")).addresses.ReceiptBoard).toBe(boardAddr);
+    expect(JSON.parse(readFileSync(join(REPO, "app/deployments/31337.json"), "utf8")).addresses.ReceiptBoard).toBe(boardAddr);
   });
 
   test("a reporter other than the book's: refuses to start", async () => {

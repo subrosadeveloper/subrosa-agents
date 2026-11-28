@@ -42,7 +42,7 @@ interface DeployVm {
 ///         A stage is skipped only when the recorded address has code, its codehash equals the recorded one, AND the
 ///         recorded init-code digest equals keccak256(creation code of the current build ++ constructor arguments
 ///         from the current config) (EVM-1). A source fix, a compiler-setting change or a config change therefore
-///         redeploys the stage; so does a changed dependency, since its address is a constructor argument. Driven by scripts/deploy/deploy.sh, which passes
+///         redeploys the stage; so does a changed dependency, since its address is a constructor argument. Driven by app/scripts/deploy/deploy.sh, which passes
 ///         SUBROSA_CONFIG, SUBROSA_PREV, SUBROSA_OUT and SUBROSA_COMMIT (all paths under contracts/cache/deploy).
 ///         The config names its chain (.chainId) and the run stops when that is not block.chainid.
 ///         `blocks` holds block.number as the script saw it; on an Arbitrum-style chain that is the L1 number, so

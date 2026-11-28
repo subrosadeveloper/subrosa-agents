@@ -2,8 +2,8 @@
 // Reporter keys live in a DevSealer under ~/.subrosa/statements-test/<run>/ (mode 600 root file, outside every repo)
 // and are never printed. Admin transactions use anvil's unlocked default account (no key handled here).
 import { setDefaultTimeout } from "bun:test";
-import { spawnAnvil } from "../../../test-support/spawn-anvil";
-import { foundryBin } from "../../../test-support/foundry-bin";
+import { spawnAnvil } from "../support/spawn-anvil";
+import { foundryBin } from "../support/foundry-bin";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, rmSync } from "node:fs";
 import { homedir } from "node:os";

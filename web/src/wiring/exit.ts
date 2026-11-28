@@ -280,7 +280,7 @@ export async function* exitAll(ms: Master[], opts: ExitOpts): AsyncGenerator<Exi
     let wei: bigint;
     try { wei = await d.vaultHype(ch, vault); } catch { yield { id, group: "vault", label, status: "failed", detail: "The HYPE balance could not be read. Run the exit again." }; continue; }
     if (wei === 0n) continue;
-    yield { id, group: "vault", label, status: "failed", detail: `${hype(wei)} HYPE is in this vault. It comes out with withdrawEth sent from account ${m.index + 1} itself (it needs a little HYPE for gas): run scripts/exit/exit.sh with --execute, or see the exit guide.` };
+    yield { id, group: "vault", label, status: "failed", detail: `${hype(wei)} HYPE is in this vault. It comes out with withdrawEth sent from account ${m.index + 1} itself (it needs a little HYPE for gas): run app/scripts/exit/exit.sh with --execute, or see the exit guide.` };
   }
 
   // (3) venue close and withdrawals, signed by the master

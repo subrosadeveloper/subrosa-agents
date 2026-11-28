@@ -5,7 +5,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-import { foundryBin } from "../../../test-support/foundry-bin";
+import { foundryBin } from "../support/foundry-bin";
 import { createWalletClient, getAddress, http, type Address, type Hex } from "viem";
 import { factoryFor } from "../../src/relayer/env";
 import { art, listToken, CONTRACTS, GENERATED_JSON, fund, newHotWallet, newOwner, policy, post, relayer, salt, settle, signOpen, signRevoke, signBind, signWithdraw, startAnvil, type Chain, type HotWallet, type Stack } from "./helpers";

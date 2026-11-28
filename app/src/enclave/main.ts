@@ -1,5 +1,6 @@
 // Enclave service entry point: `bun run enclave`. Config is validated before anything else (R11, R12).
 import { brand } from "../../../sdk/src/brands/active";
+import { processEnv } from "../config";
 import { HyperliquidAdapter } from "../venues/hyperliquid";
 import { HL_VENUE_DEX } from "../../../sdk/src/policy";
 import { buildApi, httpConfirmer, sealTokenHashes } from "./api";
@@ -26,7 +27,7 @@ async function makeSealer(c: EnclaveConfig): Promise<Sealer> {
 }
 
 /** `clock` is the one place the enclave reads wall time; everything downstream takes nowMs from it (replay, R4). */
-export async function start(env: Record<string, string | undefined> = process.env, clock: () => number = () => Date.now()) {
+export async function start(env: Record<string, string | undefined> = processEnv(), clock: () => number = () => Date.now()) {
   const c = loadConfig(env);
   regionCanOpen(c);
   const net = c.NET;
@@ -77,9 +78,3 @@ export async function start(env: Record<string, string | undefined> = process.en
   return { app, runner, server, stop: () => { if (timer) clearInterval(timer); clearInterval(upkeep); prices.stop(); server?.stop(true); } };
 }
 
-if (import.meta.main) {
-  start().catch((e) => {
-    console.error(e instanceof ConfigError || e instanceof OldLayoutError ? `refusing to start: ${e.message}` : "refusing to start: startup error");
-    process.exit(1);
-  });
-}

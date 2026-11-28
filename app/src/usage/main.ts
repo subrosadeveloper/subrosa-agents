@@ -1,6 +1,6 @@
 // Server-side usage report (board line 30). Read-only: SELECTs inside a READ ONLY transaction, log file reads and
-// eth_getLogs. It never signs or sends. Run through scripts/usage/usage_report.sh.
-//   bun src/usage/main.ts [--since ISO_UTC] [--relayer-log FILE]... [--access-log FILE]... [--from-block N]
+// eth_getLogs. It never signs or sends. Run through app/scripts/usage/usage_report.sh.
+//   bun src/bin/usage.ts [--since ISO_UTC] [--relayer-log FILE]... [--access-log FILE]... [--from-block N]
 // Env (lists are comma separated; keep the values in the server's env file, never in the repo):
 //   USAGE_OWN_IPS       our own IPs, left out of visitors
 //   USAGE_TEAM_WALLETS  team wallets (deployer, signers, ops, test users), left out of vaults, agents and trades
@@ -92,7 +92,7 @@ function args(argv: string[]) {
   return o;
 }
 
-const errText = (e: unknown) => (e instanceof Error ? e.message : String(e)).split("\n")[0].replace(/postgres(ql)?:\/\/\S+/g, "<db url>").slice(0, 120);
+export const errText = (e: unknown) => (e instanceof Error ? e.message : String(e)).split("\n")[0].replace(/postgres(ql)?:\/\/\S+/g, "<db url>").slice(0, 120);
 
 export async function main(argv: string[], env: Record<string, string | undefined>): Promise<string[]> {
   const o = args(argv);
@@ -134,6 +134,3 @@ export async function main(argv: string[], env: Record<string, string | undefine
   return [head, ...notes, ...sixLines(r)];
 }
 
-if (import.meta.main) {
-  main(process.argv.slice(2), process.env).then((l) => { console.log(l.join("\n")); }, (e) => { console.error(`STOP: ${errText(e)}`); process.exit(2); });
-}

@@ -1,9 +1,9 @@
 # SIMULATOR ONLY (D2). Overlay on compose.yaml that runs the enclave next to the dstack guest-agent simulator:
-#   scripts/enclave/sim-up.sh   (docker compose -p subrosa-enclave-sim -f compose.yaml -f compose.sim.yaml up)
+#   app/scripts/enclave/sim-up.sh   (docker compose -p subrosa-enclave-sim -f compose.yaml -f compose.sim.yaml up)
 # This file is NOT measured and is never deployed. It only (1) adds the simulator, (2) points the enclave at the
 # simulator's socket instead of the CVM's /var/run/dstack.sock, (3) publishes the API on one loopback port.
 # The simulator is built from the official dstack source at a pinned commit (enclave-sim/Dockerfile.simulator) and
-# is named by digest here; scripts/enclave/sim-build.sh --pin rewrites the line after a rebuild.
+# is named by digest here; app/scripts/enclave/sim-build.sh --pin rewrites the line after a rebuild.
 services:
   dstack-sim:
     image: subrosa-dstack-sim@sha256:1201b8382a74befb11d73e0aad0c78c9a937091fa039de9db5c48b583830df68
@@ -25,7 +25,7 @@ services:
       # The simulator replays a recorded attestation. sim-up.sh derives this one from the upstream fixture so that it
       # measures OUR app (MRCONFIGID, the app-id and compose-hash events, RTMR3); the stock fixture names another app.
       - type: bind
-        source: ${SUBROSA_SIM_ATTESTATION:?start the simulator with scripts/enclave/sim-up.sh}
+        source: ${SUBROSA_SIM_ATTESTATION:?start the simulator with app/scripts/enclave/sim-up.sh}
         target: /sim/attestation.bin
         read_only: true
     restart: "no"

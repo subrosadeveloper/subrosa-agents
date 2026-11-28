@@ -9,12 +9,13 @@
   "scripts": {
     "test": "bun test",
     "typecheck": "tsc -p .",
-    "enclave": "bun src/enclave/main.ts",
-    "relayer": "bun src/relayer/main.ts",
-    "statements": "bun src/statements/main.ts",
-    "region": "bun src/region/main.ts",
-    "bot": "bun src/bot/main.ts",
-    "verify-statement": "bun src/statements/verify.ts"
+    "enclave": "bun src/bin/enclave.ts",
+    "relayer": "bun src/bin/relayer.ts",
+    "statements": "bun src/bin/statements.ts",
+    "region": "bun src/bin/region.ts",
+    "bot": "bun src/bin/bot.ts",
+    "verify-statement": "bun src/bin/verify-statement.ts",
+    "usage": "bun src/bin/usage.ts"
   },
   "dependencies": {
     "@msgpack/msgpack": "^3.1.3",

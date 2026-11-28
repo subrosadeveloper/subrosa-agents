@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
 
-/// Test stand-in for a Safe proxy (scripts/deploy/test only): slot 0 holds the singleton address like a real SafeProxy,
+/// Test stand-in for a Safe proxy (app/scripts/deploy/test only): slot 0 holds the singleton address like a real SafeProxy,
 /// and it answers getThreshold(), getOwners() and getModulesPaginated(). addModule lists a module (the state a
 /// module-enabling Safe setup leaves) so the deploy checks can be shown to refuse it. Never deployed outside a local anvil.
 contract MockSafe {

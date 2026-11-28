@@ -8,7 +8,7 @@ import { createWalletClient, createPublicClient, http, keccak256, toHex, type Ad
 import { privateKeyToAccount } from "viem/accounts";
 import fs from "node:fs";
 import net from "node:net";
-import { spawnAnvil, type AnvilProc } from "../../test-support/spawn-anvil";
+import { spawnAnvil, type AnvilProc } from "../../app/test/support/spawn-anvil";
 import { vaultAddress, openTypedData, withdrawTypedData, ELYSIUM_CHAIN_ID, type Policy } from "../src/vault";
 import { buildEpoch, newRecipientKey, open as openSealed, type Statement } from "../src/receipts";
 import { rootFromSignature, deriveMaster, receiptSecret } from "../src/derive";

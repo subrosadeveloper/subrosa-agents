@@ -1,4 +1,4 @@
-// Hyperliquid pieces of the exit that the sdk does not have yet, shared by the web exit and scripts/exit/signer.ts
+// Hyperliquid pieces of the exit that the sdk does not have yet, shared by the web exit and app/scripts/exit/signer.ts
 // (so the website and the offline script sign the same bytes). No imports with side effects: bun loads this file
 // from the script too.
 //

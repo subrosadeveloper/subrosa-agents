@@ -5,12 +5,13 @@ import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { FileSealer, SealError, hmac } from "./sealer";
+import { sealerEnv } from "../config";
 
 export class DevSealer extends FileSealer {
   readonly kind = "dev" as const;
   private root: Uint8Array;
   constructor(dir: string) {
-    if (process.env.NODE_ENV === "production") throw new SealError("DevSealer refuses NODE_ENV=production");
+    if (sealerEnv().NODE_ENV === "production") throw new SealError("DevSealer refuses NODE_ENV=production");
     super(dir);
     const f = join(dir, "dev-root.key");
     if (!existsSync(f)) writeFileSync(f, randomBytes(32), { mode: 0o600 });

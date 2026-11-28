@@ -3,7 +3,7 @@ import { it, expect } from "bun:test";
 import { spawn } from "node:child_process";
 
 const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
-const helper = new URL("../../test-support/spawn-anvil.ts", import.meta.url).pathname;
+const helper = new URL("../../app/test/support/spawn-anvil.ts", import.meta.url).pathname;
 
 for (const sig of ["SIGKILL", "SIGTERM"] as const) {
   it(`anvil_dies_when_test_process_is_killed_${sig}`, async () => {

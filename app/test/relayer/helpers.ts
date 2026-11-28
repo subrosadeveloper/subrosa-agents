@@ -5,7 +5,7 @@ import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { spawnAnvil, type AnvilProc } from "../../../test-support/spawn-anvil";
+import { spawnAnvil, type AnvilProc } from "../support/spawn-anvil";
 import { createPublicClient, createWalletClient, encodeAbiParameters, http, keccak256, toHex, type Address, type Hex, type LocalAccount } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { bindHyperCoreTypedData, openTypedData, revokeTypedData, withdrawTypedData, type Policy } from "../../../sdk/src/vault";

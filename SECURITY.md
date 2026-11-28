@@ -54,7 +54,7 @@ contract, the steps to reproduce and the impact. We will acknowledge the report 
   the event adds no new link, since that address is already public on both sides; when it names another account it
   publishes a new one. W1 does not use the binding, so an owner who does not want that link leaves it unset. Whether
   W1.5 accepts this link or makes the event carry less is an open owner decision.
-- The owner Safe must be a plain Safe 1.4.1 (L2 or not): `scripts/deploy/lib.sh` `assert_safe` refuses an owner with
+- The owner Safe must be a plain Safe 1.4.1 (L2 or not): `app/scripts/deploy/lib.sh` `assert_safe` refuses an owner with
   a module enabled (a module acts as the Safe with no signatures, bypassing the threshold), a guard (it can block the
   Safe's transactions, cancels included), a fallback handler other than none or the 1.4.1
   `CompatibilityFallbackHandler`, or code other than the SafeProxy 1.4.1 runtime over a Safe 1.4.1 singleton.
@@ -107,7 +107,7 @@ Elysium (`withdraw`, `withdrawBySig`, `revoke`) has failed for hours. Addresses 
 4. Run the exit script again (dry run) to check what is left.
 
 Nothing of ours is on this route: no website, relayer or enclave. The same text is printed by
-`/bin/bash scripts/exit/exit.sh --forced-inclusion`.
+`/bin/bash app/scripts/exit/exit.sh --forced-inclusion`.
 
 ## Accepted risks
 
@@ -140,7 +140,7 @@ Nothing of ours is on this route: no website, relayer or enclave. The same text 
    its last agent expired). Planned fix: a monotonic counter in the dstack key service.
 10. Enclave image digests. Closed as far as the simulator goes: the enclave image is built reproducibly (base image by
    digest, frozen lockfile, no package scripts, fixed timestamps) and `app/compose.yaml` names it by digest, so the
-   compose hash that dstack measures fixes the exact image; `scripts/enclave/attest-check.sh` recomputes both and
+   compose hash that dstack measures fixes the exact image; `app/scripts/enclave/attest-check.sh` recomputes both and
    compares them with a quote. Still open until a real TDX host exists: the pinned digest is the `linux/arm64` build
    under a local name, with no registry; the `linux/amd64` image must be built, pushed and re-pinned (which changes the
    compose hash), and a real quote's signature, collateral and OS measurements must be verified. A simulator quote
@@ -206,7 +206,7 @@ Nothing of ours is on this route: no website, relayer or enclave. The same text 
 
 Slither runs in CI with no detector excluded (`slither . --fail-high`). The deployed source carries exactly six inline
 `slither-disable-next-line` comments, listed here with the reason each finding does not apply.
-`scripts/check-slither-exceptions.sh` (ci-local and ci.yml) fails when a comment in `contracts/src` has no row here, or a
+`.github/scripts/check-slither-exceptions.sh` (ci-local and ci.yml) fails when a comment in `contracts/src` has no row here, or a
 row has no comment.
 
 | Id | File | Function | Detector | Why it does not apply |
@@ -223,7 +223,7 @@ row has no comment.
 - Security contact: report privately through GitHub's private vulnerability reporting on this repository (above). The
   watcher prints the contact from its config or `MONITOR_SECURITY_CONTACT` at start; the committed example holds that
   same line.
-- Watcher: `scripts/monitor/watch.ts` follows the deployed contracts named in `contracts/deployments/<chain>.json`. It
+- Watcher: `app/scripts/monitor/watch.ts` follows the deployed contracts named in `app/deployments/<chain>.json`. It
   is read-only: it reads logs and views, the relayer's `/metrics` and the enclave's `/v1/health`; it never signs,
   sends a transaction or pauses anything. A stale or odd reading is reported to people, who decide. It keeps a state
   file so a restart does not alert twice, and sends to Telegram only when the token and chat id are in its environment.
@@ -249,7 +249,7 @@ row has no comment.
 - Not watched yet: the bridged USDC beacon's `Upgraded` event (who upgrades the token); check it by hand before each
   release until the watcher reads it.
 - Who acts: the Safe signers. Owner changes, timelock queues and reporter rotations follow
-  [RUNBOOK-TIMELOCK.md](RUNBOOK-TIMELOCK.md) (an unplanned queue is removed or cancelled by the Safe; removals are
+  [contracts/RUNBOOK-TIMELOCK.md](contracts/RUNBOOK-TIMELOCK.md) (an unplanned queue is removed or cancelled by the Safe; removals are
   instant). Relayer ceiling and relayer balance lines follow the relayer runbook (a low balance is topped up with
   HYPE by the owner; the watcher never sends funds). A large outflow is an owner's right; the team checks
   it matches a known user and never touches the vault.

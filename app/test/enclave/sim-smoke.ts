@@ -1,4 +1,4 @@
-// Smoke test through the enclave on the dstack simulator (scripts/enclave/smoke.sh runs it). A throwaway test wallet
+// Smoke test through the enclave on the dstack simulator (app/scripts/enclave/smoke.sh runs it). A throwaway test wallet
 // only; its key and request key live in SUBROSA_SIM_KEYDIR (mode 600) and are never printed. No chain or venue is
 // contacted, so this master never gets a seat (a seat needs a venue to accept an approval). What a master with no
 // seat can see is what the run checks, on the seat contract:

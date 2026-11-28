@@ -1,333 +1,228 @@
-# Subrosa
+# Subrosa Backend
 
-Private AI agents for stock and RWA perps. Built for Elysium (Kinetiq's chain on HyperEVM, chain ID 99901, testnet
-99801; gas is HYPE, the vault holds USDC) and Hyperliquid perps and HIP-3 markets. You write a plain-language mandate, a template parser turns it into rules, and an agent
-key trades inside those rules. The agent can never withdraw: only the owner can take funds out, at any time.
+Smart contracts and backend services for Subrosa: private AI agents for tokenized stocks and RWA perps on Elysium
+(Kinetiq's chain on HyperEVM, chain ID `99901`, testnet `99801`) and Hyperliquid perps and HIP-3 markets.
 
-Status: pre-launch. Not deployed to Elysium (99901) and not audited. Contracts, services and the web app are tested
-locally and on forks.
+You write a plain-language mandate, a template parser turns it into rules, and an agent key trades inside those rules
+from an enclave. The agent key can never withdraw: only the owner takes funds out, at any time, with one signature and
+no pause, registry check or delay of ours. Not deployed yet; no external audit has been done.
+
+If Elysium's sequencer will not take your exit transactions, there is a slower route around it through the HyperEVM
+delayed inbox (forced inclusion, about 24 hours): see SECURITY.md "If Elysium will not take your transactions", or run
+`/bin/bash app/scripts/exit/exit.sh --forced-inclusion` to print it.
 
 ## Layout
 
 ```
-contracts/   Foundry project: vault, factory, registry, subscription router, receipt board, adapters, gateways
-sdk/         TypeScript package (@subrosa-agents/sdk, not published): derivation, policy, hashing, receipts, venues
-app/         Bun services: enclave runner, relayer, statements, Telegram bot, region check, price feed
+contracts/   Solidity contracts (Foundry): vault, factory, registry, subscription router, receipt board, adapters
+app/         Bun services: enclave runner, relayer, statements, Telegram bot, price feed; operator scripts
 web/         React + Vite app (phone first)
-scripts/     deploy/ (owner scripts) and exit/ (take everything out with no website running)
+sdk/         TypeScript package (@subrosa-agents/sdk, not published): derivation, policy, hashing, receipts, venues
+site/        Landing site (Next.js static export)
+.audit-grade/  Audit-grade scoring: the latest report, evidence and proofs of concept
 ```
 
-## Components
+Reference documents: [SECURITY.md](SECURITY.md) (keys, roles, accepted risks), [contracts/INVARIANTS.md](contracts/INVARIANTS.md)
+(each invariant and its test), [contracts/AUDIT-SCOPE.md](contracts/AUDIT-SCOPE.md) (files for a reviewer),
+[contracts/RUNBOOK-TIMELOCK.md](contracts/RUNBOOK-TIMELOCK.md) (queued changes and pauses),
+[contracts/PAUSE-LEDGER.md](contracts/PAUSE-LEDGER.md) (append-only pause record),
+[contracts/THIRD_PARTY.md](contracts/THIRD_PARTY.md) (provenance of helper code), [CHANGELOG.md](CHANGELOG.md).
 
-| Component | Path | What it does |
-|---|---|---|
-| AgentVault | `contracts/src/AgentVault.sol` | One vault per owner and strategy. The agent key can only swap listed assets within caps and fund the owner's own venue account. The owner withdraws anything at any time. |
-| AgentVaultFactory | `contracts/src/AgentVaultFactory.sol` | Deterministic vaults and owner-signed actions any relayer can submit. |
-| AgentRegistry | `contracts/src/AgentRegistry.sol` | Listed assets, price feeds, adapters and venues. Adding waits out a timelock; removing is instant. |
-| SubscriptionRouter | `contracts/src/SubscriptionRouter.sol` | Flat plans paid in USDC, split 80/10/5/5 in the same call. Keyed by an opaque account tag. |
-| ReceiptBoard | `contracts/src/ReceiptBoard.sol` | One commitment per epoch from the attested reporter key; each holder can check their own statement. |
-| Adapters | `contracts/src/adapters/` | Uniswap v3, Uniswap v4, 0x and LI.FI swap adapters. |
-| SDK | `sdk/src/` | Account derivation, policy, receipts, geofence, Hyperliquid helpers. |
-| Enclave | `app/src/enclave/` | Runs mandates and holds agent keys; developed against the dstack simulator. |
-| Relayer | `app/src/relayer/` | Submits owner-signed calls so a fresh account needs no gas of its own. Exit calls are never gated. |
-| Statements | `app/src/statements/` | Builds and verifies the per-epoch statements. |
-| Bot | `app/src/bot/` | Telegram: read-only status, statements and expiry pushes; actions are link-only. |
-| Region | `app/src/region/` | Region check (unknown is closed). |
-| Prices | `app/src/prices/` | Keyless live price feed; new risk fails closed. |
-| Web | `web/src/` | Mandate setup, status, statements, exit always visible. |
-| Exit scripts | `scripts/exit/` | Derive your accounts and withdraw with no website, relayer or enclave running. |
+### Contracts (`contracts/src`)
 
-## Trust model
+| Contract | What it does |
+| --- | --- |
+| `AgentVault` | One vault per owner and strategy. The agent key can only swap listed assets within caps and fund the owner's own venue account. The owner withdraws anything at any time |
+| `AgentVaultFactory` | Deterministic vaults (EIP-1167 clones of one implementation) and owner-signed actions any relayer can submit |
+| `AgentRegistry` | Listed assets, price sources, adapters and venues. Adding waits out a 2-day timelock; removing is instant |
+| `SubscriptionRouter` | Flat plans paid in USDC, split 80/10/5/5 in the same call, keyed by an opaque account tag |
+| `ReceiptBoard` | One commitment per epoch from the attested reporter key; each holder can check their own statement |
+| `PythPriceSource` | Prices a fixed token set from a Pyth contract; no owner, nothing changes after construction |
+| `UniswapV3Adapter`, `UniswapV4Adapter`, `ZeroExAdapter`, `LifiAdapter` | Swap adapters the vault calls for listed assets |
 
-Layers, strongest first. Each one is useful even if the ones below it fail.
+No contract is upgradeable: vaults are minimal clones of a fixed implementation, and the registry and router change only
+through their timelocked queues, owned by a Safe. There are no external Solidity libraries: the small helpers in
+`contracts/src/libraries` and `contracts/src/utils` are part of this repository (see `contracts/THIRD_PARTY.md`).
 
-1. Your wallet. It derives the accounts, approves and revokes agents and withdraws. Nothing is gated on anyone else,
-   and the exit has no pause, no registry check and no delay of ours. Moving funds from Elysium back to HyperEVM over
-   the canonical bridge takes about 24 hours; that is the bridge's challenge period, not a Subrosa step.
-2. Hyperliquid's own agent limits. W1 trades Hyperliquid perps and HIP-3 markets with a Hyperliquid agent key. The
-   protocol does not let an agent key withdraw or send funds out of your account. It can move funds between your own
-   Hyperliquid balances and stake; our signer refuses both. Margin there is funded by you, directly.
-3. Your vault on Elysium. It holds USDC within your per-trade and per-day caps. The agent cannot withdraw, pick a
-   destination or raise its own limits. Registry additions wait out a timelock; removals are instant. Vault swaps stay
-   off until an on-chain price source exists on Elysium.
-4. The enclave. It protects the strategy and keys from a remote or dishonest operator. It does not protect against
-   someone with physical access to the server, so safety does not rest on it.
+### Deployment
 
-If Elysium's sequencer will not take your exit transactions, there is a slower route around it through the HyperEVM
-delayed inbox (forced inclusion, about 24 hours): see SECURITY.md "If Elysium will not take your transactions", or run
-`/bin/bash scripts/exit/exit.sh --forced-inclusion` to print it.
+<!-- deployments:start -->
 
-See SECURITY.md for what each key can and cannot do and for the accepted risks.
+Not deployed yet. This section is generated from `app/deployments/<chainId>.json` (`python3 .github/scripts/readme-deployments.py`) once a public network has a deployment.
+
+<!-- deployments:end -->
+
+### Services (`app/src`)
+
+| Service | Entry | What it does |
+| --- | --- | --- |
+| Enclave | `bin/enclave.ts` | Runs mandates and holds agent keys in a dstack confidential VM (the image entry point); developed against the dstack simulator |
+| Relayer | `bin/relayer.ts` | Submits owner-signed calls so a fresh account needs no gas of its own. Exit calls are never gated |
+| Statements | `bin/statements.ts` | Builds the per-epoch statements and posts their commitment to `ReceiptBoard` |
+| Bot | `bin/bot.ts` | Telegram: read-only status, statements and expiry pushes; actions are link-only |
+| Verify statement | `bin/verify-statement.ts` | Checks a published statement against the chain |
+| Usage | `bin/usage.ts` | Read-only usage report for the operator (`app/scripts/usage/`) |
+
+Other folders: `enclave/` (engine, runner, sealers, seats), `mandate/` (template parser and rules), `prices/`
+(keyless price feed; new risk fails closed), `venues/` (Hyperliquid), `relayer/`, `statements/`, `bot/`, `usage/`,
+`generated/` (contract addresses copied from the deployment record). `app/scripts/` holds the owner and operator
+scripts: `deploy/` ([README](app/scripts/deploy/README.md)), `enclave/` ([README](app/scripts/enclave/README.md)),
+`exit/` ([README](app/scripts/exit/README.md): take everything out with no website, relayer or enclave running),
+`fork/`, `testnet/`, `timelock/`, `monitor/`, `usage/`, `token-ca/`, `videos/`, `wallets/`.
 
 ## Requirements
 
-- Foundry (solc 0.8.28, evm_version cancun). Test helpers are vendored; nothing to install.
-- Bun 1.4.4 for `sdk/`, `app/` and `web/` (pinned in each `package.json`; installs use `--frozen-lockfile`).
-- Node for the SDK contract compile step.
+- [Bun](https://bun.sh) 1.4.4 for `app/`, `sdk/` and `web/` (pinned in each `package.json`; installs use `--frozen-lockfile`)
+- [Foundry](https://getfoundry.sh) (solc 0.8.28 and evm_version cancun are set in `contracts/foundry.toml`)
+- Node 26 for `site/` and the SDK contract compile step
+- Postgres 16 for the statements service and the bot store
+- Docker with buildx for the enclave image (`app/Dockerfile`)
 
-## Run each suite
+## Contracts
 
-| Suite | Command |
-|---|---|
-| Contracts (unit, fuzz, invariant; fork tests skip) | `cd contracts && forge test` |
-| Contracts, fork tests | `cd contracts && RHC_RPC_URL=<rpc> forge test --match-test fork` |
-| SDK | `cd sdk && bun test && bunx tsc --noEmit` |
-| Services | `cd app && bun test && bunx tsc --noEmit` |
-| Web unit tests | `cd web && bunx vitest run` |
-| Web build | `cd web && bun run build` |
-| Web phone e2e (390 px) | `cd web && bunx playwright test` |
-| Pre-commit guard | `.githooks/public-guard.sh` |
-| All CI steps on this machine (suites, slither, semgrep, gitleaks) | `bash scripts/ci-local.sh` |
-| Enclave on the dstack simulator (build, attest check, smoke) | see "Run the enclave on the simulator" |
-| Every transaction on a local mainnet fork (report + "N of N passed") | `/bin/bash scripts/fork/run.sh [--stop]` |
-
-`scripts/fork/run.sh` starts anvil on a free port from 18545 as a copy of Elysium mainnet (chain id 31337, so nothing
-signed there replays on 99901), deploys with `scripts/deploy/*.sh`, then runs every user and admin transaction against
-the real bridged USDC, plus the relayer service and `scripts/exit/exit.sh`. Senders are impersonated fresh addresses,
-never anvil's default keys. The fork stays up after the run (`--again` re-runs on it from the post-deploy snapshot);
-`scripts/fork/down.sh` stops it by its recorded pid. The report is written to `scripts/fork/out/` (or `--report-dir DIR`).
-
-`scripts/testnet/run.sh setup | exercise | report [dir]` does the same on Elysium testnet (99801) with the encrypted
-testnet keystores (paths only; it never reads a key or password, checks the chain id before every send and refuses
-anything but 99801). Testnet USDC comes from the deployment record (a stand-in on testnet). Every `apply*` step
-(1 to 2 day contract minimums) is proven on the fork instead.
-
-## Usage and gas runway (read-only)
-
-Two scripts answer "has anyone used it?" and "how long does the gas last?" from measured numbers only. Neither signs
-nor sends; a missing source prints `unknown (why)` instead of a guess.
-
-- Server: `/bin/bash scripts/usage/usage_report.sh --env-file <server env> --since <ISO UTC> --relayer-log <file>
-  --access-log <file>` prints the owner's six lines (visitors, users, vaults, agents, trades, relayed txs). It reads
-  `bot_links` and `epoch_bundles` in a READ ONLY transaction (`USAGE_DATABASE_URL`), the relayer's JSON log lines
-  (save them with `docker logs --timestamps`), API access lines, and vault, agent, swap and subscription events with
-  `eth_getLogs` (`USAGE_RPC_URL`, `USAGE_CHAIN_ID`; factory from `app/src/generated/contracts.json`). Our own IPs,
-  team wallets and team Telegram chats are left out through `USAGE_OWN_IPS`, `USAGE_TEAM_WALLETS` and
-  `USAGE_TEAM_CHATS` in the server's env file. Our services log no IP, so visitors are counted only from a proxy log
-  that has one. Venue fills are sealed in statements and are not counted.
-- Mac: `/bin/bash scripts/usage/gas_runway.sh [99801|99901] [rpc]` reads each wallet's balance and nonce with
-  `~/.foundry/bin/cast` and stores one reading per wallet in `~/.subrosa/usage/gas-readings-<chain>.tsv`. Burn per day
-  and days of runway come from the newest stored reading at least an hour old (public RPCs keep no old state), or
-  from a planned figure until then. Wallets come from `USAGE_WALLETS_FILE`, `SUBROSA_WALLETS_ENV` or the private
-  runbook table, never from this repo.
-- Tests (fixtures, no network): `cd app && bun test ./test/usage/report.test.ts` and
-  `/bin/bash scripts/usage/test/run.sh`.
-
-## Monitoring watcher (read-only)
-
-`scripts/monitor/watch.ts` follows the deployed contracts of one chain (`contracts/deployments/<chain>.json`, assets
-and feeds from `contracts/script/listings/<chain>.json`) and prints one plain line per event: owner changes and
-waiting 2-step transfers, every timelock queue, apply and cancel, delists and relists, receipt-board reporter
-rotations, large or unusual vault outflows, price feeds stale past the listing's `maxStale`, the relayer's allowance
-ceiling and a low or empty relayer HYPE balance (both from its `/metrics`) and a change of the enclave's `/v1/health` digest. It never signs, sends or pauses
-anything. What each line means and who acts: [SECURITY.md](SECURITY.md) "Contacts and monitoring".
-
-- Once, from the deploy block: `bun scripts/monitor/watch.ts --chain 99801 --once --from deploy --verbose`
-- Continuously: `bun scripts/monitor/watch.ts --chain 99901 --interval 60` (`--rpc` or `MONITOR_RPC_URL` for another
-  RPC). The state file (`~/.subrosa/monitor/state-<chain>.json`, or `--state`) keeps the last block and open
-  conditions, so a restart does not alert twice.
-- Config: copy `scripts/monitor/config.example.json` outside the repo and set `MONITOR_CONFIG` (outflow line in USD,
-  burst count and window, security contact, relayer metrics and enclave health URLs; the last three can also come
-  from `MONITOR_SECURITY_CONTACT`, `MONITOR_RELAYER_METRICS_URL`, `MONITOR_ENCLAVE_URL`).
-- Telegram: set `MONITOR_TELEGRAM_BOT_TOKEN` and `MONITOR_TELEGRAM_CHAT_ID` in the environment only. ACT and NOTE
-  lines are sent, INFO lines stay in the log, and a catch-up pass with many lines sends one summary.
-- Tests (recorded testnet logs, network off): `cd scripts/monitor && bun test`. The replay fixture is still the earlier
-  testnet recording (with its own deployment and listing beside it); after the first Elysium testnet run, record a new
-  one with `--chain 99801 --once --from deploy --record scripts/monitor/test/fixtures/testnet-99801.json` (hashes are
-  stored without `0x` for the commit guard).
-
-## Run the enclave on the simulator
-
-The enclave service is built to run in a dstack confidential VM. Until a real TDX host is rented it runs on the free
-dstack simulator: the official guest-agent simulator, built from the dstack source at one pinned commit. Needs Docker
-with buildx (`brew install docker-buildx`) and python3. Everything is local: two containers, one loopback port, test
-keys only.
-
-| Step | Command |
-|---|---|
-| Build the enclave image and prove the build is reproducible | `bash scripts/enclave/build.sh --prove` |
-| Check that this tree builds the digest pinned in `app/compose.yaml` | `bash scripts/enclave/build.sh --check` |
-| Build the simulator image (first time: 10 to 20 minutes) | `bash scripts/enclave/sim-build.sh` |
-| Start the simulator and the enclave | `bash scripts/enclave/sim-up.sh` |
-| Compare a fresh quote with the measurement this repo expects | `bash scripts/enclave/attest-check.sh` |
-| Smoke test through the running enclave | `bash scripts/enclave/smoke.sh` |
-| Stop and remove both containers, the network and the volumes | `bash scripts/enclave/sim-down.sh` |
-
-What runs: containers `subrosa-dstack-sim` (no network, read-only, uid 1000) and `subrosa-enclave-sim` (the image
-exactly as `app/compose.yaml` pins it), compose project `subrosa-enclave-sim`, API on `127.0.0.1:48787`
-(`SUBROSA_SIM_PORT` changes it). `app/compose.sim.yaml` is a simulator-only overlay: it is not measured and never
-deployed.
-
-How the measurement is built, and what `attest-check.sh` recomputes from the repo:
-
-1. Image digest. `app/Dockerfile` pins its base image by digest, installs from the frozen lockfile with no package
-   scripts, and is built with a fixed `SOURCE_DATE_EPOCH` and rewritten layer timestamps, so the same sources give the
-   same digest (`build.sh --prove` builds twice with no cache and compares).
-2. Compose hash. `app/compose.yaml` names that image by digest. `scripts/enclave/app-compose.sh` embeds the compose
-   file byte for byte in `app/app-compose.json`; the compose hash is the sha256 of that file. A change to any enclave
-   source changes the image digest, so `build.sh --pin` and a commit of both files are part of every enclave release.
-3. Quote. dstack puts the compose hash in MRCONFIGID and extends RTMR3 with the events `app-id` and `compose-hash`
-   before the app starts. The script asks the guest agent for a quote over fresh report data, replays the event log
-   against RTMR0-3, and compares MRCONFIGID, the two events, the agent's `Info` and `/v1/health` with the expected
-   values. It also checks that the running container is the pinned digest.
-
-A simulator quote is not a TDX attestation, and the script prints that every time. The simulator replays a recorded
-quote: no hardware measures anything, the signature is not valid and is not checked, the firmware and OS measurements
-are the recording's, and its keys come from public test keys, so data sealed on the simulator is not confidential.
-`sim-up.sh` writes this repo's compose hash and app id into the recording the way a dstack host would at launch (the
-stock recording names another app); what the check proves is the chain from sources to image digest to compose hash to
-the fields of a quote, and that the script reads a quote correctly.
-
-The smoke test uses a fresh throwaway wallet per run, kept in `~/.subrosa/enclave-test/sim` (mode 600, never printed),
-and sends nothing to any chain or venue, so its wallet never gets a seat (a seat needs a venue to accept an agent
-approval). It checks what a master with no seat can see: health; a signed `/agents` call that derives an agent key and
-answers the approval and a ticket, storing nothing; that a forged ticket and a wrong approval are refused before any
-venue call; that the brake, status, mandate and Telegram link routes answer 401 without a seat; and, after a container
-restart, that a ticket from before it is still the enclave's own (the root the keys derive from comes from the key
-service, not from a file). The enclave serves no statements; those come from the statements service.
-
-The venue the enclave gives a seat for: `hl-tradexyz` (Hyperliquid perps and the trade.xyz HIP-3 dex). The vault's
-policy agent on Elysium yields no seat: nothing confirms its approval yet (an on-chain read of the
-vault policy is not wired), so its activation is refused and it is left out of `ENCLAVE_VENUES` by default. See
-SECURITY.md, accepted risk 11.
-
-Left for a real TDX host (nothing here is a claim about one):
-
-- Build the image for `linux/amd64` on the release machine (a digest is per platform; a build on Apple silicon gives
-  the `linux/arm64` one), push it to a registry and name it `<registry>/subrosa-enclave@sha256:...` in
-  `app/compose.yaml`. That changes the compose hash. Repeat the two-build proof on a second machine.
-- Verify the quote signature and Intel collateral (DCAP), and the TCB status. `attest-check.sh` does not do this.
-- Compare MRTD, RTMR0-2 and the `os-image-hash` and `key-provider` events with the published dstack OS image and the
-  key service in use.
-- The app id on a real deployment may be an app contract address rather than the first 20 bytes of the compose hash;
-  the compose hash must then be allow-listed there, and published where users can compare it.
-- Serve the quote to users (today the check reads it from inside the container) with report data bound to a value
-  the user picks or to the enclave's own public key.
-
-If Docker reports `docker-credential-desktop: executable file not found`, point `DOCKER_CONFIG` at a directory whose
-`config.json` has no `credsStore` (every image here is public or local).
-
-## Deploy from a fresh clone
-
-Nothing is deployed to mainnet. These steps are what the owner scripts do; run them first against a local anvil
-(chain 31337), where they always broadcast. Requirements: Foundry (`~/.foundry/bin/forge` and `cast`), `jq`, `/bin/bash`.
-
-1. Fill the config. `contracts/script/config/<chainId>.json` needs `safe`, `usdc` and the four `payees` (ops, treasury,
-   perks, burn), plus the venue addresses; a missing or zero field stops the script. `registryDelaySecs` is 172800 (2 days).
-   On 99901 it also needs `safeThreshold` (2 or more) and `safeOwners` (the Safe's signers); the committed file has
-   them, and `safe` stays the zero address until the Safe is created (the file's `_note` says how).
-   `contracts/script/listings/<chainId>.json` is the list of assets, adapters and venues to queue.
-2. Dry run. `/bin/bash scripts/deploy/deploy.sh <chainId> <rpcUrl>` simulates against the live chain, sends nothing and
-   ends with `DRY RUN`. It checks the chain id, the config and that the Safe has code.
-3. Arm. Off 31337 nothing is broadcast unless `SUBROSA_ARM=<chainId>` is set. On 99901 the chain id is typed again at a
-   prompt. A mismatched value stops with nothing sent. The signer is the Foundry keystore account `subrosa-deployer`;
-   forge asks for its password at a hidden prompt.
-   On testnet 99801 use `SUBROSA_ACCOUNT=subrosa-testnet-deployer` (keystore linked into `~/.foundry/keystores`).
-   Before arming, `/bin/bash scripts/deploy/doctor.sh` (or `doctor.sh mainnet`, see "Mainnet wallet pack") checks the testnet wallets read-only: each keystore and its
-   password file exist with mode 600, each opens to the address in the private wallet runbook (or `SUBROSA_WALLETS_ENV`,
-   lines `<role>=0x<address>`), and each balance on 99801. It never signs or sends.
-4. Deploy. With the arm set, the same command deploys every contract that is not already live and writes
-   `contracts/deployments/<chainId>.json`. Re-running skips a stage only when its recorded address still holds code and its recorded init-code digest equals this build's creation code plus constructor arguments, so a code or config change deploys that stage again. It then
-   checks that the registry and router are owned by the Safe, with no pending owner, and that the delay matches the config.
-   The deployer key never owns a contract. Afterwards, `/bin/bash scripts/deploy/check-deploy.sh <chainId> <rpcUrl>` reads the chain (no
-   transaction) and fails on any mismatch in bytecode hashes, owners, delays, links or immutables.
-5. Queue listings. `/bin/bash scripts/deploy/queue-listings.sh <chainId> <rpcUrl>` reads the chain, leaves out what is
-   already listed or pending, and writes a Safe Transaction Builder batch to
-   `scripts/deploy/out/<chainId>/queue-batch.json` (also `queue-calls.txt`, one call per line). It sends nothing; the
-   Safe signers sign and execute the batch. The batch holds only `queueAsset`, `queueAdapter`, `queueVenue` and `openBook`
-   calls. A listed asset whose on-chain config differs from the file is
-   reported, not re-queued.
-6. Apply listings. After the delay, `/bin/bash scripts/deploy/apply-listings.sh <chainId> <rpcUrl>` applies every queued
-   item whose eta has passed (the apply calls are permissionless) and prints the UTC eta of any that must still wait.
-   It is armed the same way as step 3.
-
-Checks that run in the test suite: `scripts/deploy/test/` (owners are the Safe, unarmed is a dry run, a re-run skips,
-the batch holds only queue calls, apply waits for the eta, the wallet doctor). Local public CI steps: `bash scripts/ci-local.sh`.
-
-## Mainnet wallet pack
-
-The owner makes the mainnet wallets once, on his own machine. Nothing here signs, sends or reads a chain.
-
-```bash
-~/.foundry/bin/cast gas-price --rpc-url https://rpc.elysium.kinetiq.xyz   # wei; divide by 1e9 for gwei
-/bin/bash scripts/wallets/make-pack.sh --gas-gwei 0.02 --save-password relayer
+```sh
+cd contracts
+forge build
+forge test
+RHC_RPC_URL=<rpc> forge test --match-test fork   # fork tests; they skip without an RPC URL
 ```
 
-- One encrypted Foundry keystore per role in `~/.subrosa/mainnet-keystores/` (dir 700, files 600): deployer,
-  safe-signer-1/2/3, relayer, ops, treasury, perks. Each password is typed twice at a hidden prompt and reaches `cast`
-  only through `CAST_PASSWORD` for that call. It is written to disk only for the roles named in `--save-password`
-  (`subrosa-mainnet-<role>.password`, mode 600; the relayer service reads it as `RELAYER_PASSWORD_FILE`). Safe signers
-  cannot be saved that way. An existing keystore is never touched; a re-run makes only the missing ones.
-- The screen shows role and address only. `~/Subrosa-Wallet-Pack-<date>/` gets `wallets.md` (role, address, what it pays
-  for, HYPE to fund), `wallets.pdf` when Chrome or `cupsfilter` is present, `safe-owners.txt` (the three signers of the
-  2-of-3 Safe) and `addresses.env`. None of them holds a key or password.
-- Funding: `scripts/wallets/gas-plan.txt` lists each cost as a count times a step's gas in the fork run report. HYPE is
-  gas x `--gas-gwei` x `--margin` (default 3, for a data fee a fork does not charge), rounded up, at least `--floor`
-  (default 0.002) for any wallet that sends.
-- The statement reporter key is made inside the enclave (`reporter/v1`); the pack lists its funding line only.
-- Check it: `/bin/bash scripts/deploy/doctor.sh mainnet` (modes, the saved-password roles open to their address,
-  balances on 99901; a missing safe-signer-2/3 keystore is a warning once it has moved to its holder).
-- Test: `/bin/bash scripts/wallets/test/test_make_pack.sh` runs it in a throwaway HOME with piped test passwords and
-  checks that no password or 32-byte hex value reaches stdout, stderr, the pack files or the PDF text.
+## Services
 
-## Publishing the public copy
-
-The public repository receives copies only. `python3 scripts/sync/sync-public.py` turns each new commit on the private
-`main` (first-parent) into one commit in a local bare mirror: same tree minus the private paths in
-`scripts/sync/public-manifest.json`, same message and date, author and committer set to the project identity, signed with
-the project's SSH key. Every message, path and file of every copied tree is checked for AI tool names, the words in the
-owner's forbidden-words file, the private repo's own identities and URL, home paths and the public-guard denylist. Any hit
-that the owner's scrub rules do not remove stops the run before anything is written. A state file records the last synced
-pair, so a re-run copies only new commits. `--dry-run` prints the plan and writes nothing.
-
-The script never pushes and never adds a remote. It ends by printing the push command, which the owner runs:
-
-```
-SYNC_PUBLIC_NAME=<name> SYNC_PUBLIC_EMAIL=<email> SYNC_SIGNING_KEY=<key.pub path> SYNC_MIRROR=<mirror path> \
-SYNC_PUBLIC_URL=<public ssh url> python3 scripts/sync/sync-public.py --dry-run   # then again without --dry-run
-git -C <mirror path> push <public ssh url> main:main
+```sh
+cd sdk && bun install --frozen-lockfile && cd ..   # app imports sdk/src
+cd app
+bun install --frozen-lockfile
+bun run enclave
+bun run relayer
+bun run statements
+bun run bot
 ```
 
-The forbidden-words file, scrub rules and state live outside this repository (default `../docs/sync/`). Tests:
-`python3 scripts/sync/test_sync_public.py`.
+Each service reads an env file; `app/env/*.env.example` lists every key with a safe value
+(`bun --env-file=<file> run <service>`). The enclave image is built and pinned by digest with
+`bash app/scripts/enclave/build.sh --pin` (see `app/scripts/enclave/README.md`).
 
-## Networks
+### Configuration
 
-| Network | Chain ID | Status |
-|---|---|---|
-| Elysium | 99901 | Not deployed |
-| Elysium testnet | 99801 | Not deployed yet; stand-in USDC and test wallets only once it is |
-| Local (anvil) | 31337 | Full deploy and test target |
+All config comes from environment variables. `app/src/config.ts` is the one place that reads them; each service
+validates its slice with zod at startup and refuses to start on a bad value, and logs only `safeConfigSummary()`
+(secrets show as `set`).
 
-Hyperliquid is reached through its own API. Hyperliquid testnet `xyz` stands in for the mainnet deployer in tests
-only. The earlier Robinhood Chain records are archived outside this repository.
+| Variable | Default | Notes |
+| --- | --- | --- |
+| `NET` | - | Enclave: `testnet` or `mainnet`. Required |
+| `ENCLAVE_PORT` | `8787` | Enclave API port |
+| `ENCLAVE_HOST` | `127.0.0.1` | Enclave bind address (`0.0.0.0` in the image) |
+| `ENCLAVE_DATA_DIR` | - | Sealed data directory. Required |
+| `ENCLAVE_SEALER` | - | `dstack` (the only sealer in the image) or `dev` (tests). Required |
+| `ENCLAVE_VENUES` | - | Comma list of venue ids the enclave gives seats for. Required |
+| `ENCLAVE_JOBS` | `api,runner` | Which jobs this process runs |
+| `ENCLAVE_MAINNET_PROOFS` | - | Proof file a venue needs before it runs on `NET=mainnet` |
+| `ENCLAVE_OPERATOR_TOKEN_SHA256` | - | sha256 of the operator token (kill switch) |
+| `ENCLAVE_BOT_TOKEN_SHA256` | - | sha256 of the bot's token |
+| `ENCLAVE_TICK_MS` | `60000` | Runner tick |
+| `ENCLAVE_SEATS_MAX` | `10000` | Seat limit |
+| `ENCLAVE_VERSION` | `0.1.0` | Reported by `/v1/health` |
+| `ENCLAVE_HL_DEXES` | `core,xyz,mkts` | Hyperliquid dexes the runner reads |
+| `ENCLAVE_CORS_ORIGINS` | - | Comma list of allowed browser origins |
+| `PRICES_FEED` | - | `live` starts the price feed; anything else leaves it off |
+| `PRICES_POLL_MS` | `15000` | Price feed poll interval |
+| `LLM_PROPOSER` | `off` | Optional mandate proposer; needs its API key variable and `LLM_SPEND_CAP_USD` (`app/src/mandate/proposer.ts`) |
+| `LLM_SPEND_CAP_USD` | - | Spend cap for the optional proposer, above 0 |
+| `RELAYER_PORT` | `8788` | Relayer port |
+| `RELAYER_HOST` | `127.0.0.1` | Relayer bind address |
+| `RELAYER_RPC_URL` | - | Chain RPC. Required |
+| `CHAIN_ID` | - | Must equal the RPC's chain id. Required |
+| `RELAYER_KEYSTORE`, `RELAYER_PASSWORD_FILE` | - | Foundry keystore and its password file for the hot wallet (paths only, never logged) |
+| `MAX_FEE_GWEI` | - | Fee cap per transaction. Required |
+| `RELAYER_OPEN_QUEUE_MAX` | `1000` | Queued vault opens |
+| `RELAYER_GUIDE_URL` | - | Link shown in relayer errors |
+| `RELAYER_CORS_ORIGINS` | - | Comma list of allowed browser origins |
+| `OPS_ALERT_URL` | - | Webhook for operator alerts |
+| `RELAYER_EXIT_PER_IP_MIN`, `RELAYER_EXIT_PER_VAULT_MIN`, `RELAYER_EXIT_PER_48_MIN`, `RELAYER_EXIT_UNKNOWN_MIN` | `60`, `20`, `240`, `60` | Relayed exits per minute (spam limits on the relayer only; a vault owner can always send the exit directly) |
+| `RELAYER_OPEN_PER_IP_MIN`, `RELAYER_OPEN_PER_OWNER_MIN` | `6`, `4` | Relayed opens per minute |
+| `RELAYER_EXIT_PENDING_MAX`, `RELAYER_OPEN_PENDING_MAX` | `8`, `3` | Pending relayed calls |
+| `RELAYER_BODY_MAX_BYTES` | `8192` | Request body limit |
+| `RELAYER_GAS_PER_HOUR_M`, `RELAYER_GAS_PER_DAY_M` | `60`, `600` | Gas budget, millions of gas |
+| `RELAYER_ALLOWANCE_GAS_PER_DAY_M`, `RELAYER_ALLOWANCE_MIN_PERMILLE`, `RELAYER_ALLOWANCE_FRESH_PCT` | `300`, `100`, `50` | Gas allowance for fresh accounts |
+| `RELAYER_VALUE_TOKENS` | empty | Tokens that count as value for relayed opens; empty means opens are not relayed |
+| `STATEMENTS_RPC_URL` | - | Chain RPC. Required |
+| `STATEMENTS_CHAIN_ID` | - | Required |
+| `STATEMENTS_BOOK_ID` | - | bytes32 book id. Required |
+| `STATEMENTS_BOOK_OPENED` | - | UTC day the book opened, `YYYY-MM-DD`. Required |
+| `STATEMENTS_DATA_DIR` | - | Sealed data directory. Required |
+| `STATEMENTS_SEALER` | - | `dstack` or `dev`. Required |
+| `STATEMENTS_DATABASE_URL` | - | `postgres://` URL. Required |
+| `STATEMENTS_PORT` | `8790` | Statements API port |
+| `STATEMENTS_HOST` | `127.0.0.1` | Bind address |
+| `STATEMENTS_NET` | `testnet` | `testnet` or `mainnet` |
+| `STATEMENTS_HL_DEX` | `xyz` | Hyperliquid dex read for statements |
+| `STATEMENTS_VENUE_READS` | `on` | `off` skips venue reads (tests) |
+| `STATEMENTS_DEPLOYMENTS_DIR` | `app/deployments` | Where the deployment record is read |
+| `STATEMENTS_API_URL` | - | Public URL printed in statements |
+| `STATEMENTS_CORS_ORIGINS` | - | Comma list of allowed browser origins |
+| `BOT_TOKEN` | - | Telegram bot token |
+| `BOT_WEB_ORIGIN` | - | https origin of the web app. Required |
+| `BOT_GUIDE_URL` | - | https guide link. Required |
+| `BOT_ENCLAVE_URL`, `BOT_ENCLAVE_TOKEN` | - | Enclave API and the bot's token |
+| `BOT_STATEMENTS_URL` | - | Statements API |
+| `BOT_DATABASE_URL` | - | Postgres store; in memory when unset |
+| `BOT_POLL_MS` | `2000` | Long-poll interval |
+| `BOT_DRY_RUN` | `0` | `1` replays a recorded update file against a stub enclave |
+| `USAGE_DATABASE_URL`, `USAGE_RPC_URL` | - | Sources for the usage report (each optional) |
+| `USAGE_CHAIN_ID` | `99801` | Chain the usage report reads |
+| `USAGE_FACTORY`, `USAGE_ROUTER` | from `app/src/generated/contracts.json` | Contract addresses for the usage report |
+| `USAGE_LOG_CHUNK` | `10000` | Blocks per log query |
+| `USAGE_OWN_IPS`, `USAGE_TEAM_WALLETS`, `USAGE_TEAM_CHATS` | - | Comma lists left out of the usage counts |
+| `DSTACK_SIMULATOR_ENDPOINT` | `/var/run/dstack.sock` | dstack guest agent socket or simulator endpoint |
+| `NODE_ENV` | - | `production` makes the dev sealer refuse to start |
 
-## Limits
+Never commit `.env` files or keys; they are ignored by `.gitignore`.
 
-- Launch caps: 2,500 USDC per order and 25,000 gross per user.
-- Exit time: vault and Hyperliquid withdrawals take one signature; Elysium to HyperEVM over the canonical bridge then
-  takes about 24 hours.
-- Region: closed unless the region is on the allowed list; unknown is closed.
-- Hyperliquid withdrawals follow Hyperliquid's own rules.
-- Not audited. An external audit of the vault and registry has not been done.
+### Deployment file
 
-## Demo videos
+`app/scripts/deploy/deploy.sh <chainId> <rpcUrl>` writes `app/deployments/<chainId>.json` (`chainId`, `addresses`
+by contract name, and the token address once it exists); it is the one committed deployment record.
+`app/scripts/deploy/gen-contracts.ts` copies the addresses into `app/src/generated/contracts.json` and
+`web/src/generated/contracts.json`; the SDK and the statements service read `app/deployments/` directly
+(`STATEMENTS_DEPLOYMENTS_DIR`). Deploy inputs are `contracts/script/config/<chainId>.json` and
+`contracts/script/listings/<chainId>.json`. The README Deployment section is generated from the record and CI checks
+that they agree.
 
-`/bin/bash scripts/videos/record.sh` records the main flows of the real web app (production build) against a local fork
-of Elysium: connect and sign, open a vault and deposit, approve an agent key and pick a mandate, read a
-statement, brake and exit. Desktop (1920x1080) and phone (390 CSS px at 3x, touch) clips with captions and a stand-in
-wallet confirm sheet. It copies mainnet with `scripts/fork/run.sh` (chain id 31337, every contract deployed), runs the real
-relayer, region service and enclave API (behind a network fence: no venue receives an approval), then Playwright
-(`web/videos/`). Test keys are made in memory for the run; no real funds; nothing is sent to a real network. Clips and a
-clip list go to `docs/videos/` beside this repo (not committed). `--only REGEX` re-records some clips. The fork run's
-deployment is saved once and loaded onto a fresh fork of the latest block for every recording; `--fresh-fork` redoes
-the fork run first.
+## API
 
-## More documents
+All routes are versioned under `/v1`.
 
-`SECURITY.md` (keys, accepted risks), `INVARIANTS.md` (each invariant and its test), `AUDIT-SCOPE.md` (files for a reviewer),
-`THIRD_PARTY.md` (provenance of helper code), `CHANGELOG.md`.
+| Route | |
+| --- | --- |
+| `GET /v1/health` | Enclave and relayer: service status (the enclave also reports its compose hash) |
+| `POST /v1/masters/:master/agents` | Enclave: derive an agent key and answer the approval to sign |
+| `POST /v1/masters/:master/agents/active` | Enclave: activate an approved agent (takes a seat) |
+| `POST /v1/masters/:master/mandate` | Enclave: set the mandate |
+| `POST /v1/masters/:master/reduce-only` | Enclave: the brake (reduce-only) |
+| `GET /v1/masters/:master/status` | Enclave: seat and mandate status |
+| `POST /v1/masters/:master/tg-link` | Enclave: make a Telegram link code |
+| `POST /v1/links/redeem` | Enclave (bot token): redeem a link code |
+| `GET /v1/links/:linkId/status` | Enclave (bot token): status for a linked chat |
+| `DELETE /v1/links/:linkId` | Enclave (bot token): unlink |
+| `POST /v1/admin/kill` | Enclave (operator token): stop the runner |
+| `POST /v1/relay` | Relayer: submit an owner-signed call |
+| `GET /v1/relay/:id` | Relayer: status of a relayed call |
+| `GET /metrics` | Relayer: counters, no user data |
+| `GET /v1/epochs/latest` | Statements: the latest epoch |
+| `GET /v1/epochs/:epoch/bundle` | Statements: one epoch's statement bundle |
+
+## Checks
+
+```sh
+cd app
+bun run typecheck
+bun test
+cd ..
+bash .github/scripts/ci-local.sh   # every CI step on this machine: suites, slither, semgrep, gitleaks, hygiene
+```
 
 ## License
 
-MIT. See `LICENSE`.
+[MIT](LICENSE)

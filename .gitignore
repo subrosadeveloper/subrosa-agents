@@ -1,11 +1,59 @@
 node_modules/
-.env
-.env.*
-!.env.example
-cache/
 out/
+cache/
 broadcast/
-scripts/deploy/out/
+.env*
+*.env
+*.env.*
+.envrc
+!.env.example
+!*.env.example
+credentials/
+secrets/
+keystore/
+keystores/
+*.key
+*.pem
+*.p12
+*.pfx
+*.keystore
+.npmrc
+.netrc
+.pgpass
+id_rsa*
+id_ed25519*
+
+# Private workspace material belongs in the separate docs repository.
+/docs/
+/plan/
+/plans/
+/deploy/
+/deploy-config/
+/docker/
+# Never ignore app/deployments/<chain>.json: it is the ONE committed deployment record (the README Deployment
+# section is checked against it). Local-only forge output (broadcast/, cache/, out/) is ignored above.
+AGENTS.md
+memories.md
+TODO*
+PLAN*
+# The enclave image files (app/Dockerfile, app/compose*.yaml, app/enclave-sim/) are tracked on purpose: the image is
+# rebuilt from this repo and pinned by digest, so the template's Dockerfile*/compose* ignores are left out.
+
+# Generated output and local data.
+dist/
+coverage/
+*.log
+*.sql.gz
+*.dump
+*.bak
+*.db
+*.sqlite*
+.DS_Store
+app/scripts/deploy/out/
 ci-local-out/
 __pycache__/
 *.pyc
+# Tracked on purpose: a test named *.env.test.ts, recorded log fixtures, and the site's npm release-age rule.
+!app/src/mandate/test/proposer.env.test.ts
+!app/test/usage/fixtures/*.log
+!site/.npmrc

@@ -1,5 +1,5 @@
 # Public CI. Runs on GitHub-hosted runners only. Every action is pinned by full commit SHA.
-# scripts/ci-local.sh runs the same steps on a developer machine.
+# .github/scripts/ci-local.sh runs the same steps on a developer machine.
 name: ci
 
 on:
@@ -37,11 +37,11 @@ jobs:
       - run: forge test
         working-directory: contracts
       # TEST-7: every deployed contract's storage layout matches its snapshot in contracts/storage-layout/.
-      - run: bash scripts/check-storage-layout.sh
+      - run: bash .github/scripts/check-storage-layout.sh
       # DEP-7: runtime code under 95% of the 24,576-byte EIP-170 limit.
-      - run: bash scripts/check-contract-sizes.sh
-      # Every test named in INVARIANTS.md still exists.
-      - run: bash scripts/check-invariants-rows.sh
+      - run: bash .github/scripts/check-contract-sizes.sh
+      # Every test named in contracts/INVARIANTS.md still exists.
+      - run: bash .github/scripts/check-invariants-rows.sh
       # The deep invariant profile: 256 runs x 500 calls, with the not-vacuous check after each run.
       - run: forge test --match-path "test/invariant/*"
         working-directory: contracts
@@ -90,7 +90,7 @@ jobs:
       - uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1.9.2
         with:
           version: ${{ env.FOUNDRY_VERSION }}
-      # The owner scripts (scripts/deploy, run by the statements e2e test) call the fixed ~/.foundry/bin paths.
+      # The owner scripts (app/scripts/deploy, run by the statements e2e test) call the fixed ~/.foundry/bin paths.
       - name: Link Foundry into ~/.foundry/bin
         run: |
           mkdir -p "$HOME/.foundry/bin"
@@ -147,7 +147,7 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
       # Exact pins that match the lockfile, and the 7-day release-age rule in site/.npmrc.
-      - run: bash scripts/check-site-deps.sh
+      - run: bash .github/scripts/check-site-deps.sh
 
   slither:
     runs-on: ubuntu-latest
@@ -166,7 +166,7 @@ jobs:
           python-version: "3.12"
       - run: python -m pip install slither-analyzer==0.11.6
       # Each inline slither-disable-next-line in contracts/src has its reason row in SECURITY.md (Static-analysis exceptions).
-      - run: bash scripts/check-slither-exceptions.sh
+      - run: bash .github/scripts/check-slither-exceptions.sh
       # Fails on any High-impact finding. No detector is excluded; the six inline exceptions are listed in SECURITY.md.
       # Medium and lower findings are printed, not gated.
       - run: slither . --filter-paths "test/|src/mocks/|script/" --fail-high
@@ -186,9 +186,21 @@ jobs:
           python-version: "3.12"
       - run: python -m pip install semgrep==1.181.0
       # Fails on ERROR-severity findings. No rules are excluded.
-      - run: >-
-          semgrep --config p/default --metrics=off --error --severity ERROR
-          --exclude node_modules --exclude out --exclude cache --exclude dist .
+      - run: bash .github/scripts/semgrep.sh
+
+  repo:
+    runs-on: ubuntu-latest
+    # Runs only on the public copy: the private dev repo keeps Actions unused (no minutes, no billing block).
+    if: github.event.repository.private == false
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Lockfiles and release-age guards, fixed pragmas, actions pinned by SHA, workflow permissions.
+      - run: python3 .github/scripts/check-hygiene.py
+      # The README Deployment section equals app/deployments/<chainId>.json.
+      - run: python3 .github/scripts/readme-deployments.py --check
 
   gitleaks:
     runs-on: ubuntu-latest
@@ -206,4 +218,4 @@ jobs:
           echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  gitleaks.tgz" | sha256sum -c -
           tar -xzf gitleaks.tgz gitleaks
       # Scans every commit in the checked-out history, not only the diff.
-      - run: ./gitleaks git --redact --no-banner --log-opts="--all" -c .gitleaks.toml .
+      - run: ./gitleaks git --redact --no-banner --log-opts="--all" -c .github/gitleaks.toml .

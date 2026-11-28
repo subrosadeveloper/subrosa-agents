@@ -1,5 +1,5 @@
 # Config for the dstack simulator container (from sdk/simulator/dstack.toml at the pinned commit; only paths differ).
-# compose_file is OUR app-compose.json (made by scripts/enclave/app-compose.sh from app/compose.yaml), mounted
+# compose_file is OUR app-compose.json (made by app/scripts/enclave/app-compose.sh from app/compose.yaml), mounted
 # read-only, so the simulator reports the compose hash of this repo's compose file.
 [default]
 workers = 8

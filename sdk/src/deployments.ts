@@ -1,4 +1,4 @@
-// One source of deployed addresses: backend/contracts/deployments/<chainId>.json, written by the deploy script.
+// One source of deployed addresses: backend/app/deployments/<chainId>.json, written by the deploy script.
 // Shape: { "chainId": 99901, "addresses": { "AgentRegistry": "0x...", ... } } (a flat name -> address map also works).
 import fs from "node:fs";
 import { getAddress, type Address } from "viem";
@@ -10,7 +10,7 @@ export class DeploymentError extends Error {
   }
 }
 
-export const DEFAULT_DEPLOYMENTS_DIR = new URL("../../contracts/deployments/", import.meta.url);
+export const DEFAULT_DEPLOYMENTS_DIR = new URL("../../app/deployments/", import.meta.url);
 
 export function loadDeployments(chainId: number, dir: URL | string = DEFAULT_DEPLOYMENTS_DIR): Record<string, Address> {
   const base = typeof dir === "string" ? new URL(dir.endsWith("/") ? `file://${dir}` : `file://${dir}/`) : dir;

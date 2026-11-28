@@ -1,4 +1,4 @@
-// The demo clips, in order, for one pass (desktop or phone; scripts/videos/record.sh runs one pass per project on a
+// The demo clips, in order, for one pass (desktop or phone; app/scripts/videos/record.sh runs one pass per project on a
 // freshly reverted fork). One test wallet per pass; later clips reach their starting state off camera.
 import { expect, test, type Page } from "@playwright/test";
 import { Clip, sleep, type Kind } from "./director";

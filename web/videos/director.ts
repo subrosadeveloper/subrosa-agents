@@ -9,7 +9,7 @@ import type { PrivateKeyAccount } from "viem/accounts";
 import { CHAIN, RPC } from "./chain";
 
 export const OUT = process.env.VIDEO_RAW_DIR ?? "";
-if (!OUT) throw new Error("VIDEO_RAW_DIR is not set (run scripts/videos/record.sh)");
+if (!OUT) throw new Error("VIDEO_RAW_DIR is not set (run app/scripts/videos/record.sh)");
 mkdirSync(OUT, { recursive: true });
 export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 

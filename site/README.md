@@ -39,7 +39,7 @@ If the app is served from the same host under `/app`, route `/app/*` to the app'
 
 ## Checks
 
-`scripts/ci-local.sh` runs the `site-build` step (frozen install without install scripts, then the static build).
+`.github/scripts/ci-local.sh` runs the `site-build` step (frozen install without install scripts, then the static build).
 
 ## Licences
 

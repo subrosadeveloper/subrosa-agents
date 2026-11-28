@@ -13,7 +13,7 @@ interface ApplyVm {
 }
 
 /// @title  Apply
-/// @notice Sends the permissionless applyAsset/applyAdapter calls that scripts/deploy/apply-listings.sh
+/// @notice Sends the permissionless applyAsset/applyAdapter calls that app/scripts/deploy/apply-listings.sh
 ///         selected after reading each eta on chain. One forge run = one keystore password prompt for the batch.
 ///         Input: SUBROSA_CALLS = {"targets":[address...],"datas":[bytes...]} under contracts/cache/deploy.
 ///         Only selectors starting with "apply" are allowed through (checked here as well as in bash).

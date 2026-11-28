@@ -3,6 +3,7 @@
 // --index derive both secrets from the wallet root, as the web app does.) Prints: root on chain, leaf found, proof ok,
 // dataHash ok, then the decrypted statement as JSON. The holder's secrets are read from files, never from argv or env.
 import { readFileSync } from "node:fs";
+import { processEnv } from "../config";
 import { createPublicClient, http, getAddress } from "viem";
 import { accountTag, leaf, open, payloadHash, verify as verifyLocal } from "../../../sdk/src/receipts";
 import { receiptSecret } from "../../../sdk/src/derive";
@@ -65,7 +66,7 @@ function args(argv: string[]): Record<string, string> {
   return o;
 }
 
-export async function cli(argv: string[], env: Record<string, string | undefined> = process.env): Promise<number> {
+export async function cli(argv: string[], env: Record<string, string | undefined> = processEnv()): Promise<number> {
   let o: Record<string, string>;
   try { o = args(argv); } catch (e) { console.error((e as Error).message); return 64; }
   const epoch = Number(o.epoch);
@@ -87,4 +88,3 @@ export async function cli(argv: string[], env: Record<string, string | undefined
   } catch (e) { console.log(`error: ${(e as Error).message.split("\n")[0]}`); return 2; }
 }
 
-if (import.meta.main) cli(process.argv.slice(2)).then((c) => process.exit(c));

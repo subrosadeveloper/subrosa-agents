@@ -9,7 +9,7 @@ interface ArmGuardVm {
 }
 
 /// @title  ArmGuard
-/// @notice The forge scripts' own copy of scripts/deploy/lib.sh arm_or_dry for Elysium mainnet: a broadcast (or a
+/// @notice The forge scripts' own copy of app/scripts/deploy/lib.sh arm_or_dry for Elysium mainnet: a broadcast (or a
 ///         resumed broadcast) to chain 99901 stops before anything is sent unless SUBROSA_ARM=99901 is set, the same
 ///         variable the bash wrappers require. A dry run (no --broadcast) is never stopped, so the wrappers can still
 ///         simulate unarmed. Running `forge script --broadcast` by hand therefore cannot skip the arm.
@@ -25,7 +25,7 @@ abstract contract ArmGuard {
         if (!GUARD_VM.isContext(SCRIPT_BROADCAST) && !GUARD_VM.isContext(SCRIPT_RESUME)) return;
         require(
             keccak256(bytes(GUARD_VM.envOr("SUBROSA_ARM", string("")))) == keccak256("99901"),
-            "unarmed: broadcast to 99901 needs SUBROSA_ARM=99901 (scripts/deploy/deploy.sh): nothing sent"
+            "unarmed: broadcast to 99901 needs SUBROSA_ARM=99901 (app/scripts/deploy/deploy.sh): nothing sent"
         );
     }
 }

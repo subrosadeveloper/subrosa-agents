@@ -36,7 +36,7 @@ describe("R11 mainnet guard", () => {
 
   test("the entry point exits non-zero on a refused mainnet start", async () => {
     const dir = testDir("guard");
-    const p = Bun.spawn([process.execPath, join(import.meta.dir, "../../src/enclave/main.ts")], { env: { PATH: process.env.PATH!, ...base(dir) }, stdout: "pipe", stderr: "pipe" });
+    const p = Bun.spawn([process.execPath, join(import.meta.dir, "../../src/bin/enclave.ts")], { env: { PATH: process.env.PATH!, ...base(dir) }, stdout: "pipe", stderr: "pipe" });
     expect(await p.exited).toBe(1);
     expect(await new Response(p.stderr).text()).toMatch(/refusing to start: .*ENCLAVE_MAINNET_PROOFS/);
   });

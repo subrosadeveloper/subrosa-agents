@@ -1,6 +1,7 @@
 // Statements service: `bun run statements` (HTTP + daily job at 00:15 UTC) or `bun run statements --once`.
 // Refuses to start when the reporter is not the book's reporter on chain (R8).
 import { loadDeployments } from "../../../sdk/src/deployments";
+import { processEnv } from "../config";
 import { ReplayLog } from "../enclave/replay";
 import { DstackSealer, fromUtf8, utf8, type Sealer } from "../enclave/sealer";
 import { reporterSigner } from "../enclave/vault";
@@ -26,7 +27,7 @@ const sealedNav = (s: Sealer): NavMemory => {
     set: async (a, v, x) => { await s.seal(n(a, v), utf8(String(x))); } };
 };
 
-export async function start(env: Record<string, string | undefined> = process.env, argv: string[] = process.argv.slice(2)) {
+export async function start(env: Record<string, string | undefined> = processEnv(), argv: string[] = process.argv.slice(2)) {
   const c = loadStatementsConfig(env);
   const sealer = await makeSealer(c);
   const reporter = await reporterSigner(sealer);
@@ -65,10 +66,3 @@ export async function start(env: Record<string, string | undefined> = process.en
   return { server, stop: () => { if (timer) clearTimeout(timer); server.stop(true); void store.close(); } };
 }
 
-if (import.meta.main) {
-  start().then((r) => { if (!r) process.exit(0); }).catch((e) => {
-    const why = e instanceof StatementsConfigError || e instanceof ReporterMismatchError ? e.message : "startup error";
-    console.error(`refusing to start: ${why}`);
-    process.exit(1);
-  });
-}

@@ -5,7 +5,7 @@
 // per listed token) and stopping a live agent is always relayed, so nobody else's traffic can use up an owner's exit
 // (r3-relayer-01). All allowance-paid gas shares one global daily ceiling with an ops alert, and dust or moves into
 // another vault are never paid for (ER-2). Whatever the relayer declines to pay for, the owner submits the same signature
-// from any address (scripts/exit/README.md); nothing here can stop that.
+// from any address (app/scripts/exit/README.md); nothing here can stop that.
 import { Hono } from "hono";
 import { cors } from "../cors";
 import {
@@ -108,7 +108,7 @@ const VAULT_ABI = [
     { name: "account", type: "address" }, { name: "registrar", type: "address" }] },
 ] as const;
 export const RESIGN_MESSAGE = "sign again; your earlier action did not go through";
-export const DEFAULT_GUIDE = "scripts/exit/README.md"; // the public self-submit guide that ships in the repo (todo 18)
+export const DEFAULT_GUIDE = "app/scripts/exit/README.md"; // the public self-submit guide that ships in the repo (todo 18)
 
 export function createRelayer(cfg: RelayerConfig) {
   const now = cfg.now ?? Date.now;

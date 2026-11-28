@@ -14,7 +14,7 @@ real API and checks six properties after every step (`admission-model.ts`):
 | P5 | No agent is activated twice and no replayed request is answered 2xx, across restarts too |
 | P6 | An owner's answers are those of a run in which nobody else acted |
 
-It runs by default (`bun test`: 20 seeds x 2,000 steps; `scripts/ci-local.sh`: 200 x 2,000). A failure prints the
+It runs by default (`bun test`: 20 seeds x 2,000 steps; `.github/scripts/ci-local.sh`: 200 x 2,000). A failure prints the
 seed and the steps; replay it with `ADMISSION_MODEL_SEED=<n> ADMISSION_MODEL_STEPS=<n>`. `ADMISSION_MODEL=off`
 skips it. What the same properties found on the contract before seats is in `admission-model.baseline.md`.
 
@@ -64,7 +64,7 @@ that is no longer valid; there is no key blob to forget), `expiry.test.ts`, `reg
 scan). `helpers.ts` seats a master directly for the runner tests (`seat`, and the two-step `pendingAgent` /
 `activateAgent` kept for the older fixtures).
 
-Not run by `bun test`: `sim-smoke.ts`, the dstack simulator script (`scripts/enclave/smoke.sh`). It speaks the seat
+Not run by `bun test`: `sim-smoke.ts`, the dstack simulator script (`app/scripts/enclave/smoke.sh`). It speaks the seat
 contract as a master with no seat: no venue is contacted on the simulator, so it checks the two agents calls, the
 401 on every other route, and that a ticket from before a restart is still the enclave's own.
 

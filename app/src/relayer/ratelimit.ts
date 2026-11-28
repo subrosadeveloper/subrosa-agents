@@ -1,7 +1,7 @@
 // Request limits for POST /v1/relay (r1-relayer-01, r1-relayer-03). Two classes with separate buckets: exits
 // (withdraw, revoke) get their own, much larger budget, so a flood of opens can never use up an exit's allowance.
 // A refused exit is only "the relayer will not pay for this one right now": the same signature can always be sent
-// on chain by the owner from any address (scripts/exit/README.md), so nothing here gates the exit itself.
+// on chain by the owner from any address (app/scripts/exit/README.md), so nothing here gates the exit itself.
 // Keys are client network prefixes (IPv4 /32, IPv6 /64) and vault/owner addresses. They are HMAC'd with a random
 // per-process key before they are stored, live only in memory, and are never logged.
 import { createHmac, randomBytes } from "node:crypto";
