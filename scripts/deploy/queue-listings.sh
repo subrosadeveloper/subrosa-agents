@@ -8,7 +8,8 @@
 # whose queued config differs from the file is REFUSED (the run fails: cancel it through the Safe first, or
 # apply-listings would apply it); an open receipt book whose reporter, attestation or rotation delay differ is reported.
 # Gates that are checked, not taken on trust:
-#   - the token's symbol() and decimals() equal the listing's symbol and decimals;
+#   - the token's symbol() and decimals() equal the listing's symbol and decimals; on 99901/99801 the W1 USDC is the
+#     configured address (config usdc, or the deployed MockUSDC stand-in on 99801), never just a token named USDC;
 #   - a fixed-price asset (USDC) names no price source; any other asset names a source that has code and prices the
 #     token now (priceUsd18(token) answers a positive number), so a dead or wrong source is never queued;
 #   - on 99901 a priced asset's verifiedBy reads "<who> <YYYY-MM-DD> <https link to the price feed page checked>" (the
@@ -37,6 +38,13 @@ BOARD="$(deployed_addr "$CHAIN" ReceiptBoard)"
 SAFE="$("$CAST" call "$REG" "owner()(address)" --rpc-url "$RPC")"
 [ "$(lower "$SAFE")" = "$(lower "$(jget "$CFG" .safe)")" ] || die "registry owner $SAFE is not config.safe"
 say "registry $REG, owner (Safe) $SAFE"
+# W1 USDC on Elysium: config.usdc (the bridged token), or the deployed MockUSDC stand-in on 99801 (testnetUsdc)
+W1_USDC=""
+case "$CHAIN" in 99901|99801)
+  W1_USDC="$(jget "$CFG" .usdc)"
+  if [ -z "$W1_USDC" ] || [ "$(lower "$W1_USDC")" = "$ZERO" ]; then W1_USDC="$(deployed_addr "$CHAIN" MockUSDC)"; fi
+  [ -n "$W1_USDC" ] || die "config/$CHAIN.json names no usdc and no MockUSDC is deployed: nothing to list in W1" ;;
+esac
 
 NOW="$("$CAST" block latest -f timestamp --rpc-url "$RPC")"
 OUTD="$OUT_DIR/$CHAIN"
@@ -101,7 +109,9 @@ while [ "$i" -lt "$na" ]; do
   [ "$tsym" = "$sym" ] || die "asset $sym: the token at $tok calls itself '$tsym'"
   # W1 (D45): on Elysium only USDC at 6 decimals and a fixed 1 USD may be listed; fixed 1 USD is for USDC alone
   case "$CHAIN" in 99901|99801)
-    [ "$sym" = "USDC" ] && [ "$fixed" = "true" ] && [ "$dec" = "6" ] || die "asset $sym: W1 on Elysium lists only USDC, fixedUsd, 6 decimals" ;;
+    [ "$sym" = "USDC" ] && [ "$fixed" = "true" ] && [ "$dec" = "6" ] || die "asset $sym: W1 on Elysium lists only USDC, fixedUsd, 6 decimals"
+    # the address, not the symbol: any token can call itself USDC
+    [ "$(lower "$tok")" = "$(lower "$W1_USDC")" ] || die "asset $sym: token $tok is not the configured USDC $W1_USDC (config/$CHAIN.json usdc)" ;;
   esac
   if [ "$fixed" = "true" ] && [ "$CHAIN" != "31337" ]; then
     [ "$sym" = "USDC" ] || die "asset $sym: fixedUsd is only for USDC"

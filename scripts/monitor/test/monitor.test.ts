@@ -70,8 +70,30 @@ test("every watched event is still declared, with the same types, in contracts/s
       sigs.add(`${m[1]}(${types.join(",")})`);
     } } } };
   walk(path.join(ROOT, "contracts/src"));
-  for (const e of EVENTS) expect(sigs.has(e.sig)).toBe(true);
-  expect(EVENTS.length).toBe(27);
+  for (const e of EVENTS.filter((x) => x.scope !== "safe")) expect(sigs.has(e.sig)).toBe(true);
+  expect(EVENTS.filter((x) => x.scope !== "safe").length).toBe(27);
+  // the owner Safe's events are Safe 1.4.1's own (not in contracts/src); topics are the public keccak of the signature
+  expect(EVENTS.find((e) => e.name === "EnabledModule")!.topic).toBe("0xecdf3a3effea5783a3c4c2140e677577666428d44ed9d474a0b3a4c9943f8440"); // not-a-key: public topic hash
+  expect(EVENTS.filter((x) => x.scope === "safe").map((e) => e.name)).toEqual([
+    "EnabledModule", "DisabledModule", "ExecutionFromModuleSuccess", "ChangedGuard", "ChangedFallbackHandler", "AddedOwner", "RemovedOwner", "ChangedThreshold",
+  ]);
+});
+
+test("owner Safe: a module, a guard, an unknown fallback handler or a signer change needs a look (P-J-01)", () => {
+  const c = ctx(), st = emptyState(99801, 0);
+  const sev = (l: RawLog) => run(c, st, l)[0].severity;
+  expect(sev(log(SAFE, "EnabledModule", { module: UNLISTED }))).toBe("ACT");
+  expect(run(c, st, log(SAFE, "EnabledModule", { module: UNLISTED }))[0].text).toContain("no signatures");
+  expect(sev(log(SAFE, "ExecutionFromModuleSuccess", { module: UNLISTED }))).toBe("ACT");
+  expect(sev(log(SAFE, "DisabledModule", { module: UNLISTED }))).toBe("NOTE");
+  expect(sev(log(SAFE, "ChangedGuard", { guard: UNLISTED }))).toBe("ACT");
+  expect(sev(log(SAFE, "ChangedGuard", { guard: ZERO }))).toBe("NOTE");
+  expect(sev(log(SAFE, "ChangedFallbackHandler", { handler: UNLISTED }))).toBe("ACT");
+  expect(sev(log(SAFE, "ChangedFallbackHandler", { handler: "0xfd0732dc9e303f09fcef3a7388ad10a83459ec99" }))).toBe("NOTE");
+  expect(sev(log(SAFE, "ChangedFallbackHandler", { handler: ZERO }))).toBe("NOTE");
+  expect(sev(log(SAFE, "AddedOwner", { owner: UNLISTED }))).toBe("ACT");
+  expect(sev(log(SAFE, "RemovedOwner", { owner: UNLISTED }))).toBe("ACT");
+  expect(sev(log(SAFE, "ChangedThreshold", { threshold: 1 }))).toBe("ACT");
 });
 
 test("owner and 2-step transfers: start and change need a look, the deploy-time owner is info", () => {
@@ -225,9 +247,37 @@ test("a pass finds vaults from the factory in the same chunk, and a restart from
     "SubscriptionRouter: an owner c", `Vault ${VAULT}`.slice(0, 30), "Registry: adapter AgentVaultFa",
   ]);
   expect(st.lastBlock).toBe(198); // head minus 2 confirmations
-  expect(src.calls.every((s) => ["0x8da5cb5b", "0xe30c3978"].includes(s))).toBe(true); // views only
+  // views only: owner, pendingOwner, and the owner Safe's getModulesPaginated / getStorageAt
+  expect(src.calls.every((s) => ["0x8da5cb5b", "0xe30c3978", "0xcc2f8452", "0x5624b25b"].includes(s))).toBe(true);
+  expect(r.notes.some((n) => n.startsWith(`owner Safe ${SAFE} read failed`))).toBe(true); // not recorded: a note, no alert
   const again = await runPass(src, c, JSON.parse(JSON.stringify(st)), dep, cfg, {});
   expect(again.alerts).toEqual([]);
+});
+
+test("a pass reads the owner Safe's modules, guard and handler each pass and watches its events (P-J-01)", async () => {
+  const dep = { chainId: 99801, addresses: { AgentRegistry: REG, SubscriptionRouter: ROUTER }, blocks: { AgentRegistry: 100 } };
+  const cfg = { ...DEFAULTS, chunkBlocks: 50 };
+  const owner = "0x" + w(SAFE);
+  const page = (n: number) => "0x" + w(64) + w(1) + w(n) + (n ? w(UNLISTED) : "");
+  const slotWord = (a: string) => "0x" + w(32) + w(32) + w(a);
+  const views = (mods: number, guard: string, handler: string) => ({
+    [`${REG}:0x8da5cb5b`]: owner, [`${REG}:0xe30c3978`]: "0x" + w(ZERO), [`${ROUTER}:0x8da5cb5b`]: owner, [`${ROUTER}:0xe30c3978`]: "0x" + w(ZERO),
+    [`${SAFE}:0xcc2f8452${w(1)}${w(10)}`]: page(mods),
+    [`${SAFE}:0x5624b25b4a204f620c8c5ccdca3fd54d003badd85ba500436a431f0cbda4f558c93c34c8${w(1)}`]: slotWord(guard), // not-a-key: public Safe code hash, storage slot or test word
+    [`${SAFE}:0x5624b25b6c9a6c4a39284e37ed1cf53d337577d14212a4870fb976a4366c693b939918d5${w(1)}`]: slotWord(handler), // not-a-key: public Safe code hash, storage slot or test word
+  });
+  const c = makeCtx(99801, dep, { assets: [{ ...ctx().assets[USDC] }] }, cfg);
+  const st = emptyState(99801, 99);
+  const clean = await runPass(recorded([], views(0, ZERO, "0xfd0732dc9e303f09fcef3a7388ad10a83459ec99"), 200, 2_000_000_000), c, st, dep, cfg, {});
+  expect(clean.alerts).toEqual([]);
+  const logs = [log(SAFE, "EnabledModule", { module: UNLISTED }, 250)];
+  const bad = await runPass(recorded(logs, views(1, UNLISTED, UNLISTED), 300, 2_000_000_100), c, st, dep, cfg, {});
+  const acts = bad.alerts.filter((a) => a.severity === "ACT").map((a) => a.text);
+  expect(acts.some((t) => t.includes("1 module(s) enabled"))).toBe(true);
+  expect(acts.some((t) => t.includes(`guard ${UNLISTED} set`))).toBe(true);
+  expect(acts.some((t) => t.includes(`fallback handler is ${UNLISTED}`))).toBe(true);
+  expect(acts.some((t) => t.includes(`module ${UNLISTED} enabled`))).toBe(true); // the log
+  expect(bad.counts).toEqual({ EnabledModule: 1 });
 });
 
 test("the recorded testnet 46630 logs replay to the same counts as the first live run", async () => {

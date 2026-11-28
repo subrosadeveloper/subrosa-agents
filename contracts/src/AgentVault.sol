@@ -94,7 +94,10 @@ contract AgentVault {
     }
 
     /// @notice Kill the agent key now and clear the HyperCore binding. Funds stay put; the owner can withdraw
-    ///         whenever.
+    ///         whenever. A direct call does not use up the owner's factory nonce, so a setPolicy or bind signature
+    ///         handed out earlier stays valid until its deadline: to kill those too, revoke with revokeBySig or call
+    ///         factory.invalidateNonce() (SECURITY.md, signed actions). A held withdraw signature stays valid on
+    ///         purpose, so a relayed exit already on its way is never cancelled.
     function revoke() external onlyOwnerOrFactory {
         policy.agent = address(0);
         policy.agentUntil = 0;
@@ -142,7 +145,7 @@ contract AgentVault {
         if (tokenIn == tokenOut) revert SameToken();
         if (amountIn == 0) revert ZeroAmount();
 
-        uint256 usdIn = registry.valueUsd6(tokenIn, amountIn); // reverts: unlisted / stale / corporate action
+        uint256 usdIn = registry.valueUsd6(tokenIn, amountIn); // reverts: unlisted, or the price source refuses
         _spend(usdIn);
         uint256 minOut = registry.amountForUsd6(tokenOut, (usdIn * (10_000 - policy.maxSlippageBps)) / 10_000);
         if (minOut == 0) revert Slippage();

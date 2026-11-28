@@ -46,7 +46,8 @@ start_anvil() {
   local port i
   port="$(free_port)"
   if [ "$1" = "fork" ]; then
-    "$ANVIL" --port "$port" --fork-url "$FORK_URL" --accounts 1 --compute-units-per-second 30 --retries 20 \
+    # cancun: without it the fork's first eth_call fails with "Excess blob gas not set" (Elysium blocks)
+    "$ANVIL" --port "$port" --fork-url "$FORK_URL" --hardfork cancun --accounts 1 --compute-units-per-second 30 --retries 20 \
       > "$WORK/anvil.log" 2>&1 &
   else
     "$ANVIL" --port "$port" --chain-id "$1" > "$WORK/anvil.log" 2>&1 &

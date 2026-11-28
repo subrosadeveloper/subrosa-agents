@@ -1,10 +1,12 @@
 # Sampled mutation run used by the audit (Path 9). Each mutant edits one source line, runs the non-fork suite and
 # restores the file; a failing suite = killed. Run it on a scratch copy of contracts/, never on a working tree:
 #   python3 -I mutation/mutate.py <copy of contracts> <comma-separated src files> <sample size>
-# Audit run (seed 7, 80 mutants) over src/AgentVault.sol, src/AgentRegistry.sol, src/AgentVaultFactory.sol,
-# src/SubscriptionRouter.sol, src/ReceiptBoard.sol, src/gateways/LighterGateway.sol, src/adapters/AdapterLib.sol,
-# src/adapters/UniswapV4Adapter.sol: 63 of 80 killed before test/MutationKills.t.sol, 79 of 80 after (the one
-# survivor edits a trailing comment, an equivalent mutant).
+# Audit run before the Elysium port (seed 7, 80 mutants) over src/AgentVault.sol, src/AgentRegistry.sol,
+# src/AgentVaultFactory.sol, src/SubscriptionRouter.sol, src/ReceiptBoard.sol, src/adapters/AdapterLib.sol,
+# src/adapters/UniswapV4Adapter.sol and a venue gateway since removed (D48): 63 of 80 killed before
+# test/MutationKills.t.sol, 79 of 80 after (the one survivor edits a trailing comment, an equivalent mutant).
+# Port review r1 sampled src/AgentRegistry.sol and src/prices/PythPriceSource.sol: 77 of 80; the asset-timelock and
+# dust round-down survivors are now killed (test_source_swap_waits_out_the_timelock, test_dust_is_valued_at_one_unit_not_zero).
 import re, subprocess, sys, random, os
 os.chdir(sys.argv[1]); files=sys.argv[2].split(',')
 ops=[(r'(?<![<>=!])>=(?!=)','<'),(r'(?<![<>=!])<=(?!=)','>'),(r'(?<![<>=!-])>(?![>=])','<='),(r'(?<![<>=!])<(?![<=])','>='),(r'==','!='),(r'!=','=='),(r'\+(?![+=])','-'),(r'(?<!-)-(?![-=>])','+'),(r'\bif \((.+)\) revert','if (false) revert'),(r'&&','||'),(r'\|\|','&&')]

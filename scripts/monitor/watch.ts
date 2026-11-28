@@ -13,7 +13,7 @@ import os from "node:os";
 import path from "node:path";
 import { keccak256 } from "./keccak.ts";
 import {
-  checkHealth, checkRelayer, classify, condition, decode, emptyState, topicsFor,
+  SAFE_FALLBACK_HANDLER, checkHealth, checkRelayer, classify, condition, decode, emptyState, topicsFor,
   type Alert, type Asset, type Ctx, type RawLog, type State,
 } from "./events.ts";
 
@@ -140,7 +140,12 @@ const ZERO = "0x0000000000000000000000000000000000000000";
 const sel = (sig: string) => keccak256(sig).slice(0, 10);
 const SEL = {
   owner: sel("owner()"), pendingOwner: sel("pendingOwner()"), priceUsd18: sel("priceUsd18(address)"),
+  modules: sel("getModulesPaginated(address,uint256)"), storageAt: sel("getStorageAt(uint256,uint256)"),
 };
+// Safe 1.4.1 storage slots: keccak256("guard_manager.guard.address"), keccak256("fallback_manager.handler.address")
+const GUARD_SLOT = "4a204f620c8c5ccdca3fd54d003badd85ba500436a431f0cbda4f558c93c34c8";
+const HANDLER_SLOT = "6c9a6c4a39284e37ed1cf53d337577d14212a4870fb976a4366c693b939918d5";
+const SENTINEL_PAGE = "0".repeat(63) + "1" + (10).toString(16).padStart(64, "0"); // getModulesPaginated(0x1, 10)
 const addrArg = (a: string) => a.slice(2).toLowerCase().padStart(64, "0");
 const wordAt = (hex: string, i: number) => BigInt("0x" + (hex.slice(2 + i * 64, 2 + i * 64 + 64) || "0"));
 const asAddr = (hex: string) => "0x" + hex.slice(-40).toLowerCase();
@@ -160,9 +165,11 @@ export async function runPass(src: Source, ctx: Ctx, st: State, dep: Deployment,
   const owned = ["AgentRegistry", "SubscriptionRouter"].filter((k) => A[k]);
 
   // Views first: owners (our book's admin is the registry owner), pending 2-step transfers, prices of priced assets.
+  const safes: string[] = [];
   for (const k of owned) {
     try {
       const owner = asAddr(await src.call(A[k], SEL.owner));
+      if (owner !== ZERO && !safes.includes(owner)) safes.push(owner);
       if (k === "AgentRegistry" && !ctx.bookAdmins.includes(owner)) ctx.bookAdmins.push(owner);
       const pending = asAddr(await src.call(A[k], SEL.pendingOwner));
       alerts.push(...condition(st, `pending-owner:${k}`, pending !== ZERO, nowIso,
@@ -171,6 +178,27 @@ export async function runPass(src: Source, ctx: Ctx, st: State, dep: Deployment,
       notes.push(`${k} owner ${owner}, pending ${pending === ZERO ? "none" : pending}`);
     } catch (e) { notes.push(`${k} owner read failed: ${(e as Error).message}`); }
   }
+  // The owner Safe's extra powers, read each pass (an enable before the watcher's first block is seen too): a module
+  // acts as the Safe with no signatures, a guard can block its transactions, an unknown fallback handler answers
+  // isValidSignature for it. A failed read is a note (an owner that is not a Safe answers none of these).
+  for (const safe of safes) {
+    try {
+      const mods = Number(wordAt(await src.call(safe, SEL.modules + SENTINEL_PAGE), 2));
+      alerts.push(...condition(st, `safe-module:${safe}`, mods > 0, nowIso,
+        `Owner Safe ${safe}: ${mods} module(s) enabled. A module acts as the Safe with no signatures; if not planned, the signers disable it now; see RUNBOOK-TIMELOCK.md`,
+        `Owner Safe ${safe}: no module enabled any more`));
+      const slot = async (h: string) => asAddr("0x" + (await src.call(safe, SEL.storageAt + h + (1).toString(16).padStart(64, "0"))).slice(2 + 128, 2 + 192));
+      const guard = await slot(GUARD_SLOT), handler = await slot(HANDLER_SLOT);
+      alerts.push(...condition(st, `safe-guard:${safe}`, guard !== ZERO, nowIso,
+        `Owner Safe ${safe}: guard ${guard} set. A guard can block the Safe's transactions, cancels included; if not planned, the signers remove it; see RUNBOOK-TIMELOCK.md`,
+        `Owner Safe ${safe}: no guard any more`));
+      alerts.push(...condition(st, `safe-handler:${safe}`, handler !== ZERO && handler !== SAFE_FALLBACK_HANDLER, nowIso,
+        `Owner Safe ${safe}: fallback handler is ${handler}, not the Safe 1.4.1 one; it answers isValidSignature for the Safe. If not planned, the signers set it back; see RUNBOOK-TIMELOCK.md`,
+        `Owner Safe ${safe}: fallback handler is a known one again`));
+      notes.push(`owner Safe ${safe}: ${mods} module(s), guard ${guard === ZERO ? "none" : guard}, handler ${handler === ZERO ? "none" : handler}`);
+    } catch (e) { notes.push(`owner Safe ${safe} read failed (module, guard, handler not checked): ${(e as Error).message}`); }
+  }
+
   // W1 lists USDC only (fixed 1 USD, D45). A priced asset listed later is valued for the outflow lines at the
   // registry's own price (its price source checks staleness on chain); a failed read is a note, never an alert.
   for (const a of Object.values(ctx.assets)) {
@@ -193,7 +221,8 @@ export async function runPass(src: Source, ctx: Ctx, st: State, dep: Deployment,
   const head = opts.to ?? (await src.blockNumber()) - cfg.confirmations;
   const from = st.lastBlock + 1;
   const core = ["AgentRegistry", "SubscriptionRouter", "ReceiptBoard", "AgentVaultFactory"].map(lc).filter(Boolean) as string[];
-  const coreTopics = topicsFor(["owned", "registry", "router", "board", "factory"]);
+  for (const safe of safes) if (!core.includes(safe)) core.push(safe); // the owner Safe's module/guard/handler/signer events
+  const coreTopics = topicsFor(["owned", "registry", "router", "board", "factory", "safe"]);
   const vaultTopics = topicsFor(["vault"]);
   let chunk = cfg.chunkBlocks;
   for (let a = from; a <= head;) {
@@ -211,7 +240,7 @@ export async function runPass(src: Source, ctx: Ctx, st: State, dep: Deployment,
     for (const l of logs) {
       const d = decode(l);
       if (!d) continue;
-      if ((d.name === "Withdrawn" || d.name === "VenueFunded") && d.ts === undefined) d.ts = await src.blockTime(d.block);
+      if (d.name === "Withdrawn" && d.ts === undefined) d.ts = await src.blockTime(d.block);
       counts[d.name] = (counts[d.name] ?? 0) + 1;
       alerts.push(...classify(d, ctx, st));
     }

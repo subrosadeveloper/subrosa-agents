@@ -36,6 +36,13 @@ jobs:
       # Unit, fuzz and invariant tests. Fork tests skip because no RPC URL is set.
       - run: forge test
         working-directory: contracts
+      # Every test named in INVARIANTS.md still exists.
+      - run: bash scripts/check-invariants-rows.sh
+      # The deep invariant profile: 256 runs x 500 calls, with the not-vacuous check after each run.
+      - run: forge test --match-path "test/invariant/*"
+        working-directory: contracts
+        env:
+          FOUNDRY_PROFILE: deep
 
   sdk:
     runs-on: ubuntu-latest

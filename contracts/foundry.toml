@@ -22,6 +22,13 @@ runs = 64
 depth = 64
 fail_on_revert = false
 
+# the deep invariant profile (review r1 P-D-03): 256 runs x 500 calls = 128,000 calls per invariant
+#   FOUNDRY_PROFILE=deep forge test --match-path "test/invariant/*"
+[profile.deep.invariant]
+runs = 256
+depth = 500
+fail_on_revert = false
+
 [rpc_endpoints]
 elysium = "${ELYSIUM_RPC_URL}"
 elysium_testnet = "${ELYSIUM_TESTNET_RPC_URL}"

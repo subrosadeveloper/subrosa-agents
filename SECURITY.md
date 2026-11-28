@@ -17,8 +17,46 @@ contract, the steps to reproduce and the impact. We will acknowledge the report 
 
 - The owner's wallet is the root of trust. It derives the accounts and can approve, revoke and withdraw.
 - Agent keys are trade-only on every venue. Any change that could gate or delay the owner's exit is treated as a bug.
-- Contracts are not upgradeable. Registry additions (assets, adapters, venues) wait out a timelock; removals are instant.
-- Price checks use on-chain oracle feeds. Stale or missing prices stop new risk; they never stop an exit.
+- Contracts are not upgradeable. Registry additions (assets and adapters; there is no venue list) wait out a timelock;
+  removals are instant.
+- Prices: Elysium has no on-chain price yet, so W1 lists USDC only, at a fixed $1, and no adapter (accepted risk 6). A
+  priced asset added later is priced only by its listed price source; a source that refuses, answers zero or is stale
+  stops new risk and never stops an exit.
+- A price source is only as honest as the contract it reads. A `PythPriceSource` trusts the `pyth` address it was
+  built with: if that is not the official Pyth contract for the chain, whoever deployed it sets every price. Pyth has
+  no contract on Elysium today, so no Pyth source can be listed yet; when one is, the Safe signers check during the
+  listing delay that its `pyth()` is the address Pyth publishes for Elysium, and the listing's `verifiedBy` names that
+  check.
+- USDC on Elysium is the canonical-bridge token: a beacon proxy whose bridge owner can upgrade it (a fee, a hook, a
+  blocklist), minted only by the bridge gateway against USDC escrowed on HyperEVM. We hold it at a fixed $1: if it
+  lost its peg, every cap and price floor would be sized wrong once an adapter is listed (none is in W1). The
+  subscription router charges the payer exactly the quote and holds nothing; if the token ever took a fee on
+  transfer, the payees would receive less (tested in `SubscriptionRouterToken.t.sol`). Its exit path depends on the
+  bridge working; ours adds no other gate.
+- Not applicable on Elysium, with the reason: market-hours and trading-session guards (lesson ORC-6), because no
+  tokenized stock is listed on Elysium and USDC has no session; an L2 sequencer-uptime feed and its grace period
+  (ORC-7), because Elysium publishes no such feed and no on-chain price is read at all in W1. Both come back for
+  review with the first priced listing.
+- Signed actions and held signatures. Every owner action can be signed and relayed (`*BySig` on the factory); all of
+  them share one nonce per owner, so landing any of them kills every other signature made at that nonce. A direct
+  call from the owner's wallet (`revoke`, `setPolicy`, `bindHyperCoreAccount`, `withdraw`) does not use the nonce:
+  after a direct `revoke` a bind or policy signature handed out earlier still lands until its deadline. To kill held
+  signatures too, revoke with `revokeBySig`, or call `invalidateNonce()` on the factory once after the direct revoke.
+  The contract does not burn the nonce on a direct revoke on purpose: a withdraw signature already on its way through
+  the relayer must still land (tested in `HeldSignatures.t.sol`).
+- The HyperCore binding (`bindHyperCoreAccount`) is store-only and owner-asserted: `(hlAccount, registrar)` is what the
+  owner says, never proof that the HyperCore account is theirs; it moves no funds and changes no policy. Binding with
+  no live agent is allowed on purpose (set up before the agent). Both are set or both are zero, and a revoke clears
+  it. Privacy: the `HyperCoreAccountBound` event is public, so it links the vault (and its owner) to that HyperCore
+  account and its positions. When the bound account is the vault owner's own address (the strategy's fresh master)
+  the event adds no new link, since that address is already public on both sides; when it names another account it
+  publishes a new one. W1 does not use the binding, so an owner who does not want that link leaves it unset. Whether
+  W1.5 accepts this link or makes the event carry less is an open owner decision.
+- The owner Safe must be a plain Safe 1.4.1 (L2 or not): `scripts/deploy/lib.sh` `assert_safe` refuses an owner with
+  a module enabled (a module acts as the Safe with no signatures, bypassing the threshold), a guard (it can block the
+  Safe's transactions, cancels included), a fallback handler other than none or the 1.4.1
+  `CompatibilityFallbackHandler`, or code other than the SafeProxy 1.4.1 runtime over a Safe 1.4.1 singleton.
+  `check-deploy.sh` checks the same after deploy, and the watcher alerts on any change.
 - The enclave protects the strategy and keys from a remote or dishonest operator. It does not protect against someone
   with physical access to the server (published attacks on trusted execution hardware exist). Safety therefore rests on
   the vault and venue rules, and enclave guarantees come second.
@@ -146,17 +184,20 @@ contract, the steps to reproduce and the impact. We will acknowledge the report 
 | Watched | Source | Line |
 |---|---|---|
 | Owner change started, owner changed, owner change still waiting | `OwnershipTransferStarted`, `OwnershipTransferred`, `pendingOwner()` on the registry and the subscription router | ACT |
-| Every timelock queue | `AssetQueued`, `AdapterQueued`, `VenueQueued`, `DelayQueued`, `PlanQueued`, `PayeesQueued`, `RotationQueued` (our book) | ACT |
-| Every apply and cancel | `AssetSet`, `AdapterSet`, `VenueSet`, `DelaySet`, `DelayCancelled`, `PlanSet`, `PlanCancelled`, `PayeesSet`, `PayeesCancelled`, `ReporterRotated` | NOTE |
-| Asset, adapter or venue delist and relist | `AssetDelisted`, `AdapterSet(false)`, `VenueSet(false)`, then a later set (named a relist) | NOTE |
-| Large or unusual vault outflow | `Withdrawn`, `VenueFunded` from vaults found through `VaultOpened`: at or above the configured USD line, an unlisted token, or more than the configured count from one vault in a window | ACT |
-| Price feed stale past the listing's `maxStale` | `latestRoundData()` per listed feed, next to the registry's own `priceUsd18` | ACT when the market is open, INFO when closed |
+| Every timelock queue | `AssetQueued`, `AdapterQueued`, `DelayQueued`, `PlanQueued`, `PayeesQueued`, `RotationQueued` (our book) | ACT |
+| Every apply and cancel | `AssetSet`, `AdapterSet`, `DelaySet`, `DelayCancelled`, `PlanSet`, `PlanCancelled`, `PayeesSet`, `PayeesCancelled`, `ReporterRotated` | NOTE |
+| Asset or adapter delist and relist | `AssetDelisted`, `AdapterSet(false)`, then a later set (named a relist) | NOTE |
+| Large or unusual vault outflow | `Withdrawn` from vaults found through `VaultOpened`: at or above the configured USD line, an unlisted token, or more than the configured count from one vault in a window | ACT |
+| A priced asset's value | the registry's own `priceUsd18`, read each pass for the outflow lines (W1 has none); a failed read is a note | INFO |
+| The owner Safe's module, guard or fallback handler | `EnabledModule`, `ExecutionFromModuleSuccess`, `ChangedGuard`, `ChangedFallbackHandler` (a handler other than none or the 1.4.1 one) on the registry and router owner, and `getModulesPaginated` / `getStorageAt` read each pass (a state that was already there is seen too) | ACT (`DisabledModule`, a guard removed or a known handler: NOTE) |
+| The owner Safe's signers | `AddedOwner`, `RemovedOwner`, `ChangedThreshold` | ACT |
 | Relayer allowance ceiling reached | relayer `/metrics` (`relayer_allowance_gas_used`, `relayer_allowance_gas_ceiling`), once per UTC day | ACT |
 | Enclave digest changed | enclave `/v1/health` (version and compose hash) | ACT |
 
-- Stale inputs: a stale price feed is a warning, never a pause. The registry already refuses new risk on a stale price
-  and never blocks an exit, so the line says "nothing to pause"; when the watcher and the registry disagree about
-  staleness, the line says so and suggests a clock or RPC problem.
+- Stale inputs: a price the registry refuses is a note, never a pause. The registry already refuses new risk on a
+  stale or refused price and never blocks an exit.
+- Not watched yet: the bridged USDC beacon's `Upgraded` event (who upgrades the token); check it by hand before each
+  release until the watcher reads it.
 - Who acts: the Safe signers. Owner changes, timelock queues and reporter rotations follow
   [RUNBOOK-TIMELOCK.md](RUNBOOK-TIMELOCK.md) (an unplanned queue is removed or cancelled by the Safe; removals are
   instant). Relayer ceiling lines follow the relayer runbook. A large outflow is an owner's right; the team checks

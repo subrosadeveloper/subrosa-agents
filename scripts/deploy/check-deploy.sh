@@ -5,9 +5,10 @@
 # the local build (contracts/out), reads the same items from the chain, writes both to
 # scripts/deploy/out/<chainId>/manifest-expected.txt and manifest-observed.txt, and prints one line per mismatch.
 # Items: runtime code of every recorded contract against the current build (immutables masked, then checked one
-# by one as links), recorded codehash, owners and pending owners, delays, links between contracts, immutables and
+# by one as links), recorded codehash, owners and pending owners, the owner Safe (no module, no guard, a known
+# fallback handler, Safe 1.4.1 code off 31337), delays, links between contracts, immutables and
 # the payees, and on Elysium (99901, 99801) the W1 listing rule: the registry lists no asset other than USDC at a
-# fixed 1 USD with 6 decimals, no adapter is listed or pending, the registry has no venue list (D45, D48), and the
+# fixed 1 USD with 6 decimals and none other is pending, no adapter is listed or pending, the registry has no venue list (D45, D48), and the
 # listings file says the same. Exit 0 = every item matches; exit 1 = at least one mismatch (or a missing file).
 # SUBROSA_W1_CHAINS="<id> ..." adds chains to the W1 rule (the shell test uses it on a local chain); it never removes
 # 99901 or 99801.
@@ -86,6 +87,28 @@ item "delay.AgentRegistry" "$(cfg registryDelaySecs)" "$(call "$REG" "delay()(ui
 item "pendingDelayEta.AgentRegistry" "0" "$(call "$REG" "pendingDelayEta()(uint64)")"
 item "delay.SubscriptionRouter" "172800" "$(call "$ROUTER" "DELAY()(uint64)")"
 
+# 2b. the owner Safe has no extra power (P-J-01, lib.sh assert_safe): no module (it acts as the Safe with no
+# signatures), no guard (it can block a cancel), no fallback handler but none or the Safe 1.4.1 one; off the local
+# chain 31337 its code is the SafeProxy 1.4.1 runtime over a Safe 1.4.1 singleton. Always off a local RPC; on a local
+# chain (tests, fork rehearsal) whenever the Safe has code, as deploy.sh does.
+if ! is_local_rpc "$RPC" || [ "$("$CAST" codesize "$SAFE" --rpc-url "$RPC" 2>/dev/null || echo 0)" != "0" ]; then
+  mods="$("$CAST" call "$SAFE" "getModulesPaginated(address,uint256)(address[],address)" 0x0000000000000000000000000000000000000001 10 --rpc-url "$RPC" 2>/dev/null)" || mods="unreadable"
+  mods="$(printf '%s\n' "$mods" | head -1 | tr -d ' ')"
+  item "safe.modules" "[]" "${mods:-unreadable}"
+  g="$(slot_addr "$SAFE" "$SAFE_GUARD_SLOT" "$RPC")"
+  item "safe.guard" "$ZERO" "${g:-unreadable}"
+  h="$(slot_addr "$SAFE" "$SAFE_HANDLER_SLOT" "$RPC")"
+  if [ "$h" = "$ZERO" ] || [ "$h" = "$SAFE_FALLBACK_HANDLER" ]; then h=ok; fi
+  item "safe.fallbackHandler" "ok" "${h:-unreadable}"
+  if [ "$CHAIN" != "31337" ]; then
+    item "safe.proxyCodehash" "$SAFE_PROXY_CODEHASH" "$(code_keccak "$SAFE" "$RPC")"
+    mc="$(slot_addr "$SAFE" 0 "$RPC")"; sh="$(code_keccak "$mc" "$RPC")"
+    case " $SAFE_SINGLETONS " in *" $mc "*) ;; *) sh="not-a-singleton:$mc" ;; esac
+    case " $SAFE_SINGLETON_CODEHASHES " in *" $sh "*) sh=ok ;; esac
+    item "safe.singleton" "ok" "${sh:-unreadable}"
+  fi
+fi
+
 # 3. links and immutables
 item "link.AgentVaultFactory.registry" "$REG" "$(call "$FAC" "registry()(address)")"
 item "link.AgentVaultFactory.implementation" "$(addr_of AgentVaultImplementation)" "$(call "$FAC" "implementation()(address)")"
@@ -135,12 +158,22 @@ if [ "$W1" = "1" ]; then
   ASSETS="$(topics_of 'AssetSet(address)')" || logs_ok=no
   ADAPTERS="$(topics_of 'AdapterSet(address,bool)')" || logs_ok=no
   QUEUED="$(topics_of 'AdapterQueued(address,uint64)')" || logs_ok=no
+  QASSETS="$(topics_of 'AssetQueued(address,uint64)')" || logs_ok=no
   item "w1.logs.AgentRegistry" "yes" "$logs_ok"
   for t in $ASSETS; do
     cur="$(lower "$(tuple "$t")")"
     case "$cur" in "(false,"*) continue ;; esac # delisted: nothing to check
     if [ "$t" = "$USDC_L" ]; then item "w1.asset.$t" "(true,true,6,$ZERO)" "$cur"
     else item "w1.asset.$t" "not-listed(only-USDC-in-W1)" "$cur"; fi
+  done
+  # a queued asset applies after the delay by anyone: only USDC at (true,true,6,0) may wait in the queue (P-J-02)
+  for t in $QASSETS; do
+    praw="$("$CAST" call "$REG" "pendingAsset(address)((bool,bool,uint8,address),uint64)" "$t" --rpc-url "$RPC" 2>/dev/null)" || praw="unreadable"
+    eta="$(printf '%s\n' "$praw" | tail -1 | awk '{print $1}')"
+    [ "$eta" != "0" ] || continue # applied or cancelled: nothing waits
+    pcfg="$(lower "$(printf '%s\n' "$praw" | head -1 | tr -d ' ')")"
+    if [ "$t" = "$USDC_L" ]; then item "w1.pending.$t" "(true,true,6,$ZERO)" "$pcfg"
+    else item "w1.pending.$t" "not-queued(only-USDC-in-W1)" "queued:$pcfg"; fi
   done
   for t in $ADAPTERS $QUEUED; do
     item "w1.adapter.$t.listed" "false" "$(call "$REG" "isAdapter(address)(bool)" "$t")"

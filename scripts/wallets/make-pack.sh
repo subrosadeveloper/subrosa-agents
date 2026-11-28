@@ -196,6 +196,9 @@ $(addr_of safe-signer-1)
 $(addr_of safe-signer-2)
 $(addr_of safe-signer-3)
 Created by safe-signer-1 through SafeProxyFactory 0x4e1DCf7AD4e460CfD30791CCC4F9c8a4f820ec67 (SafeL2 0x29fcB43b46531BcA003ddC8FCB67FFE91900C762).
+setup: to 0x0000000000000000000000000000000000000000 and data 0x (no module), fallbackHandler 0xfd0732Dc9E303f09fCEf3a7388Ad10A83459Ec99
+(CompatibilityFallbackHandler 1.4.1: needed for signed vault actions by the Safe), no payment. deploy.sh refuses a Safe
+with a module, a guard or another fallback handler.
 Put the new Safe address into contracts/script/config/99901.json "safe" (and safeOwners, safeThreshold 2).
 EOF
 

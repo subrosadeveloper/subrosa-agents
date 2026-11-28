@@ -15,6 +15,29 @@ contract ZeroSource is IPriceSource {
     }
 }
 
+/// @dev A source that always answers the price it was given.
+contract ConstSource is IPriceSource {
+    uint256 public px;
+
+    function set(uint256 p) external {
+        px = p;
+    }
+
+    function priceUsd18(address) external view returns (uint256) {
+        return px;
+    }
+}
+
+/// @dev A source that returns 16 bytes instead of one word: the registry's decode must fail closed.
+contract ShortSource {
+    fallback() external {
+        assembly {
+            mstore(0, shl(128, 1))
+            return(0, 16)
+        }
+    }
+}
+
 contract AgentRegistryTest is AgentFixture {
     function test_adding_power_waits() public {
         address a2 = address(0xADA);
@@ -204,5 +227,61 @@ contract AgentRegistryTest is AgentFixture {
         registry.queueAsset(address(0xA55E7), Asset(true, true, 6, address(0))); // no code, no decimals()
         registry.queueAsset(address(d), Asset(true, true, 6, address(0)));
         vm.stopPrank();
+    }
+
+    // ── review r1 (P-A-02, P-D-02): kill tests for the early-apply and dust round-down mutants ──
+
+    /// Re-pointing a listed asset at a new source waits out the delay: apply at once and at eta-1 are refused and the
+    /// old source still prices; the new one prices only from eta.
+    function test_source_swap_waits_out_the_timelock() public {
+        ConstSource c = new ConstSource();
+        c.set(123e18);
+        vm.prank(safe);
+        registry.queueAsset(address(nvda), Asset(true, false, 18, address(c)));
+        vm.expectRevert(AgentRegistry.TooEarly.selector);
+        registry.applyAsset(address(nvda));
+        vm.warp(block.timestamp + registry.delay() - 1);
+        vm.expectRevert(AgentRegistry.TooEarly.selector);
+        registry.applyAsset(address(nvda));
+        assertEq(registry.priceUsd18(address(nvda)), 200e18, "old source until eta");
+        vm.warp(block.timestamp + 1);
+        registry.applyAsset(address(nvda));
+        assertEq(registry.priceUsd18(address(nvda)), 123e18, "new source from eta");
+    }
+
+    /// Value rounds up: one base unit of a priced asset is worth one micro-dollar against the caps, never zero.
+    function test_dust_is_valued_at_one_unit_not_zero() public view {
+        assertEq(registry.valueUsd6(address(nvda), 1), 1, "dust is one unit");
+        assertEq(registry.valueUsd6(address(nvda), 0), 0, "zero is zero");
+        assertEq(registry.valueUsd6(address(nvda), 1e18 + 1), 200e6 + 1, "a remainder rounds up");
+    }
+
+    /// Splitting a trade never values it lower than the whole (attack: dodge the day cap with many small trades).
+    function testFuzz_split_never_undercounts(uint256 a, uint256 b) public view {
+        a = bound(a, 1, 1e24);
+        b = bound(b, 1, 1e24);
+        assertTrue(registry.valueUsd6(address(nvda), a) + registry.valueUsd6(address(nvda), b) >= registry.valueUsd6(address(nvda), a + b));
+        assertTrue(registry.valueUsd6(address(usdc), a) + registry.valueUsd6(address(usdc), b) >= registry.valueUsd6(address(usdc), a + b));
+    }
+
+    function testFuzz_value_roundtrip_fixed(uint256 usd) public view {
+        usd = bound(usd, 0, type(uint64).max);
+        assertEq(registry.valueUsd6(address(usdc), registry.amountForUsd6(address(usdc), usd)), usd, "USDC exact");
+    }
+
+    /// A source with no code or with short return data fails closed (reverts), never prices at zero.
+    function test_source_with_no_code_or_short_data_fails_closed() public {
+        address[2] memory srcs = [address(0xE0A), address(new ShortSource())];
+        for (uint256 i; i < 2; i++) {
+            address t = address(new DecToken(18));
+            vm.prank(safe);
+            registry.queueAsset(t, Asset(true, false, 18, srcs[i]));
+            vm.warp(block.timestamp + registry.delay());
+            registry.applyAsset(t);
+            vm.expectRevert();
+            registry.priceUsd18(t);
+            vm.expectRevert();
+            registry.valueUsd6(t, 1e18);
+        }
     }
 }

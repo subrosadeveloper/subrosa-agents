@@ -38,6 +38,16 @@ S="$(mock_safe "$SINGLETON" "$O1,$O2,$O3" 3)"; cfg "$S" 4 "$OWN"
 expect_stop "a threshold above the owner count is refused by config" "threshold is 3, config says 4"
 S="$(mock_safe "$SINGLETON" "$O1,$O2,0x00000000000000000000000000000000000b0009" 2)"; cfg "$S" 2 "$OWN"
 expect_stop "a wrong signer set" "signer set differs"
+# P-J-01: a module bypasses the threshold, a guard can block the Safe, an unknown fallback handler can sign for it
+S="$(mock_safe "$SINGLETON" "$O1,$O2,$O3" 2)"; cfg "$S" 2 "$OWN"
+send_as "$SND" "$S" 'addModule(address)' 0x0000000000000000000000000000000000000Bad
+expect_stop "a Safe with a module" "has a module enabled"
+S="$(mock_safe "$SINGLETON" "$O1,$O2,$O3" 2)"; cfg "$S" 2 "$OWN"
+"$CAST" rpc anvil_setStorageAt "$S" "$SAFE_GUARD_SLOT" 0x0000000000000000000000000000000000000000000000000000000000000bad --rpc-url "$RPC" >/dev/null # not-a-key: public Safe code hash, storage slot or test word
+expect_stop "a Safe with a guard" "has a guard set"
+S="$(mock_safe "$SINGLETON" "$O1,$O2,$O3" 2)"; cfg "$S" 2 "$OWN"
+"$CAST" rpc anvil_setStorageAt "$S" "$SAFE_HANDLER_SLOT" 0x0000000000000000000000000000000000000000000000000000000000000bad --rpc-url "$RPC" >/dev/null # not-a-key: public Safe code hash, storage slot or test word
+expect_stop "a Safe with an unknown fallback handler" "fallback handler is 0x"
 
 S="$(mock_safe "$SINGLETON" "$O3,$O1,$O2" 2)"; cfg "$S" 2 "$OWN"
 /bin/bash "$D_DIR/deploy.sh" 31337 "$RPC" > "$WORK/good" 2>&1 || fail "good Safe: $(grep STOP "$WORK/good" | head -2)"

@@ -28,11 +28,11 @@ need_tools() {
   [ -x "$JQ" ] || die "jq not found at $JQ"
 }
 
+# is_local_rpc <url>: true only for plain http to 127.0.0.1 or localhost, an optional port, an optional path. Any "@"
+# (userinfo, so the real host comes after it) or any other host is not local: "http://127.0.0.1:1@remote" is remote.
 is_local_rpc() {
-  case "$1" in
-    http://127.0.0.1:*|http://localhost:*|http://127.0.0.1|http://localhost) return 0 ;;
-    *) return 1 ;;
-  esac
+  case "$1" in *@*) return 1 ;; esac
+  printf '%s' "$1" | grep -Eq '^http://(127\.0\.0\.1|localhost)(:[0-9]+)?(/[^@]*)?$'
 }
 
 # check_chain <chainId> <rpc>: the RPC must answer with the chain id the caller named.
@@ -108,16 +108,72 @@ cnum() { "$CAST" call "$@" | awk '{print $1}'; }
 # Safe 1.4.1 singletons on Elysium 99901 (docs/research/elysium-facts.md 5.1; same code as Arbitrum One): Safe and
 # SafeL2. Elysium testnet 99801 has no Safe 1.4.1 at these addresses (checked 2026-11-27): deploy one there first.
 SAFE_SINGLETONS="0x41675c099f32341bf84bfc5382af534df5c7461a 0x29fcb43b46531bca003ddc8fcb67ffe91900c762"
+# Runtime codehashes read on 99901 on 2026-11-27 (elysium-facts 5.1): Safe 1.4.1, SafeL2 1.4.1, and the SafeProxy 1.4.1
+# runtime that ProxyFactory 1.4.1 0x4e1D...ec67 creates (the same for every proxy: the singleton sits in slot 0).
+SAFE_SINGLETON_CODEHASHES="0x1fe2df852ba3299d6534ef416eefa406e56ced995bca886ab7a553e6d0c5e1c4 0xb1f926978a0f44a2c0ec8fe822418ae969bd8c3f18d61e5103100339894f81ff" # not-a-key: public Safe code hash, storage slot or test word
+SAFE_PROXY_CODEHASH="0xd7d408ebcd99b2b70be43e20253d6d92a8ea8fab29bd3be7f55b10032331fb4c" # not-a-key: public Safe code hash, storage slot or test word
+# Safe 1.4.1 CompatibilityFallbackHandler (the handler that answers isValidSignature for signed vault actions).
+SAFE_FALLBACK_HANDLER="0xfd0732dc9e303f09fcef3a7388ad10a83459ec99"
+# Safe storage slots: keccak256("guard_manager.guard.address") and keccak256("fallback_manager.handler.address").
+SAFE_GUARD_SLOT="0x4a204f620c8c5ccdca3fd54d003badd85ba500436a431f0cbda4f558c93c34c8" # not-a-key: public Safe code hash, storage slot or test word
+SAFE_HANDLER_SLOT="0x6c9a6c4a39284e37ed1cf53d337577d14212a4870fb976a4366c693b939918d5" # not-a-key: public Safe code hash, storage slot or test word
+
+# code_keccak <address> <rpc>: keccak256 of the runtime code read with eth_getCode, lower case ("" when the read
+# fails). Not `cast codehash`: that reads eth_getProof, which an anvil fork answers with the empty hash for an account
+# it has touched.
+code_keccak() {
+  local c
+  c="$("$CAST" code "$1" --rpc-url "$2" 2>/dev/null)" || { echo ""; return 0; }
+  lower "$("$CAST" keccak "$c")"
+}
+
+# slot_addr <contract> <slot> <rpc>: the address held in a storage slot, lower case ("" when the read fails)
+slot_addr() {
+  local v
+  v="$("$CAST" storage "$1" "$2" --rpc-url "$3" 2>/dev/null)" || { echo ""; return 0; }
+  printf '0x%s' "$(printf '%s' "$v" | tr 'A-F' 'a-f' | sed 's/^0x//' | tail -c 40)"
+}
+
+# safe_powers <safe> <rpc>: prints one STOP reason per extra power found, nothing when the Safe has none. A module
+# executes as the Safe with no signatures (it bypasses the threshold); a guard can block the Safe's transactions (a
+# cancel during a listing's delay); a fallback handler other than none or the 1.4.1 CompatibilityFallbackHandler could
+# answer isValidSignature for the Safe. Every read that fails is a reason too (never read as "none").
+safe_powers() {
+  local safe="$1" rpc="$2" mods g h
+  mods="$("$CAST" call "$safe" "getModulesPaginated(address,uint256)(address[],address)" 0x0000000000000000000000000000000000000001 10 --rpc-url "$rpc" 2>/dev/null)" \
+    || { echo "getModulesPaginated() failed"; return 0; }
+  mods="$(printf '%s\n' "$mods" | head -1 | tr -d '[] ')"
+  [ -z "$mods" ] || echo "it has a module enabled ($mods): a module acts as the Safe with no signatures"
+  g="$(slot_addr "$safe" "$SAFE_GUARD_SLOT" "$rpc")"
+  if [ -z "$g" ]; then echo "the guard slot could not be read"
+  elif [ "$g" != "$ZERO" ]; then echo "it has a guard set ($g)"; fi
+  h="$(slot_addr "$safe" "$SAFE_HANDLER_SLOT" "$rpc")"
+  if [ -z "$h" ]; then echo "the fallback handler slot could not be read"
+  elif [ "$h" != "$ZERO" ] && [ "$h" != "$SAFE_FALLBACK_HANDLER" ]; then
+    echo "its fallback handler is $h, not none or the Safe 1.4.1 CompatibilityFallbackHandler $SAFE_FALLBACK_HANDLER"
+  fi
+}
 
 # assert_safe <chainId> <safe> <configFile> <rpc>: the owner is a Safe 1.4.1 proxy (slot 0 = a recorded singleton),
 # its owner count covers its threshold, and it matches config .safeThreshold / .safeOwners when those are set.
+# It has no module, no guard and no fallback handler but the 1.4.1 one (safe_powers). Off the local chain 31337 the
+# proxy's codehash is the SafeProxy 1.4.1 one and the singleton's codehash a recorded Safe 1.4.1 one (a contract that
+# only mimics the Safe's storage and views is refused).
 # On 99901 both config fields are required and the threshold must be at least 2 (no single key holds owner power).
 assert_safe() {
-  local chain="$1" safe="$2" cfg="$3" rpc="$4" slot mc thr owners n want wthr
+  local chain="$1" safe="$2" cfg="$3" rpc="$4" slot mc sh thr owners n want wthr why
   [ "$("$CAST" codesize "$safe" --rpc-url "$rpc")" != "0" ] || die "safe $safe has no code on chain $chain"
   slot="$("$CAST" storage "$safe" 0 --rpc-url "$rpc")" || die "safe $safe: slot 0 could not be read"
   mc="0x$(printf '%s' "$slot" | tr 'A-F' 'a-f' | sed 's/^0x//' | tail -c 40)"
   case " $SAFE_SINGLETONS " in *" $mc "*) ;; *) die "safe $safe is not a Safe 1.4.1 proxy (slot 0 is $mc)" ;; esac
+  if [ "$chain" != "31337" ]; then
+    [ "$(code_keccak "$safe" "$rpc")" = "$SAFE_PROXY_CODEHASH" ] \
+      || die "safe $safe is not a Safe 1.4.1 proxy (its codehash is not the SafeProxy 1.4.1 one)"
+    sh="$(code_keccak "$mc" "$rpc")"
+    case " $SAFE_SINGLETON_CODEHASHES " in *" $sh "*) ;; *) die "safe $safe: singleton $mc does not hold the Safe 1.4.1 code (codehash $sh)" ;; esac
+  fi
+  why="$(safe_powers "$safe" "$rpc")"
+  [ -z "$why" ] || die "safe $safe: $(printf '%s' "$why" | tr '\n' ';' | sed 's/;$//; s/;/; /g')"
   thr="$(cnum "$safe" "getThreshold()(uint256)" --rpc-url "$rpc")" || die "safe $safe: getThreshold() failed"
   owners="$("$CAST" call "$safe" "getOwners()(address[])" --rpc-url "$rpc" | tr -d '[] ' | tr ',' '\n' | tr 'A-F' 'a-f' | grep . | sort)" \
     || die "safe $safe: getOwners() failed"
@@ -131,7 +187,7 @@ assert_safe() {
   fi
   if [ -n "$wthr" ] && [ "$thr" != "$wthr" ]; then die "safe $safe: threshold is $thr, config says $wthr"; fi
   if [ -n "$want" ] && [ "$owners" != "$want" ]; then die "safe $safe: signer set differs from config/$chain.json safeOwners"; fi
-  say "safe: $safe is a Safe, $thr of $n signers"
+  say "safe: $safe is a Safe, $thr of $n signers (no module, no guard)"
 }
 
 # require_clean_tree <chainId> <rpc>: chain 99901 is deployed only from committed files (contract sources, forge

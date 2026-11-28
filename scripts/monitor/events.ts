@@ -8,7 +8,7 @@ export interface Alert { key: string; severity: Severity; text: string }
 type Ty = "address" | "bytes32" | "uint" | "bool";
 interface Param { name: string; ty: Ty; indexed?: boolean }
 interface EventDef { name: string; sig: string; params: Param[]; topic: string; scope: Scope }
-export type Scope = "owned" | "registry" | "router" | "board" | "factory" | "vault";
+export type Scope = "owned" | "registry" | "router" | "board" | "factory" | "vault" | "safe";
 
 const P = (name: string, ty: Ty, indexed = false): Param => ({ name, ty, indexed });
 function ev(scope: Scope, name: string, params: Param[], solTypes: string[]): EventDef {
@@ -46,7 +46,19 @@ export const EVENTS: EventDef[] = [
   ev("vault", "Swapped", [P("tokenIn", "address", true), P("tokenOut", "address", true), P("amountIn", "uint"), P("amountOut", "uint")], ["address", "address", "uint256", "uint256"]),
   ev("vault", "HyperCoreAccountBound", [P("hlAccount", "address", true), P("registrar", "address", true)], ["address", "address"]),
   ev("vault", "Withdrawn", [P("token", "address", true), P("to", "address", true), P("amount", "uint")], ["address", "address", "uint256"]),
+  // The owner Safe (Safe 1.4.1, not in contracts/src; indexed as in safe-smart-account v1.4.1, EnabledModule checked on
+  // an Elysium fork 2026-11-27). A module or a guard changes who can act for the owner of the registry and the router.
+  ev("safe", "EnabledModule", [P("module", "address", true)], ["address"]),
+  ev("safe", "DisabledModule", [P("module", "address", true)], ["address"]),
+  ev("safe", "ExecutionFromModuleSuccess", [P("module", "address", true)], ["address"]),
+  ev("safe", "ChangedGuard", [P("guard", "address", true)], ["address"]),
+  ev("safe", "ChangedFallbackHandler", [P("handler", "address", true)], ["address"]),
+  ev("safe", "AddedOwner", [P("owner", "address", true)], ["address"]),
+  ev("safe", "RemovedOwner", [P("owner", "address", true)], ["address"]),
+  ev("safe", "ChangedThreshold", [P("threshold", "uint")], ["uint256"]),
 ];
+/** Safe 1.4.1 CompatibilityFallbackHandler on Elysium (docs/research/elysium-facts.md 5.1): the only handler expected. */
+export const SAFE_FALLBACK_HANDLER = "0xfd0732dc9e303f09fcef3a7388ad10a83459ec99";
 const BY_TOPIC = new Map(EVENTS.map((e) => [e.topic, e]));
 export const topicsFor = (scopes: Scope[]) => EVENTS.filter((e) => scopes.includes(e.scope)).map((e) => e.topic);
 
@@ -115,6 +127,7 @@ const usd = (n: number) => `$${Math.round(n).toLocaleString("en-US")}`;
 const add = (list: string[], v: string) => { if (!list.includes(v)) list.push(v); };
 const drop = (list: string[], v: string) => { const i = list.indexOf(v); if (i >= 0) list.splice(i, 1); };
 const RUNBOOK = "see RUNBOOK-TIMELOCK.md";
+const ZERO_ADDR = "0x0000000000000000000000000000000000000000";
 
 export function amountText(ctx: Ctx, token: string, amount: bigint): { text: string; usd?: number } {
   const a = ctx.assets[token.toLowerCase()];
@@ -195,6 +208,22 @@ export function classify(d: Decoded, ctx: Ctx, st: State): Alert[] {
         : `Vault ${short(d.address)}: bound to HyperCore account ${a.hlAccount} (registrar ${a.registrar}); store-only, no funds move`);
     case "Withdrawn":
       return outflow(d, ctx, st, out);
+    case "EnabledModule":
+      return out("ACT", `Owner Safe ${short(d.address)}: module ${a.module} enabled. A module acts as the Safe with no signatures, so the threshold no longer protects the registry and the router. If not planned, the signers disable it now (disableModule); ${RUNBOOK}`);
+    case "DisabledModule": return out("NOTE", `Owner Safe ${short(d.address)}: module ${a.module} disabled`);
+    case "ExecutionFromModuleSuccess":
+      return out("ACT", `Owner Safe ${short(d.address)}: module ${a.module} executed a transaction as the Safe without signatures. Check what it did; ${RUNBOOK}`);
+    case "ChangedGuard":
+      return out(a.guard === ZERO_ADDR ? "NOTE" : "ACT", a.guard === ZERO_ADDR
+        ? `Owner Safe ${short(d.address)}: guard removed`
+        : `Owner Safe ${short(d.address)}: guard ${a.guard} set. A guard can block the Safe's transactions, cancels included. If not planned, the signers remove it (setGuard to zero); ${RUNBOOK}`);
+    case "ChangedFallbackHandler":
+      return out(a.handler === ZERO_ADDR || a.handler === SAFE_FALLBACK_HANDLER ? "NOTE" : "ACT", a.handler === ZERO_ADDR || a.handler === SAFE_FALLBACK_HANDLER
+        ? `Owner Safe ${short(d.address)}: fallback handler set to ${a.handler === ZERO_ADDR ? "none" : "the Safe 1.4.1 CompatibilityFallbackHandler"}`
+        : `Owner Safe ${short(d.address)}: fallback handler changed to ${a.handler}, not the Safe 1.4.1 one. It answers isValidSignature for the Safe; if not planned, the signers set it back; ${RUNBOOK}`);
+    case "AddedOwner": return out("ACT", `Owner Safe ${short(d.address)}: signer ${a.owner} added. Check this was planned`);
+    case "RemovedOwner": return out("ACT", `Owner Safe ${short(d.address)}: signer ${a.owner} removed. Check this was planned`);
+    case "ChangedThreshold": return out("ACT", `Owner Safe ${short(d.address)}: threshold is now ${a.threshold}. Check this was planned (at least 2 on mainnet)`);
   }
   return [];
 }

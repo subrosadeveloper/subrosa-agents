@@ -3,7 +3,7 @@
 # stand-in USDC: USDC at a fixed 1 USD and 6 decimals is the one listing W1 accepts (D45); a priced asset is refused
 # for a bad verifiedBy ("<who> <date> <https link>"), a token whose symbol() is not the listing's, and, with all of
 # that right, by the W1 rule itself; USDC at other decimals or priced is refused; a file naming venues is refused
-# (D48). On a plain local chain (31337, no W1 rule) the price-source gates refuse a priced asset with no source, a
+# (D48), and a 6-decimal token named USDC at an address other than config.usdc is refused (P-A-01). On a plain local chain (31337, no W1 rule) the price-source gates refuse a priced asset with no source, a
 # source with no code and a fixed asset that names a source. Every refusal writes no batch.
 . "$(cd "$(dirname "$0")" && pwd -P)/helpers.sh"
 start_anvil 99901
@@ -15,7 +15,8 @@ mk() { local c="$1"; shift; ( cd "$CONTRACTS" && "$FORGE" create "$c" --unlocked
 USDC="$(mk src/mocks/MockUSDC.sol:MockUSDC)"
 WHYPE="$(mk src/mocks/MockERC20.sol:MockERC20 "Wrapped HYPE" WHYPE 18)"
 SRC="$(mk src/mocks/MockPriceSource.sol:MockPriceSource "WHYPE / USD" 86400)"
-[ -n "$USDC" ] && [ -n "$WHYPE" ] && [ -n "$SRC" ] || fail "stand-ins not deployed"
+FAKE="$(mk src/mocks/MockERC20.sol:MockERC20 "Fake USDC" USDC 6)" # P-A-01: a look-alike at another address
+[ -n "$USDC" ] && [ -n "$WHYPE" ] && [ -n "$SRC" ] && [ -n "$FAKE" ] || fail "stand-ins not deployed"
 send_as "$DEP" "$SRC" 'pushNow(int256)' 2500000000 || fail "price"
 jedit "$CONFIG_DIR/99901.json" ".usdc = \"$USDC\""
 echo 99901 | SUBROSA_ARM=99901 SUBROSA_SENDER="$DEP" /bin/bash "$D_DIR/deploy.sh" 99901 "$RPC" > "$WORK/d" 2>&1 || fail "deploy: $(tail -3 "$WORK/d")"
@@ -50,6 +51,7 @@ refused 99901 "verifiedBy without a link" ".assets += [$PRICED] | .assets[1].ver
 refused 99901 "verifiedBy dated in the future" ".assets += [$PRICED] | .assets[1].verifiedBy = \"ops-desk 2099-01-01 https://example.org/x\"" "verifiedBy must read"
 refused 99901 "a token that calls itself USDC" ".assets += [$PRICED] | .assets[1].token = \"$USDC\"" "calls itself 'USDC'"
 refused 99901 "a priced asset with every gate met" ".assets += [$PRICED]" "asset WHYPE: W1 on Elysium lists only USDC"
+refused 99901 "a 6-decimal token named USDC that is not config.usdc" ".assets[0].token = \"$FAKE\"" "is not the configured USDC"
 refused 99901 "a file that names venues" '.venues = []' "the registry has no venue list"
 
 # price-source gates, on a plain local chain (no W1 rule)

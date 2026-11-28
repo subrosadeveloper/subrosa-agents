@@ -22,15 +22,13 @@ Solidity 0.8.28, evm_version cancun, no upgradeability. Third-party and in-house
 - `contracts/src/adapters/ZeroExAdapter.sol`
 - `contracts/src/adapters/interfaces/ISwapRouter02.sol`
 - `contracts/src/adapters/interfaces/IUniswapV4.sol`
-- `contracts/src/adapters/interfaces/IVenues.sol`
-- `contracts/src/gateways/ArcusGateway.sol`
-- `contracts/src/gateways/LighterGateway.sol`
-- `contracts/src/interfaces/AggregatorV3Interface.sol`
 - `contracts/src/interfaces/IERC20.sol`
-- `contracts/src/interfaces/IERC8056.sol`
+- `contracts/src/interfaces/IPriceSource.sol`
+- `contracts/src/interfaces/IPyth.sol`
 - `contracts/src/libraries/AgentTypes.sol`
 - `contracts/src/libraries/ECDSA.sol`
 - `contracts/src/libraries/SafeTransferLib.sol`
+- `contracts/src/prices/PythPriceSource.sol`
 - `contracts/src/utils/EIP712.sol`
 - `contracts/src/utils/Owned2Step.sol`
 
@@ -43,9 +41,12 @@ Solidity 0.8.28, evm_version cancun, no upgradeability. Third-party and in-house
 
 ### Shell and TypeScript tooling
 
+- `scripts/check-invariants-rows.sh`
 - `scripts/ci-local.sh`
 - `scripts/deploy/apply-listings.sh`
+- `scripts/deploy/check-deploy.sh`
 - `scripts/deploy/deploy.sh`
+- `scripts/deploy/doctor.sh`
 - `scripts/deploy/gen-contracts.ts`
 - `scripts/deploy/lib.sh`
 - `scripts/deploy/queue-listings.sh`
@@ -53,6 +54,15 @@ Solidity 0.8.28, evm_version cancun, no upgradeability. Third-party and in-house
 - `scripts/exit/exit.sh`
 - `scripts/exit/lib.sh`
 - `scripts/exit/signer.ts`
+- `scripts/monitor/events.ts`
+- `scripts/monitor/watch.ts`
+- `scripts/timelock/apply.sh`
+- `scripts/timelock/ledger.sh`
+- `scripts/timelock/lib.sh`
+- `scripts/timelock/rehearse.sh`
+- `scripts/timelock/safe-batch.sh`
+- `scripts/timelock/status.sh`
+- `scripts/wallets/make-pack.sh`
 
 ## Tier 3: off-chain services and clients
 
@@ -69,6 +79,7 @@ Keys held by the enclave are trade-only on every venue. The relayer pays gas for
 - `app/src/bot/store.ts`
 - `app/src/bot/tg.ts`
 - `app/src/bot/types.ts`
+- `app/src/cors.ts`
 - `app/src/enclave/api.ts`
 - `app/src/enclave/canon.ts`
 - `app/src/enclave/config.ts`
@@ -120,14 +131,8 @@ Keys held by the enclave are trade-only on every venue. The relayer pays gas for
 - `app/src/statements/store.ts`
 - `app/src/statements/types.ts`
 - `app/src/statements/verify.ts`
-- `app/src/venues/arcus/adapter.ts`
-- `app/src/venues/arcus/config.ts`
-- `app/src/venues/arcus/deposit.ts`
-- `app/src/venues/arcus/http.ts`
-- `app/src/venues/arcus/index.ts`
-- `app/src/venues/arcus/keys.ts`
-- `app/src/venues/arcus/signing.ts`
-- `app/src/venues/arcus/sizing.ts`
+- `app/src/usage/main.ts`
+- `app/src/usage/report.ts`
 - `app/src/venues/hyperliquid/adapter.ts`
 - `app/src/venues/hyperliquid/approval.ts`
 - `app/src/venues/hyperliquid/budget.ts`
@@ -154,11 +159,10 @@ Keys held by the enclave are trade-only on every venue. The relayer pays gas for
 - `sdk/src/policy.ts`
 - `sdk/src/receipts.ts`
 - `sdk/src/rng.ts`
+- `sdk/src/sig.ts`
 - `sdk/src/statementkey.ts`
 - `sdk/src/vault.ts`
-- `sdk/src/venues/arcus.ts`
 - `sdk/src/venues/hyperliquid.ts`
-- `sdk/src/venues/lighter.ts`
 
 ### web/src
 
@@ -206,17 +210,16 @@ Keys held by the enclave are trade-only on every venue. The relayer pays gas for
 ## Out of scope
 
 - `contracts/src/mocks/` (test doubles, never deployed):
-  - `contracts/src/mocks/MockAggregator.sol`
   - `contracts/src/mocks/MockERC20.sol`
-  - `contracts/src/mocks/MockStock.sol`
+  - `contracts/src/mocks/MockPriceSource.sol`
   - `contracts/src/mocks/MockSwapAdapter.sol`
-  - `contracts/src/mocks/MockUSDG.sol`
-  - `contracts/src/mocks/MockVenueGateway.sol`
+  - `contracts/src/mocks/MockUSDC.sol`
 - All tests, fixtures and recorded quotes (`contracts/test/`, `*/test/`, `web/tests/`, `web/e2e/`, `test-support/`).
-- Third-party services: Hyperliquid, Arcus, Lighter, Uniswap, 0x, LI.FI, Robinhood Chain itself.
+- Third-party services: Hyperliquid, Uniswap, 0x, LI.FI, Pyth, Elysium itself and its canonical bridge (and the bridged
+  USDC token).
 - The dstack runtime and the hardware attestation behind the enclave (the enclave protects the strategy and keys from a
   remote or dishonest operator; safety does not rest on it, see `SECURITY.md`).
 
 ## Known gaps to read first
 
-See `SECURITY.md` (accepted risks and the venue rules not yet proven) and `INVARIANTS.md` (what is tested and how).
+See `SECURITY.md` (trust assumptions, accepted risks and the venue rules not yet proven) and `INVARIANTS.md` (what is tested and how).

@@ -1,6 +1,7 @@
 #!/bin/bash
 # W1 rule of check-deploy.sh (D45, D48), run on a local chain added with SUBROSA_W1_CHAINS: the check passes with
-# nothing listed and with USDC listed at a fixed 1 USD and 6 decimals, and fails by name on a priced asset, a listed
+# nothing listed and with USDC listed at a fixed 1 USD and 6 decimals, and fails by name on a priced asset (listed or
+# only queued), a priced USDC waiting in the queue, a listed
 # or pending adapter, and a listings file that names an adapter, a venue or another asset. On 99901 and 99801 the
 # rule is always on.
 . "$(cd "$(dirname "$0")" && pwd -P)/helpers.sh"
@@ -45,6 +46,18 @@ warp "$DELAY"; send_as "$SAFE" "$REG" 'applyAsset(address)' "$WHYPE" || fail "ap
 expect_fail "priced asset listed" "w1.asset.$(lower "$WHYPE")"
 send_as "$SAFE" "$REG" 'delistAsset(address)' "$WHYPE" || fail "delist"
 expect_pass "priced asset delisted again"
+
+# P-J-02: a queued (not yet applied) priced asset, or a priced re-listing of USDC, is caught before anyone applies it
+send_as "$SAFE" "$REG" 'queueAsset(address,(bool,bool,uint8,address))' "$WHYPE" "(true,false,18,$SRC)" || fail "queue WHYPE again"
+expect_fail "priced asset pending" "w1.pending.$(lower "$WHYPE")"
+send_as "$SAFE" "$REG" 'cancelQueuedAsset(address)' "$WHYPE" || fail "cancel WHYPE"
+send_as "$SAFE" "$REG" 'queueAsset(address,(bool,bool,uint8,address))' "$USDC" "(true,false,6,$SRC)" || fail "queue USDC priced"
+expect_fail "priced USDC pending" "w1.pending.$(lower "$USDC")"
+send_as "$SAFE" "$REG" 'cancelQueuedAsset(address)' "$USDC" || fail "cancel USDC"
+send_as "$SAFE" "$REG" 'queueAsset(address,(bool,bool,uint8,address))' "$USDC" "(true,true,6,$ZERO)" || fail "queue USDC fixed"
+expect_pass "USDC fixed pending (allowed)"
+send_as "$SAFE" "$REG" 'cancelQueuedAsset(address)' "$USDC" || fail "cancel USDC fixed"
+expect_pass "queue cancelled"
 
 send_as "$SAFE" "$REG" 'queueAdapter(address)' "$V4" || fail "queue adapter"
 expect_fail "adapter pending" "w1.adapter.$(lower "$V4").pending"

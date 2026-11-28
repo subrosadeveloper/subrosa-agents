@@ -1,6 +1,7 @@
 #!/bin/bash
 # Path 16: check-deploy.sh passes on a fresh deploy.sh deploy, sends nothing, and fails on each tampered item:
-# runtime code, an owner, a payee in the config, and a recorded codehash.
+# runtime code, an owner, a payee in the config, a recorded codehash, and the owner Safe's guard, fallback handler and
+# modules.
 . "$(cd "$(dirname "$0")" && pwd -P)/helpers.sh"
 start_anvil 31337
 export SUBROSA_CONFIG_DIR="$WORK/config"
@@ -48,6 +49,21 @@ f="$DEPLOY_DIR/31337.json"; cp "$f" "$WORK/dep.bak"
 "$JQ" '.codehash.AgentVaultFactory = "'"$(printf '%064d' 1)"'"' "$f" > "$f.tmp" && mv "$f.tmp" "$f"
 expect_fail "codehash" "codehash.AgentVaultFactory"
 cp "$WORK/dep.bak" "$f"
+
+# 5. the owner Safe gains a guard, a module or an unknown fallback handler (P-J-01): MockSafe code at the Safe address
+SAFE="$(jget "$CONTRACTS/script/config/31337.json" .safe)"
+"$CAST" rpc anvil_setCode "$SAFE" "$(cd "$CONTRACTS" && "$FORGE" inspect test/utils/MockSafe.sol:MockSafe deployedBytecode)" --rpc-url "$RPC" >/dev/null
+/bin/bash "$CHECK" 31337 "$RPC" > "$WORK/c5" 2>&1 || fail "a plain Safe did not pass: $(grep MISMATCH "$WORK/c5" | head -2)"
+grep -q '^MISMATCH' "$WORK/c5" && fail "plain Safe mismatch"
+"$CAST" rpc anvil_setStorageAt "$SAFE" "$SAFE_GUARD_SLOT" "0x000000000000000000000000000000000000000000000000000000000000bad2" --rpc-url "$RPC" >/dev/null # not-a-key: public Safe code hash, storage slot or test word
+expect_fail "guard" "safe.guard"
+"$CAST" rpc anvil_setStorageAt "$SAFE" "$SAFE_GUARD_SLOT" "0x$(printf '%064d' 0)" --rpc-url "$RPC" >/dev/null
+"$CAST" rpc anvil_setStorageAt "$SAFE" "$SAFE_HANDLER_SLOT" "0x000000000000000000000000000000000000000000000000000000000000bad3" --rpc-url "$RPC" >/dev/null # not-a-key: public Safe code hash, storage slot or test word
+expect_fail "fallback handler" "safe.fallbackHandler"
+"$CAST" rpc anvil_setStorageAt "$SAFE" "$SAFE_HANDLER_SLOT" "0x$(printf '%064d' 0)" --rpc-url "$RPC" >/dev/null
+A="$(new_actor)"; send_as "$A" "$SAFE" 'addModule(address)' 0x000000000000000000000000000000000000bad1 || fail "addModule"
+expect_fail "module" "safe.modules"
+"$CAST" rpc anvil_setCode "$SAFE" 0x --rpc-url "$RPC" >/dev/null
 
 /bin/bash "$CHECK" 31337 "$RPC" > "$WORK/c9" 2>&1 || fail "restored deploy did not pass again"
 ok "restored: passes again"
