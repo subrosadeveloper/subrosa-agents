@@ -16,7 +16,8 @@ export function statementsApi(o: { store: BundleStore; bookId: Hex; accessLog?: 
   });
   app.get("/v1/epochs/latest", async (c) => {
     const epoch = await o.store.latestPosted(o.bookId);
-    if (!epoch) return c.json({ error: "no epoch posted yet" }, 404);
+    // none posted yet is a normal answer, not an error: a page polling it must not log a failed request
+    if (!epoch) return c.json({ bookId: o.bookId, epoch: null });
     const s = (await o.store.get(o.bookId, epoch))!;
     return c.json({ bookId: o.bookId, epoch, root: s.bundle.root, dataHash: s.bundle.dataHash, count: s.bundle.count, txHash: s.txHash });
   });

@@ -19,6 +19,12 @@ async function setup() {
 }
 
 describe("R7 privacy of reads", () => {
+  test("no epoch posted yet: latest answers 200 with epoch null, not an error", async () => {
+    const app = statementsApi({ store: new MemoryStore(), bookId: BOOK, accessLog: () => {} });
+    const r = await app.request("/v1/epochs/latest");
+    expect(r.status).toBe(200);
+    expect(await r.json()).toEqual({ bookId: BOOK, epoch: null });
+  });
   test("whole bundle and latest are served; an unposted epoch is not", async () => {
     const { app, b } = await setup();
     const r = await app.request("/v1/epochs/1/bundle");

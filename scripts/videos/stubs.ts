@@ -21,7 +21,7 @@ const server = Bun.serve({
     if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
     if (u.pathname === "/hl/info") return json({ marginSummary: { accountValue: "0.0", totalNtlPos: "0.0", totalRawUsd: "0.0", totalMarginUsed: "0.0" }, crossMarginSummary: { accountValue: "0.0", totalNtlPos: "0.0", totalRawUsd: "0.0", totalMarginUsed: "0.0" }, withdrawable: "0.0", assetPositions: [], time: Date.now() });
     if (u.pathname === "/hl/exchange") return json({ status: "err", response: "demo: no venue" }, 400);
-    if (u.pathname === "/statements/v1/epochs/latest") { const e = epochs()[0]; return e ? json({ epoch: e }) : json({ error: "none" }, 404); }
+    if (u.pathname === "/statements/v1/epochs/latest") { const e = epochs()[0]; return json({ epoch: e ?? null }); }
     const m = /^\/statements\/v1\/epochs\/(\d+)\/bundle$/.exec(u.pathname);
     if (m) { const f = join(dir, `bundle-${Number(m[1])}.json`); return existsSync(f) ? new Response(readFileSync(f), { headers: { ...CORS, "content-type": "application/json" } }) : json({ error: "none" }, 404); }
     return json({ error: "not found" }, 404);

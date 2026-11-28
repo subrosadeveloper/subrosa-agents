@@ -77,7 +77,7 @@ describe("R11 statements --once on anvil, verified by the holder CLI", () => {
       env: { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "", LC_ALL: "C", ...env, STATEMENTS_PORT: String(port) } });
     try {
       const api = `http://127.0.0.1:${port}`;
-      for (let i = 0; ; i++) { try { if ((await fetch(`${api}/v1/epochs/latest`)).ok) break; } catch {} if (i > 100) throw new Error("service did not start"); await Bun.sleep(100); }
+      for (let i = 0; ; i++) { try { const r = await fetch(`${api}/v1/epochs/latest`); if (r.ok && ((await r.json()) as { epoch: number | null }).epoch) break; } catch {} if (i > 100) throw new Error("service did not start"); await Bun.sleep(100); }
       const latest = await (await fetch(`${api}/v1/epochs/latest`)).json();
       const chain = await new Board(boardAddr, a.client).root(bookId, 1);
       expect(latest).toMatchObject({ epoch: 1, root: chain.root, dataHash: chain.dataHash, count: 3 });
