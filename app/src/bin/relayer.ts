@@ -8,7 +8,6 @@ import { privateKeyToAccount } from "viem/accounts";
 import { factoryFor, limitsFrom, parseEnv, type Env } from "../relayer/env";
 import { decryptKeystore } from "../relayer/keystore";
 import { createRelayer } from "../relayer/service";
-import { loadDbip } from "../region/dbip";
 
 function die(msg: string): never {
   console.error(`relayer: ${msg}`);
@@ -51,12 +50,7 @@ const r = createRelayer({
   rpcUrl: env.RELAYER_RPC_URL, chainId: env.CHAIN_ID, factory, account, corsOrigins: env.RELAYER_CORS_ORIGINS,
   maxFeeWei: env.MAX_FEE_GWEI, limits: limitsFrom(env), openQueueMax: env.RELAYER_OPEN_QUEUE_MAX, guideUrl: env.RELAYER_GUIDE_URL,
   valueTokens: env.RELAYER_VALUE_TOKENS,
-  region: {
-    mode: env.REGION_MODE,
-    trustedProxies: env.REGION_TRUSTED_PROXIES.split(",").map((s) => s.trim()).filter(Boolean),
-    header: env.REGION_COUNTRY_HEADER,
-    lookup: env.REGION_MODE === "db" && env.REGION_DBIP_CSV ? loadDbip(env.REGION_DBIP_CSV) : undefined,
-  },
+  trustedProxies: env.RELAYER_TRUSTED_PROXIES.split(",").map((s) => s.trim()).filter(Boolean),
   alert: alertUrl ? (text) => fetch(alertUrl, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text }) }) : undefined,
 });
 

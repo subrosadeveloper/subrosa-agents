@@ -41,10 +41,9 @@ SIM_PROJECT="subrosa-enclave-sim"
 SIM_ENCLAVE="subrosa-enclave-sim"            # container names (compose.sim.yaml)
 SIM_DSTACK="subrosa-dstack-sim"
 SIM_PORT="${SUBROSA_SIM_PORT:-48787}"
-SIM_GATEWAY="10.87.46.1"                     # compose.sim.yaml network gateway: where the published port arrives from
 # Simulator state outside every repo: the derived attestation fixture (not a secret) and the smoke test's throwaway keys.
 SIM_STATE="$HOME/.subrosa/enclave-test/sim"
 sim_compose() {
-  SUBROSA_SIM_ATTESTATION="$SIM_STATE/attestation.bin" SUBROSA_SIM_PORT="$SIM_PORT" REGION_MODE=header REGION_TRUSTED_PROXIES="$SIM_GATEWAY" REGION_COUNTRY_HEADER=CF-IPCountry \
+  SUBROSA_SIM_ATTESTATION="$SIM_STATE/attestation.bin" SUBROSA_SIM_PORT="$SIM_PORT" \
   NET=testnet docker compose -p "$SIM_PROJECT" -f "$COMPOSE" -f "$COMPOSE_SIM" "$@"
 }

@@ -5,7 +5,7 @@ import { buildApi, sealTokenHashes } from "../../src/enclave/api";
 import { sha256Hex } from "../../src/enclave/canon";
 import { DEFAULT_LIMITS } from "../../src/enclave/limits";
 import { MemorySealer } from "../../src/enclave/sealer";
-import { addMaster, makeEnv, MON_RTH, newUser, signed, testClock, TEST_REGION, withPeer } from "./helpers";
+import { addMaster, makeEnv, MON_RTH, newUser, signed, testClock, withPeer } from "./helpers";
 
 const BOT = "bot-token-r2-06";
 class CountingSealer extends MemorySealer {
@@ -17,7 +17,7 @@ async function setup() {
   const sealer = new CountingSealer();
   const env = await makeEnv({ sealer });
   await sealTokenHashes(env.sealer, { bot: sha256Hex(BOT).slice(2) });
-  const app = withPeer(buildApi({ vault: env.vault, runner: env.runner, sealer: env.sealer, network: "testnet", version: "t", composeHash: async () => "dev", confirm: env.poster, now: testClock, region: TEST_REGION }), "203.0.113.60");
+  const app = withPeer(buildApi({ vault: env.vault, runner: env.runner, sealer: env.sealer, network: "testnet", version: "t", composeHash: async () => "dev", confirm: env.poster, now: testClock }), "203.0.113.60");
   const redeem = (code: string) => app.fetch(new Request("http://e/v1/links/redeem", { method: "POST", body: JSON.stringify({ code }), headers: { authorization: `Bearer ${BOT}` } }));
   const active = async () => { const u = newUser(); await addMaster(env, MON_RTH, "quiet-dip", { watchlist: ["NVDA"], dipPct: 2, weeklyLimitUsd: 5000, venue: "hl-tradexyz" }, "hl-tradexyz", u.address); return u; };
   return { env, sealer, app, redeem, active };

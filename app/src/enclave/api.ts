@@ -25,7 +25,6 @@ import type { Network } from "../mandate/markets";
 import { buildApprovalAt, MAX_AGENT_DAYS } from "../venues/hyperliquid";
 import { sha256Hex } from "./canon";
 import { AUTH_WINDOW_MS, DEFAULT_LIMITS, NEWCOMER_UNITS, type ApiLimits } from "./limits";
-import { regionMiddleware, type RegionConfig } from "../region";
 import { EXPIRY_WARN_MS, type Runner } from "./runner";
 import { cors } from "../cors";
 import { parseBody, ROUTES, type Bodies, type Route } from "./schema";
@@ -80,9 +79,6 @@ export interface ApiDeps {
   now: () => number;
   allowedVenues?: AgentVenue[];
   limits?: Partial<ApiLimits>;
-  /** RC17: the region gate for new strategies (agents, mandate). Required: an ungated build cannot be wired by accident.
-   *  Never mounted on reduce-only, status, tg-link or the bot link routes; the enclave has no exit route at all. */
-  region: RegionConfig;
   /** Counting hooks: every signature recovery, typed-data verification and derivation in a request goes through
    *  these, so a test counts the work instead of inferring it. Defaults: viem, and no counter. */
   recover?: (a: { message: string; signature: `0x${string}` }) => Promise<string>;
@@ -237,7 +233,7 @@ export function buildApi(d: ApiDeps): Hono {
       if (a === "stale") return c.json({ error: "stale_ts", now: t, epoch: epochOf(seat), after: Math.max(startFloor, seat.floor) }, 401);
       if (a === "no") {
         // not the key holder. On the agents routes it takes the stranger's whole path (the same units, body parse,
-        // region gate, ticket checks and signature recovery) and is refused only where a stranger with a valid
+        // ticket checks and signature recovery) and is refused only where a stranger with a valid
         // signature would go on, so nothing a keyless caller sees says whether this address has a seat (ADM-2)
         if (!agentsRoute) return unauthorized(c);
         if (!newcomer.take(units, t)) return refuseNewcomer(c, t, "newcomer_bucket", newcomer.waitMs(units, t));
@@ -273,7 +269,7 @@ export function buildApi(d: ApiDeps): Hono {
   };
 
   // Asks for an agent key. Stores nothing: the reply is a pure function of the request, the clock and the root.
-  app.post(`${MASTERS_PREFIX}:master/agents`, regionMiddleware("agents", d.region), async (c) => {
+  app.post(`${MASTERS_PREFIX}:master/agents`, async (c) => {
     const a = admitted<"agents">(c), { venue, accountIndex } = a.body;
     let t = a.t;
     if (a.seat) {
@@ -287,7 +283,7 @@ export function buildApi(d: ApiDeps): Hono {
   });
 
   // Activates what a ticket names. The seat is written only after the venue confirmed the approval.
-  app.post(`${MASTERS_PREFIX}:master/agents/active`, regionMiddleware("agents", d.region), async (c) => {
+  app.post(`${MASTERS_PREFIX}:master/agents/active`, async (c) => {
     const a = admitted<"agents/active">(c), t = a.t, master = a.master;
     const tk = seats.readTicket(a.body.ticket);
     if (!tk || tk.master !== master || (d.allowedVenues && !d.allowedVenues.includes(tk.venue))) return c.json({ error: "bad_ticket" }, 400);
@@ -333,7 +329,7 @@ export function buildApi(d: ApiDeps): Hono {
   });
 
   // ---- owner routes: a newcomer never gets here (admission answered 401) ----
-  app.post(`${MASTERS_PREFIX}:master/mandate`, regionMiddleware("mandate", d.region), async (c) => {
+  app.post(`${MASTERS_PREFIX}:master/mandate`, async (c) => {
     const a = admitted<"mandate">(c), s = a.seat!;
     if (!s.req.take(1, a.t)) return limited(c, s.req.waitMs(1, a.t));
     if (!s.write.take(1, a.t)) return limited(c, s.write.waitMs(1, a.t));

@@ -1,10 +1,9 @@
 // The one place the services read the process environment. Every process starts in src/bin/, which passes
 // processEnv() to its service's zod schema; a bad value stops the process before it serves or sends anything.
-//   enclave     src/enclave/config.ts     loadConfig            NET, ENCLAVE_*, REGION_*, PRICES_*, NODE_ENV
+//   enclave     src/enclave/config.ts     loadConfig            NET, ENCLAVE_*, PRICES_*, NODE_ENV
 //   statements  src/statements/config.ts  loadStatementsConfig  STATEMENTS_*, NODE_ENV
-//   relayer     src/relayer/env.ts        parseEnv              RELAYER_*, CHAIN_ID, MAX_FEE_GWEI, OPS_ALERT_URL, REGION_*
+//   relayer     src/relayer/env.ts        parseEnv              RELAYER_*, CHAIN_ID, MAX_FEE_GWEI, OPS_ALERT_URL
 //   bot         src/bot/config.ts         parseBotEnv           BOT_*
-//   region      this file                 regionConfig          REGION_*
 //   usage       src/usage/main.ts         main                  USAGE_* (an operator report, run by app/scripts/usage)
 //   sealers     this file                 sealerEnv             DSTACK_SIMULATOR_ENDPOINT, NODE_ENV
 // safeConfigSummary() turns a parsed config into one log line with every secret reduced to "set".
@@ -19,23 +18,6 @@ export function processEnv(): RawEnv {
 }
 
 const blankIsUnset = (v: unknown) => (v === "" ? undefined : v);
-
-export const RegionSchema = z.object({
-  REGION_MODE: z.enum(["header", "db"]).default("header"),
-  REGION_CORS_ORIGINS: z.string().optional(),
-  REGION_TRUSTED_PROXIES: z.string().default("").transform((s) => s.split(",").map((x) => x.trim()).filter(Boolean)),
-  REGION_COUNTRY_HEADER: z.preprocess(blankIsUnset, z.string().optional()),
-  REGION_DBIP_CSV: z.preprocess(blankIsUnset, z.string().optional()),
-  REGION_PORT: z.coerce.number().int().min(1).max(65535).default(8789),
-  REGION_HOST: z.string().default("127.0.0.1"),
-});
-export type RegionEnv = z.output<typeof RegionSchema>;
-
-export function regionConfig(raw: RawEnv = processEnv()): RegionEnv {
-  const r = RegionSchema.safeParse(raw);
-  if (!r.success) throw new Error(`region config: ${r.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")}`);
-  return r.data;
-}
 
 export const SealerSchema = z.object({
   DSTACK_SIMULATOR_ENDPOINT: z.preprocess(blankIsUnset, z.string().default("/var/run/dstack.sock")),

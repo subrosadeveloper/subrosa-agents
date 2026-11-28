@@ -2,7 +2,7 @@
 import { describe, expect, test } from "bun:test";
 import { buildApi, LINK_CODE_ALPHABET, LINK_CODE_LEN, LINK_CODE_MS, sealTokenHashes } from "../../src/enclave/api";
 import { sha256Hex } from "../../src/enclave/canon";
-import { makeEnv, newUser, signed, TEST_REGION, activateAgent, pendingAgent } from "./helpers";
+import { makeEnv, newUser, signed, activateAgent, pendingAgent } from "./helpers";
 
 const T0 = Date.UTC(2026, 10, 17, 15, 0), BOT = "bot-token-for-test";
 
@@ -10,7 +10,7 @@ async function setup() {
   const env = await makeEnv();
   await sealTokenHashes(env.sealer, { bot: sha256Hex(BOT).slice(2) });
   let t = T0;
-  const app = buildApi({ vault: env.vault, runner: env.runner, sealer: env.sealer, network: "testnet", version: "test", composeHash: async () => "dev-unmeasured", confirm: env.poster, now: () => t, region: TEST_REGION });
+  const app = buildApi({ vault: env.vault, runner: env.runner, sealer: env.sealer, network: "testnet", version: "test", composeHash: async () => "dev-unmeasured", confirm: env.poster, now: () => t });
   let n = 0; // a distinct timestamp per request, so the replay guard sees distinct signatures
   // r2-enclave-06: a code needs an active agent and each master holds one live code, so each mint is a fresh master
   const mint = async (): Promise<string> => {

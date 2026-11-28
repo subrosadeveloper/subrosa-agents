@@ -82,7 +82,7 @@ describe("at N_MAX seats on the file sealer", () => {
     const env = await makeEnv();
     let t = TEST_T0 + 10 * MIN, rec = 0, der = 0, ok = 0, refused = 0;
     const { recoverMessageAddress } = await import("viem");
-    const app = api(env, () => t, undefined, { recover: (a) => { rec++; return recoverMessageAddress(a); }, work: (k, n) => { if (k === "derive") der += n; }, logLine: () => {} });
+    const app = api(env, () => t, { recover: (a) => { rec++; return recoverMessageAddress(a); }, work: (k, n) => { if (k === "derive") der += n; }, logLine: () => {} });
     const strangers = Array.from({ length: 40 }, () => newUser());
     let k = 0;
     // one minute of enclave time in 100 ms steps; each step asks for more than the refill (10 units) allows

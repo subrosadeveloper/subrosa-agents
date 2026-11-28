@@ -6,7 +6,7 @@
 2026-11-12T02:10:00Z {"event":"mined","kind":"revoke","id":"0x33","txHash":"0x44"}
 2026-11-12T03:00:00Z {"event":"failed","kind":"withdraw","id":"0x55","txHash":"0x66"}
 2026-11-12T03:05:00Z {"event":"failed","kind":"open","code":"rpc_error"}
-2026-11-12T04:00:00Z {"event":"refused","kind":"open","code":"region"}
+2026-11-12T04:00:00Z {"event":"refused","kind":"open","code":"busy"}
 2026-11-12T04:01:00Z {"event":"refused","kind":"open","code":"rate"}
-2026-11-12T04:02:00Z {"event":"refused","kind":"open","code":"region"}
+2026-11-12T04:02:00Z {"event":"refused","kind":"open","code":"busy"}
 relayer up port=8080

@@ -21,7 +21,7 @@ console.log(account.address);
 const r = createRelayer({
   rpcUrl, chainId, factory: factory as `0x${string}`, account,
   maxFeeWei: 10_000_000_000n, // 10 gwei: far above the fork's base fee
-  region: { mode: "header", trustedProxies: ["127.0.0.1", "::1", "::ffff:127.0.0.1"], header: "cf-ipcountry" },
+  trustedProxies: ["127.0.0.1", "::1", "::ffff:127.0.0.1"],
   valueTokens: (tokens ?? "").split(",").filter(Boolean) as `0x${string}`[],
   pollMs: 500,
   corsOrigins: parseCorsOrigins(process.env.RELAYER_CORS_ORIGINS), // the web app origin, when a browser calls it

@@ -2,11 +2,10 @@
 // config; never `*`; a foreign origin gets no Access-Control-Allow-Origin; preflights are answered before any auth.
 import { describe, expect, test } from "bun:test";
 import { cors, parseCorsOrigins } from "../../src/cors";
-import { regionApp } from "../../src/region/index";
 import { statementsApi } from "../../src/statements/http";
 import { loadConfig } from "../../src/enclave/config";
 import { parseEnv } from "../../src/relayer/env";
-import { makeEnv, TEST_REGION } from "../enclave/helpers";
+import { makeEnv } from "../enclave/helpers";
 import { buildApi } from "../../src/enclave/api";
 import { Hono } from "hono";
 import { createRelayer } from "../../src/relayer/service";
@@ -26,7 +25,7 @@ describe("todo 29 gap 6: CORS allow-list", () => {
 
   test("the enclave: preflight on a signed route answered for the web origin, before auth; a foreign origin gets nothing", async () => {
     const env = await makeEnv();
-    const app = buildApi({ vault: env.vault, runner: env.runner, sealer: env.sealer, network: "testnet", version: "t", composeHash: async () => "dev", confirm: env.poster, now: () => Date.now(), region: TEST_REGION, corsOrigins: [WEB] });
+    const app = buildApi({ vault: env.vault, runner: env.runner, sealer: env.sealer, network: "testnet", version: "t", composeHash: async () => "dev", confirm: env.poster, now: () => Date.now(), corsOrigins: [WEB] });
     const path = "/v1/masters/0x00000000000000000000000000000000000b0b01/agents";
     const ok = await app.fetch(preflight(path, WEB));
     expect(ok.status).toBe(204);
@@ -42,11 +41,10 @@ describe("todo 29 gap 6: CORS allow-list", () => {
     expect(mine.headers.get("vary")).toMatch(/Origin/i);
   });
 
-  test("region and statements carry the same allow-list", async () => {
-    const apps = [regionApp({ mode: "header", trustedProxies: [], header: "cf-ipcountry", corsOrigins: [WEB] }),
-      statementsApi({ store: { latestPosted: async () => 0 } as never, bookId: ("0x" + "11".repeat(32)) as `0x${string}`, accessLog: () => {}, corsOrigins: [WEB] })];
-    for (const [i, app] of apps.entries()) {
-      const path = i === 0 ? "/v1/region" : "/v1/epochs/latest";
+  test("statements carries the allow-list", async () => {
+    const apps = [statementsApi({ store: { latestPosted: async () => 0 } as never, bookId: ("0x" + "11".repeat(32)) as `0x${string}`, accessLog: () => {}, corsOrigins: [WEB] })];
+    for (const app of apps) {
+      const path = "/v1/epochs/latest";
       const mine = await app.fetch(new Request(`http://svc${path}`, { headers: { origin: WEB } }));
       expect(mine.headers.get("access-control-allow-origin")).toBe(WEB);
       const theirs = await app.fetch(new Request(`http://svc${path}`, { headers: { origin: EVIL } }));
@@ -56,7 +54,7 @@ describe("todo 29 gap 6: CORS allow-list", () => {
 
   test("the relayer: preflight on /v1/relay answered for the web origin only", async () => {
     const r = createRelayer({ rpcUrl: "http://127.0.0.1:9", chainId: 31337, factory: "0x0000000000000000000000000000000000000001", maxFeeWei: 1n,
-      region: { mode: "header", trustedProxies: [] }, corsOrigins: [WEB] });
+      corsOrigins: [WEB] });
     try {
       const ok = await r.app.fetch(preflight("/v1/relay", WEB, "content-type"));
       expect(ok.status).toBe(204);

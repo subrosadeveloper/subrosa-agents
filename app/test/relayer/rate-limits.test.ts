@@ -16,7 +16,7 @@ const DEFAULTS = {
 };
 const T0 = Date.now();
 const frozen = () => T0; // budgets refill with time; a frozen clock keeps the counts exact on a loaded machine
-const from = (ip: string) => ({ "CF-IPCountry": "DE", "X-Forwarded-For": ip });
+const from = (ip: string) => ({ "X-Forwarded-For": ip });
 const junkSig = () => "0x" + [...crypto.getRandomValues(new Uint8Array(65))].map((b) => b.toString(16).padStart(2, "0")).join("");
 
 test("RC3 a signature that is not 65 bytes and an oversized body are refused before any RPC read", async () => {

@@ -59,7 +59,7 @@ the used set, pending requests). Each was replaced by the property and the scrip
 Changed, not removed: `status-keys.test.ts` (there is no "pending" key state: a master with no seat lists nothing),
 `r2-tg-link.test.ts` (a master with no seat gets 401, not 409), `reporter-separate.test.ts` (the used set is gone;
 the reporter is on its own derivation path), `exit-independent.test.ts` (the enclave side of a revoke is an agent
-that is no longer valid; there is no key blob to forget), `expiry.test.ts`, `region-gate.test.ts` and
+that is no longer valid; there is no key blob to forget), `expiry.test.ts`, `no-region-gate.test.ts` (D67: was the region gate; now asserts there is none) and
 `keys-never-leave.test.ts` (the new request shapes; the derived keys, the root and the request keys are in the leak
 scan). `helpers.ts` seats a master directly for the runner tests (`seat`, and the two-step `pendingAgent` /
 `activateAgent` kept for the older fixtures).

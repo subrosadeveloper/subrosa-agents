@@ -4,7 +4,7 @@
 import { describe, expect, test } from "bun:test";
 import * as enclaveApi from "../../src/enclave/api";
 import { sha256Hex } from "../../src/enclave/canon";
-import { DAY, makeEnv, newUser, signed, TEST_REGION, withPeer, activateAgent, pendingAgent } from "./helpers";
+import { DAY, makeEnv, newUser, signed, withPeer, activateAgent, pendingAgent } from "./helpers";
 import { parseMandate } from "../../src/mandate/parse";
 
 const { buildApi, sealTokenHashes } = enclaveApi;
@@ -17,7 +17,7 @@ async function linked(validUntilMs: number, t0: number) {
   const env = await makeEnv();
   await sealTokenHashes(env.sealer, { bot: sha256Hex(BOT).slice(2) });
   let t = t0;
-  const app = withPeer(buildApi({ vault: env.vault, runner: env.runner, sealer: env.sealer, network: "testnet", version: "t", composeHash: async () => "dev", confirm: env.poster, now: () => t, region: TEST_REGION }));
+  const app = withPeer(buildApi({ vault: env.vault, runner: env.runner, sealer: env.sealer, network: "testnet", version: "t", composeHash: async () => "dev", confirm: env.poster, now: () => t }));
   const u = newUser(), m = u.address.toLowerCase() as `0x${string}`;
   await pendingAgent(env, m, "hl-tradexyz", t0);
   await activateAgent(env, m, "hl-tradexyz", validUntilMs);

@@ -51,7 +51,7 @@ async function call(method: "GET" | "POST", route: string, body: unknown, auth: 
   await sleep(3); // a new timestamp for every request
   const raw = method === "GET" ? "" : JSON.stringify(body ?? {});
   const ts = Date.now(), path = `/v1/masters/${master}/${route}`;
-  const headers: Record<string, string> = { "cf-ipcountry": "DE" };
+  const headers: Record<string, string> = {};
   if (method === "POST") headers["content-type"] = "application/json";
   if (auth !== "unsigned") headers["x-subrosa-ts"] = String(ts);
   if (auth === "signed") headers["x-subrosa-sig"] = (await account.signMessage({ message: newcomerSignMessage("POST", path, sha256Hex(raw), ts) })).toLowerCase();

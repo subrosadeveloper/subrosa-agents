@@ -11,7 +11,6 @@ import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { bindHyperCoreTypedData, openTypedData, revokeTypedData, withdrawTypedData, type Policy } from "../../../sdk/src/vault";
 import { encryptKeystore } from "../../src/relayer/keystore";
 import { createRelayer, type RelayerConfig } from "../../src/relayer/service";
-import type { RegionConfig } from "../../src/region/index";
 
 export const APP = new URL("../..", import.meta.url).pathname;
 // SUBROSA_CONTRACTS_DIR: another contracts/ tree (with its forge out/) to deploy from, and SUBROSA_GENERATED_JSON
@@ -113,8 +112,8 @@ export function newHotWallet(): HotWallet {
 
 export async function fund(ch: Chain, a: Address, wei = 10n ** 20n) { await ch.rpcReq("anvil_setBalance", [a, toHex(wei)]); }
 
-/** Country header from a trusted local proxy: "DE" passes the region gate, "US" is closed. */
-export const REGION: RegionConfig = { mode: "header", trustedProxies: ["127.0.0.1"] };
+/** Tests reach the relayer through a local front proxy, so X-Forwarded-For names the client for the request budgets. */
+export const PROXIES = ["127.0.0.1"];
 export const PEER = { requestIP: () => ({ address: "127.0.0.1" }) };
 
 /** Budgets high enough that tests about other rules never meet a rate limit (rate-limits.test.ts sets its own). */
@@ -152,14 +151,14 @@ export function rpcProxy(target: string) {
 
 const stackOf = new WeakMap<object, { ch: Chain; s: Stack }>();
 export function relayer(ch: Chain, s: Stack, over: Partial<RelayerConfig> = {}) {
-  const r = createRelayer({ rpcUrl: ch.rpc, chainId: 31337, factory: s.factory, maxFeeWei: 10n ** 12n, region: REGION, autoStart: false, log: () => {}, limits: LOOSE, valueTokens: [s.value], ...over } as RelayerConfig);
+  const r = createRelayer({ rpcUrl: ch.rpc, chainId: 31337, factory: s.factory, maxFeeWei: 10n ** 12n, trustedProxies: PROXIES, autoStart: false, log: () => {}, limits: LOOSE, valueTokens: [s.value], ...over } as RelayerConfig);
   stackOf.set(r, { ch, s });
   return r;
 }
 
 /** R2: before a relayed open or bind (P-F-02), deposit one whole `value` token at the vault's address (once), so tests
  *  of other rules meet the value precondition. `postBare` skips it. */
-export async function post(r: { app: any }, body: any, headers: Record<string, string> = { "CF-IPCountry": "DE" }, env: any = PEER) {
+export async function post(r: { app: any }, body: any, headers: Record<string, string> = {}, env: any = PEER) {
   const st = stackOf.get(r);
   if (st && (body?.kind === "open" || body?.kind === "bind")) {
     try {
@@ -172,7 +171,7 @@ export async function post(r: { app: any }, body: any, headers: Record<string, s
   }
   return postBare(r, body, headers, env);
 }
-export async function postBare(r: { app: any }, body: unknown, headers: Record<string, string> = { "CF-IPCountry": "DE" }, env: any = PEER) {
+export async function postBare(r: { app: any }, body: unknown, headers: Record<string, string> = {}, env: any = PEER) {
   const res = await r.app.fetch(new Request("http://x/v1/relay", { method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify(body, (_k, v) => (typeof v === "bigint" ? v.toString() : v)) }), env);
   return { status: res.status as number, json: (await res.json()) as any };
 }

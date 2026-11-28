@@ -12,7 +12,7 @@ test("R7 logs hold only kind/id/txHash/code; no IP, vault, owner or forwarded he
   const lines: string[] = [];
   const r = relayer(ch, s, { account: hw.account, log: makeLogger((l) => lines.push(l)) });
   const u = newOwner(); const vault = await openDirect(ch, s, u); await mint(ch, s.token, vault, 11n * CENT);
-  const hdr = { "CF-IPCountry": "DE", "X-Forwarded-For": "198.51.100.77, 203.0.113.8", "X-Real-IP": "192.0.2.44" };
+  const hdr = { "X-Forwarded-For": "198.51.100.77, 203.0.113.8", "X-Real-IP": "192.0.2.44" };
   const w = await post(r, await signWithdraw(u, s, vault, s.token, u.address, 11n * CENT, await nonceOf(ch, s, u.address), await deadline(ch)), hdr);
   const o = newOwner();
   const op = await post(r, await signOpen(o, s, salt("log"), policy(o.address), 0n, await deadline(ch)), hdr);

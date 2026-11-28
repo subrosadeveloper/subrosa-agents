@@ -45,12 +45,12 @@ test("ADM-2: the exploit's probe (`{}`) no longer classifies anyone", async () =
 });
 
 // Rescore 11 (ADM-2 residual): past the schema the two kinds also parted ways. A seated master's keyless request was
-// answered 401 in admission and never reached the region gate, the ticket checks or the signature recovery. Now it
+// answered 401 in admission and never reached the ticket checks or the signature recovery. Now it
 // takes the stranger's whole path: same answer from every step, same recoveries.
-async function regionWorld() {
+async function keylessWorld() {
   const env = await makeEnv({ sealer: new CountingSealer(new Uint8Array(32).fill(3)), persist: true });
-  const w = { env, t: TEST_T0 + 1_000, country: "DE", recoveries: 0, app: null as unknown as ReturnType<typeof api> };
-  w.app = api(env, () => w.t, { mode: "db", trustedProxies: [], lookup: () => w.country }, {
+  const w = { env, t: TEST_T0 + 1_000, recoveries: 0, app: null as unknown as ReturnType<typeof api> };
+  w.app = api(env, () => w.t, {
     recover: async (a: any) => { w.recoveries++; const { recoverMessageAddress } = await import("viem"); return recoverMessageAddress(a); },
   } as any);
   const seated: string[] = [], strangers: string[] = [];
@@ -67,12 +67,11 @@ async function regionWorld() {
 const ACTIVE = JSON.stringify({ ticket: "x", signature: `0x${"11".repeat(65)}`, reqKey: `0x${"22".repeat(32)}` });
 const AGENTS = JSON.stringify({ venue: "hl-tradexyz" });
 
-test("ADM-2 residual: schema-valid keyless requests get one answer and cost the same recoveries, from any region", async () => {
-  const { w, seated, strangers } = await regionWorld();
-  for (const country of ["DE", "US"]) for (const [route, body] of [["agents", AGENTS], ["agents/active", ACTIVE]] as const) {
+test("ADM-2 residual: schema-valid keyless requests get one answer and cost the same recoveries", async () => {
+  const { w, seated, strangers } = await keylessWorld();
+  for (const [route, body] of [["agents", AGENTS], ["agents/active", ACTIVE]] as const) {
     const HEADERS: Record<string, string>[] = [{}, BAD_MAC, { "x-subrosa-ts": "", "x-subrosa-sig": `0x${"11".repeat(32)}${"22".repeat(32)}1b` }];
     for (const h of HEADERS) {
-      w.country = country;
       const answers = new Set<string>(), costs = new Set<number>();
       for (const m of [...seated, ...strangers]) {
         w.t += 5_000;
@@ -81,7 +80,7 @@ test("ADM-2 residual: schema-valid keyless requests get one answer and cost the 
         answers.add(await probe(w, m, route, body, hh));
         costs.add(w.recoveries - before);
       }
-      const label = `${country} ${route} ${Object.keys(h).join(",") || "no headers"}`;
+      const label = `${route} ${Object.keys(h).join(",") || "no headers"}`;
       expect([...answers], label).toHaveLength(1);
       expect([...costs], label).toHaveLength(1);
     }
