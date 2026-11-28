@@ -33,6 +33,11 @@ Declared in `app/package.json`, `sdk/package.json` and `web/package.json`; resol
 `viem`, `hono`, `zod` and `postgres` are pinned to exact versions. Installs use `--frozen-lockfile`, and every `bunfig.toml`
 sets `minimumReleaseAge` to 7 days. There are no git submodules and no vendored npm packages.
 
+`web/` pins `@walletconnect/ethereum-provider` 2.26.0 (which brings `@reown/appkit` 1.8.19 for the QR modal). These are
+not open-source licences: they ship under the WalletConnect Community License and the Reown Community License (Reown,
+Inc., August 2025; the `LICENSE.md` in each package). The code is loaded only when the user presses "Connect with
+WalletConnect" and only when the build has a Reown project id (`VITE_WC_PROJECT_ID`).
+
 ## Toolchain
 
 Foundry (solc 0.8.28, evm_version cancun), Bun 1.4.4 (`packageManager` and `engines`), Node for the SDK compile step.

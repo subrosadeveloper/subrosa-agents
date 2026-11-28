@@ -13,7 +13,7 @@ export interface WalletLike {
 
 interface Eip1193 { request(a: { method: string; params?: unknown[] }): Promise<unknown> }
 
-/** The injected (browser extension) wallet. WalletConnect needs a Reown project id (VITE_WC_PROJECT_ID, owner item). */
+/** The injected (browser extension) wallet, or any EIP-1193 provider (walletconnect.ts passes its provider here). */
 export async function injectedWallet(provider: Eip1193 | undefined = (globalThis as { ethereum?: Eip1193 }).ethereum): Promise<WalletLike> {
   if (!provider) throw new Error("no browser wallet found");
   const accounts = (await provider.request({ method: "eth_requestAccounts" })) as Address[];

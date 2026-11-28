@@ -8,7 +8,7 @@ import { ActionsContext, type Actions } from "./actions";
 import { approveHl, setMandate } from "./approvals";
 import { ApiError, enclaveCall } from "./auth";
 import { contractsFor, tokensFor } from "./contracts";
-import { service } from "./env";
+import { service, wcProjectId } from "./env";
 import { exitAll } from "./exit";
 import { vaultBalances, vaultsOf } from "./factory";
 import { clear, currentMasters, derive, sessionVersion, subscribeSession } from "./session";
@@ -98,6 +98,10 @@ export function LiveProvider({ children, render }: { children?: ReactNode; rende
 
   const actions = useMemo<Actions>(() => ({
     async connect() { setWallet(await injectedWallet()); },
+    async connectWalletConnect() {
+      const { walletConnectWallet } = await import("./walletconnect");
+      setWallet(await walletConnectWallet(wcProjectId()));
+    },
     async derive() { await derive(); },
     lock() { clear(); },
     async approve(venue, i) {

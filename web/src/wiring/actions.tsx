@@ -5,6 +5,8 @@ import type { ExitStep } from "./exit";
 
 export interface Actions {
   connect(): Promise<void>;
+  /** Connect over WalletConnect (needs VITE_WC_PROJECT_ID); the wallet then follows the same path as connect(). */
+  connectWalletConnect(): Promise<void>;
   derive(): Promise<void>;
   lock(): void;
   approve(venue: "hl", accountIndex: number): Promise<void>;

@@ -28,3 +28,6 @@ export function service(k: keyof Api): string {
 export const rpcUrl = (): string => clean("VITE_RPC_URL", (import.meta.env as Record<string, unknown>).VITE_RPC_URL);
 export const hlApi = (): string => ((import.meta.env as Record<string, unknown>).VITE_HL_API as string | undefined) ?? "https://api.hyperliquid.xyz";
 export const hlMainnet = (): boolean => (import.meta.env as Record<string, unknown>).VITE_HL_NETWORK !== "testnet";
+
+/** The Reown (WalletConnect) project id; empty when the build has none, and then only the browser wallet is offered. */
+export const wcProjectId = (): string => String((import.meta.env as Record<string, unknown>).VITE_WC_PROJECT_ID ?? "").trim();

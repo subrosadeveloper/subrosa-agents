@@ -19,6 +19,8 @@ export default defineConfig({
     env: {
       VITE_ENCLAVE_URL: MOCK.enclave, VITE_RELAYER_URL: MOCK.relayer, VITE_STATEMENTS_URL: MOCK.statements,
       VITE_RPC_URL: MOCK.rpc, VITE_HL_API: MOCK.hl, VITE_HL_NETWORK: "mainnet",
+      // a made-up Reown project id: the WalletConnect e2e answers the relay and the Reown API with its own mocks
+      VITE_WC_PROJECT_ID: "e2e0000000000000000000000000e2e0",
     },
   },
 });

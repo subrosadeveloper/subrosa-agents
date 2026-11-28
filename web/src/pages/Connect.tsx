@@ -2,6 +2,9 @@ import type { AppState } from "../types";
 import { useState } from "react";
 import { DERIVE_MESSAGE, brand } from "../sdk";
 import { useActions, errorText } from "../wiring/actions";
+import { wcProjectId } from "../wiring/env";
+
+export const WC_MISSING = "WalletConnect is not set up in this build. Use a browser wallet.";
 
 export function Connect({ state }: { state: AppState }) {
   const act = useActions();
@@ -12,7 +15,7 @@ export function Connect({ state }: { state: AppState }) {
       <h1>Connect</h1>
       <p>Connect a wallet, then sign one message. The wallet is only used to sign; nothing is sent and nothing costs gas.</p>
       <p className="row">
-        <button className="btn" onClick={() => setMsg("WalletConnect is not set up in this build yet. Use a browser wallet.")}>Connect with WalletConnect</button>
+        <button className="btn" onClick={wcProjectId() ? (act ? run(() => act.connectWalletConnect()) : undefined) : () => setMsg(WC_MISSING)}>Connect with WalletConnect</button>
         <button className="btn secondary" onClick={act ? run(() => act.connect()) : undefined}>Use browser wallet</button>
       </p>
       {act && state.wallet.connected && <p className="row"><button className="btn" onClick={run(() => act.derive())}>Sign the message</button><button className="btn secondary" onClick={() => act.lock()}>Lock</button></p>}
