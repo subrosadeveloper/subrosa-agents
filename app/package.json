@@ -13,6 +13,7 @@
     "relayer": "bun src/bin/relayer.ts",
     "statements": "bun src/bin/statements.ts",
     "bot": "bun src/bin/bot.ts",
+    "mcp": "bun src/bin/mcp.ts",
     "verify-statement": "bun src/bin/verify-statement.ts",
     "usage": "bun src/bin/usage.ts"
   },

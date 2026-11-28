@@ -4,6 +4,7 @@
 //   statements  src/statements/config.ts  loadStatementsConfig  STATEMENTS_*, NODE_ENV
 //   relayer     src/relayer/env.ts        parseEnv              RELAYER_*, CHAIN_ID, MAX_FEE_GWEI, OPS_ALERT_URL
 //   bot         src/bot/config.ts         parseBotEnv           BOT_*
+//   mcp         src/mcp/config.ts         loadConfig            MCP_* (refuses any key, keystore or password variable)
 //   usage       src/usage/main.ts         main                  USAGE_* (an operator report, run by app/scripts/usage)
 //   sealers     this file                 sealerEnv             DSTACK_SIMULATOR_ENDPOINT, NODE_ENV
 // safeConfigSummary() turns a parsed config into one log line with every secret reduced to "set".
