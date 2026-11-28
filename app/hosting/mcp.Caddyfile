@@ -1,0 +1,27 @@
+# Caddy site block for the Subrosa MCP server. Add to Subrosa's own Caddy config (isolated mode, D69: a separate
+# vhost file, never an edit to another tenant's site). DNS first: A mcp -> the server address (DNS only, no proxy);
+# Caddy then fetches the Let's Encrypt certificate itself. Access log of its own for the usage report.
+# With no trusted_proxies set, Caddy drops any client X-Forwarded-For and writes the real caller address; the MCP
+# server trusts that header only from loopback (MCP_TRUSTED_PROXIES).
+mcp.subrosa-agents.com {
+	encode gzip
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		-Server
+	}
+	request_body {
+		max_size 128KB
+	}
+	log {
+		output file /var/log/caddy/subrosa-mcp.log {
+			roll_size 20MiB
+			roll_keep 10
+		}
+		format json
+	}
+	reverse_proxy 127.0.0.1:3102 {
+		header_up -CF-Connecting-IP
+		header_up -CF-IPCountry
+	}
+}
