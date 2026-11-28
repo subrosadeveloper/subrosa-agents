@@ -81,7 +81,8 @@ export async function mockWorld(page: Page, o: Opts = {}): Promise<Mocks> {
         const c = x.params[0] as { to: string; data?: string; input?: string };
         const data = (c.data ?? c.input ?? "").toLowerCase();
         if (data.startsWith("0x70a08231")) result = uint(c.to.toLowerCase() === USDC.toLowerCase() ? (o.usdc ?? 5_000_000n) : 0n); // balanceOf
-        else result = uint(0n); // nonces
+        else if (data.startsWith("0x0505c8c9")) result = encodeAbiParameters([{ type: "address" }, { type: "uint64" }, { type: "uint64" }, { type: "uint64" }, { type: "uint16" }], ["0x00000000000000000000000000000000000a9e17", 1n, 0n, 0n, 100]); // policy(): an agent to revoke
+        else result = uint(0n); // nonces, hlAccount()
       }
       return { jsonrpc: "2.0", id: x.id, result };
     };
