@@ -277,6 +277,8 @@ export const footer = {
       title: "Company",
       links: [
         { label: "Security", href: "/#security" },
+        { label: "Roadmap", href: "/roadmap/" },
+        { label: "Changelog", href: "/changelog/" },
         { label: "Open the app", href: APP_URL },
       ],
     },
