@@ -2,7 +2,7 @@
 // after 60 s with +12.5% fees and the SAME calldata, and no nonce ever carries two different calls.
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { NonceManager, REPLACE_AFTER_MS, bumpFee } from "../../src/relayer/nonce";
-import { deadline, deployStack, fund, newHotWallet, newOwner, policy, post, relayer, salt, settle, signOpen, startAnvil, type Chain, type HotWallet, type Stack } from "./helpers";
+import { CENT, deadline, deployStack, fund, mint, newHotWallet, newOwner, nonceOf, openDirect, policy, post, relayer, salt, settle, signOpen, signWithdraw, startAnvil, type Chain, type HotWallet, type Stack } from "./helpers";
 
 let ch: Chain, s: Stack;
 const wallets: HotWallet[] = [];
@@ -75,4 +75,27 @@ test("R5 a nonce bound to one call refuses a different call; release only gives 
   nm.release(6, "b");
   expect(nm.peek()).toBe(6);
   expect(bumpFee(800n)).toBe(901n);
+});
+
+test("P-F-I2 a stuck open is not bumped past the fee ceiling; a stuck exit under the same ceiling still is", async () => {
+  const hw = await hot();
+  let t = 2_000_000;
+  const u = newOwner(); const vault = await openDirect(ch, s, u, salt("bump-exit")); await mint(ch, s.token, vault, 10n * CENT);
+  await ch.rpcReq("evm_setAutomine", [false]);
+  try {
+    // no block is mined until the end, so the send reads this same fee
+    const f0 = await ch.pub.estimateFeesPerGas();
+    const ceiling = (f0.maxFeePerGas! * 110n) / 100n; // the open is sent under it; one +12.5% bump would pass it
+    const r = relayer(ch, s, { account: hw.account, now: () => t, maxFeeWei: ceiling });
+    const o = (await post(r, await openReq("bump-open"))).json.id;
+    const w = (await post(r, await signWithdraw(u, s, vault, s.token, u.address, 10n * CENT, await nonceOf(ch, s, u.address), await deadline(ch)))).json.id;
+    await r.pump();
+    const io = r.items.get(o)!, iw = r.items.get(w)!;
+    expect([io.state, iw.state]).toEqual(["sent", "sent"]);
+    t += REPLACE_AFTER_MS; await r.track();
+    expect(io.hashes.length).toBe(1);
+    expect(iw.hashes.length).toBe(2);
+    await ch.rpcReq("evm_mine"); await r.track();
+    expect([io.state, iw.state]).toEqual(["mined", "mined"]);
+  } finally { await ch.rpcReq("evm_setAutomine", [true]); }
 });

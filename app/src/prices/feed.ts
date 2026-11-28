@@ -26,7 +26,8 @@ export function resolveConfig(cfg: PriceConfig): Required<Pick<PriceConfig, "hl"
 
 export function createPriceFeed(cfg: PriceConfig, clock: () => number): PriceFeed {
   const book = new QuoteBook(cfg.limits);
-  const pacer = makePacer({ fetch: cfg.fetch, sleep: cfg.sleep, paceMs: cfg.paceMs, timeoutMs: cfg.timeoutMs, budgetMs: cfg.budgetMs });
+  const pacer = makePacer({ fetch: cfg.fetch, sleep: cfg.sleep, paceMs: cfg.paceMs, timeoutMs: cfg.timeoutMs, budgetMs: cfg.budgetMs,
+    ...(cfg.hlBudget ? { hl: { budget: cfg.hlBudget, key: "prices" } } : {}) });
   const src = resolveConfig(cfg);
   const timers = new Set<ReturnType<typeof setTimeout>>();
   let stopped = false;

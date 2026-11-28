@@ -29,6 +29,7 @@ export interface Item {
   state: State; nonce?: number; hashes: Hex[]; txHash?: Hex; block?: bigint; code?: string;
   fees?: { maxFeePerGas: bigint; maxPriorityFeePerGas: bigint }; sentAt?: number;
   raw?: Hex; ambiguous?: boolean; attempts?: number; // r1-relayer-04: the signed bytes, kept for rebroadcast
+  regas?: boolean; // P-F-01: one retry with a fresh estimate after "intrinsic gas too low" was used
   inFlight?: boolean; // r2-relayer-02: picked and inside send(); out of its lane but not lost
   chk: Check; // what the relayer found when it last checked the action (value, agent, gas)
   paid?: { by: Pay; entry?: { gas: number } }; // who pays its gas; set once it is simulated and charged
@@ -103,6 +104,8 @@ const VAULT_ABI = [
   { type: "function", name: "policy", stateMutability: "view", inputs: [], outputs: [
     { name: "agent", type: "address" }, { name: "agentUntil", type: "uint64" }, { name: "dayCapUsd6", type: "uint64" },
     { name: "maxTradeUsd6", type: "uint64" }, { name: "maxSlippageBps", type: "uint16" }] },
+  { type: "function", name: "hyperCoreBinding", stateMutability: "view", inputs: [], outputs: [
+    { name: "account", type: "address" }, { name: "registrar", type: "address" }] },
 ] as const;
 export const RESIGN_MESSAGE = "sign again; your earlier action did not go through";
 export const DEFAULT_GUIDE = "docs/EXIT.md"; // the public self-submit guide that ships in the repo (todo 18)
@@ -374,6 +377,17 @@ export function createRelayer(cfg: RelayerConfig) {
     return { id, kind, lane: isExit(kind) ? "exit" : "open", data, args, gas: chk.gas, owner, ownerNonce: n + k, deferred, state: "queued", hashes: [], chk };
   }
 
+  /** R2: the vault holds at least the allowance minimum of one listed value token. */
+  async function holdsValue(vault: Address): Promise<boolean> {
+    for (const tk of cfg.valueTokens ?? []) {
+      const asset = await listed(tk);
+      if (!asset.listed) continue;
+      const bal = (await pub.readContract({ address: tk, abi: ERC20_ABI, functionName: "balanceOf", args: [vault] })) as bigint;
+      if (bal >= minValue(asset.decimals)) return true;
+    }
+    return false;
+  }
+
   /** What the relayer checks before it pays: at request time, and again at send time for a deferred action. `full`
    *  (only once the action is first in line on chain): the agent read and the simulation, which set the real gas. */
   async function assess(kind: Kind, args: AnyArgs, data: Hex, self: Hex, full: boolean): Promise<Check | { code: Code; detail: string }> {
@@ -412,14 +426,20 @@ export function createRelayer(cfg: RelayerConfig) {
       // R2: opens are relayed only for a vault address that already holds value (at least the allowance minimum of a
       // listed value token), so fresh vaults for recycling cost their maker a deposit and their own gas first.
       const vault = (await pub.readContract({ address: cfg.factory, abi: VAULT_OF_ABI, functionName: "vaultOf", args: [getAddress(a.owner), a.salt] })) as Address;
-      let funded = false;
-      for (const tk of cfg.valueTokens ?? []) {
-        const asset = await listed(tk);
-        if (!asset.listed) continue;
-        const bal = (await pub.readContract({ address: tk, abi: ERC20_ABI, functionName: "balanceOf", args: [vault] })) as bigint;
-        if (bal >= minValue(asset.decimals)) { funded = true; break; }
+      if (!(await holdsValue(vault))) return { code: "not_relayed", detail: `the relayer opens only vaults that already hold value: deposit to ${vault} first (the address is fixed by owner and salt), or send this signature yourself` };
+    }
+    if (kind === "bind") {
+      // P-F-02 (KEEP-3): a relayed bind must change something and the vault must hold value (the R2 rule for opens),
+      // so an empty vault cannot have the relayer pay for binds over and over. The owner can always send it directly.
+      // The no-op check runs only when the bind is first in line (`full`): an earlier queued bind of the same owner may
+      // still change the stored pair, and a deferred bind is assessed again at send time.
+      const vault = getAddress(a.vault);
+      if (full) {
+        const [acc, reg] = (await pub.readContract({ address: vault, abi: VAULT_ABI, functionName: "hyperCoreBinding" })) as readonly [Address, Address];
+        if (acc.toLowerCase() === String(a.hlAccount).toLowerCase() && reg.toLowerCase() === String(a.registrar).toLowerCase())
+          return { code: "no_value", detail: "the vault already has this binding; nothing would change" };
       }
-      if (!funded) return { code: "not_relayed", detail: `the relayer opens only vaults that already hold value: deposit to ${vault} first (the address is fixed by owner and salt), or send this signature yourself` };
+      if (!(await holdsValue(vault))) return { code: "not_relayed", detail: `the relayer binds only vaults that hold value: deposit to ${vault} first, or send this signature yourself` };
     }
     if (kind === "revoke") {
       c.vault = getAddress(a.vault); c.slot = "revoke";
@@ -430,23 +450,31 @@ export function createRelayer(cfg: RelayerConfig) {
       }
     }
     if (full) {
-      const from = cfg.account?.address;
-      let total: bigint;
-      try {
-        await pub.call({ account: from, to: cfg.factory, data });
-        total = await pub.estimateGas({ account: from, to: cfg.factory, data });
-      } catch (e) {
-        if (!isRevert(e)) throw e; // RPC trouble, not a verdict: the handler answers rpc_down (retry or self-submit)
-        return { code: "sim_revert", detail: revertName(e) };
-      }
-      c.gas = (total * 12n) / 10n; // the gas limit sent and charged: execution plus the chain's L1 data charge
-      // The cap bounds execution only (r2-relayer-L03). Split unknown: exits get the L1 fallback room, opens none.
-      const l1 = await l1Gas(data, from);
-      const exec = l1 === undefined ? total : total > l1 ? total - l1 : 0n;
-      const room = l1 === undefined && isExit(kind) ? l1Fallback : 0n;
-      if ((exec * 12n) / 10n > caps[kind] + room) return { code: "too_costly", detail: "this action needs more gas than the relayer pays; send this signature yourself" };
+      const g = await estimate(kind, data);
+      if ("code" in g) return g;
+      c.gas = g.gas;
     }
     return c;
+  }
+
+  /** Simulates the call and sets its gas limit: the estimate (execution plus the chain's L1 data charge) x1.2. The cap
+   *  bounds execution only (r2-relayer-L03); split unknown: exits get the L1 fallback room, opens none. Throws on RPC
+   *  trouble (not a verdict). Used at request time and again right before a send (P-F-01). */
+  async function estimate(kind: Kind, data: Hex): Promise<{ gas: bigint } | { code: Code; detail: string }> {
+    const from = cfg.account?.address;
+    let total: bigint;
+    try {
+      await pub.call({ account: from, to: cfg.factory, data });
+      total = await pub.estimateGas({ account: from, to: cfg.factory, data });
+    } catch (e) {
+      if (!isRevert(e)) throw e; // RPC trouble, not a verdict: the handler answers rpc_down (retry or self-submit)
+      return { code: "sim_revert", detail: revertName(e) };
+    }
+    const l1 = await l1Gas(data, from);
+    const exec = l1 === undefined ? total : total > l1 ? total - l1 : 0n;
+    const room = l1 === undefined && isExit(kind) ? l1Fallback : 0n;
+    if ((exec * 12n) / 10n > caps[kind] + room) return { code: "too_costly", detail: "this action needs more gas than the relayer pays; send this signature yourself" };
+    return { gas: (total * 12n) / 10n };
   }
 
   // r2-relayer-01: the exit lane is served round-robin per owner. The next exit is the earliest one of the owner who
@@ -577,10 +605,15 @@ export function createRelayer(cfg: RelayerConfig) {
       if (!paid) { if (isExit(it.kind)) await alertNoPay(); return failUnsent(it, "busy"); }
       Object.assign(it, { chk: c, gas: c.gas, paid, deferred: false });
     } else {
-      try { await pub.call({ account: acct.address, to: cfg.factory, data: it.data }); }
-      catch (e) {
-        if (!isRevert(e)) return retryLater(it, "rpc");
-        return failUnsent(it, "sim_revert");
+      // P-F-01: simulated and re-estimated right before the send. The L1 data share can rise while an item waits (an
+      // AnyTrust chain falls back to full calldata when its committee fails), and a gas limit fixed at request time
+      // would then be refused by the node for good. A higher limit is charged to the same payer; never lowered.
+      let g: Awaited<ReturnType<typeof estimate>>;
+      try { g = await estimate(it.kind, it.data); } catch { return retryLater(it, "rpc"); }
+      if ("code" in g) return failUnsent(it, g.code);
+      if (g.gas > it.gas) {
+        if (it.paid?.entry) it.paid.entry.gas += Number(g.gas - it.gas);
+        it.gas = g.gas; it.chk.gas = g.gas;
       }
     }
     let fees: { maxFeePerGas: bigint; maxPriorityFeePerGas: bigint }, nonce: number, raw: Hex;
@@ -623,6 +656,8 @@ export function createRelayer(cfg: RelayerConfig) {
       // The node answered with an error and does not know the hash: these bytes were not taken. Re-read the nonce.
       nm.release(nonce, it.id); nm.invalidate();
       if (/limit|rate|busy|try again|temporar|unavailable|internal|timeout|overload/i.test(msg)) return retryLater(it, "rpc");
+      // P-F-01: the L1 share moved between the estimate and the send: estimate again and retry, once.
+      if (/intrinsic gas too low/i.test(msg) && !it.regas) { it.regas = true; return retryLater(it, "gas"); }
       return failUnsent(it, "send_error"); // refused for good (e.g. intrinsic gas): never retried blindly
     }
   }
@@ -696,6 +731,9 @@ export function createRelayer(cfg: RelayerConfig) {
       }
       if (now() - it.sentAt >= REPLACE_AFTER_MS) {
         const f = { maxFeePerGas: bumpFee(it.fees!.maxFeePerGas), maxPriorityFeePerGas: bumpFee(it.fees!.maxPriorityFeePerGas) };
+        // P-F-I2: opens and binds are never bumped past the fee ceiling they were sent under (they wait, tracked as they
+        // are); exits keep their own rule and are bumped whatever the fee.
+        if (!isExit(it.kind) && f.maxFeePerGas > cfg.maxFeeWei) { it.sentAt = now(); continue; }
         try {
           nm.bind(it.nonce!, it.id); // same call only
           const raw = await cfg.account.signTransaction!({ chainId: cfg.chainId, type: "eip1559", to: cfg.factory, data: it.data, gas: it.gas, nonce: it.nonce!, ...f });

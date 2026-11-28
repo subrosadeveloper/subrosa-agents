@@ -6,7 +6,7 @@
 # overwrites an existing keystore anywhere (an existing one is kept, or the run stops).
 #
 #   /bin/bash scripts/wallets/make-pack.sh --gas-gwei <price> [--margin 3] [--floor 0.002]
-#        [--save-password relayer[,ops,...]] [--out DIR] [--fork-run FILE] [--rotation]
+#        [--save-password relayer[,ops,...]] [--out DIR] [--fork-run FILE] [--rotation] [--relayer-days 1]
 #
 # For each role below it makes one encrypted Foundry keystore, ~/.subrosa/mainnet-keystores/subrosa-mainnet-<role>
 # (dir 700, file 600). The password is typed at a hidden prompt (twice) and handed to cast through its CAST_PASSWORD
@@ -45,9 +45,10 @@ CUPS="/usr/sbin/cupsfilter"
 TODAY="$(date +%Y-%m-%d)"
 
 stop() { printf 'STOP: %s\n' "$*" >&2; exit 1; }
-usage() { stop "usage: make-pack.sh --gas-gwei <price> [--margin 3] [--floor 0.002] [--save-password role[,role]] [--out DIR] [--fork-run FILE] [--rotation]"; }
+usage() { stop "usage: make-pack.sh --gas-gwei <price> [--margin 3] [--floor 0.002] [--save-password role[,role]] [--out DIR] [--fork-run FILE] [--rotation] [--relayer-days 1]"; }
 
-GWEI=""; MARGIN=3; FLOOR=0.002; SAVE=""; OUT="$HOME/Subrosa-Wallet-Pack-$TODAY"; FORK=""; ROTATION=0
+GWEI=""; MARGIN=3; FLOOR=0.002; SAVE=""; OUT="$HOME/Subrosa-Wallet-Pack-$TODAY"; FORK=""; ROTATION=0; RDAYS=1
+RENV="$ROOT/app/env/relayer.env.example"
 while [ $# -gt 0 ]; do
   case "$1" in
     --gas-gwei) [ $# -ge 2 ] || usage; GWEI="$2"; shift 2 ;;
@@ -57,6 +58,7 @@ while [ $# -gt 0 ]; do
     --out) [ $# -ge 2 ] || usage; OUT="$2"; shift 2 ;;
     --fork-run) [ $# -ge 2 ] || usage; FORK="$2"; shift 2 ;;
     --rotation) ROTATION=1; shift ;;
+    --relayer-days) [ $# -ge 2 ] || usage; RDAYS="$2"; shift 2 ;;
     *) usage ;;
   esac
 done
@@ -65,6 +67,8 @@ num() { printf '%s' "$1" | grep -Eq '^[0-9]+(\.[0-9]+)?$'; }
 num "$GWEI" || stop "--gas-gwei must be a number (gwei), got $GWEI"
 num "$MARGIN" || stop "--margin must be a number"
 num "$FLOOR" || stop "--floor must be a number (HYPE)"
+printf '%s' "$RDAYS" | grep -Eq '^[1-9][0-9]?$' || stop "--relayer-days must be a whole number of days, 1 to 99"
+[ -f "$RENV" ] || stop "relayer env example not found: $RENV (its pool ceilings size the relayer funding)"
 [ -x "$CAST" ] || stop "Foundry's cast not found at $CAST (install Foundry first)"
 [ -f "$PLAN" ] || stop "gas plan not found: $PLAN"
 if [ "$ROTATION" != 1 ] && ls "$LIVE_DIR" 2>/dev/null | grep -q '^subrosa-elysium-'; then
@@ -123,6 +127,19 @@ while IFS='|' read -r role count label fallback what; do
   esac
   printf '%s|%s|%s x %s gas (%s)|%s\n' "$role" "$((count * g))" "$count" "$g" "$basis" "$what" >> "$COSTS"
 done < "$PLAN"
+
+# P-F-03: the relayer is funded for at least --relayer-days full days at its own daily ceilings (the shared pool plus
+# the allowance ceiling, app/env/relayer.env.example), so traffic inside the designed ceilings cannot empty it within
+# a day; the ops wallet tops it up after that (runway alert). The planned-use rows above stay as the floor.
+env_m() { grep -E "^$1=[0-9]+\$" "$RENV" | head -1 | cut -d= -f2; }
+POOL_M="$(env_m RELAYER_GAS_PER_DAY_M)"; ALLOW_M="$(env_m RELAYER_ALLOWANCE_GAS_PER_DAY_M)"
+[ -n "$POOL_M" ] && [ -n "$ALLOW_M" ] || stop "RELAYER_GAS_PER_DAY_M or RELAYER_ALLOWANCE_GAS_PER_DAY_M missing from $RENV"
+CEIL=$(( (POOL_M + ALLOW_M) * 1000000 * RDAYS ))
+PLANNED="$(awk -F'|' '$1 == "relayer" { g += $2 } END { print g + 0 }' "$COSTS")"
+if [ "$CEIL" -gt "$PLANNED" ]; then
+  printf 'relayer|%s|%s day(s) x (%s + %s) Mgas, the daily pool and allowance ceilings in relayer.env.example, less the planned rows|ceiling cover: what the relayer may spend in %s day(s) inside its designed limits\n' \
+    "$((CEIL - PLANNED))" "$RDAYS" "$POOL_M" "$ALLOW_M" "$RDAYS" >> "$COSTS"
+fi
 
 hype_for() { # hype_for <role>: HYPE to fund, rounded up to 0.0001, floor for any role that sends
   awk -F'|' -v r="$1" -v gw="$GWEI" -v m="$MARGIN" -v fl="$FLOOR" '
@@ -209,6 +226,7 @@ total=0
   printf '# Subrosa mainnet wallets\n\n'
   printf 'Elysium mainnet, chain id %s. Gas is paid in HYPE. Made %s. This file holds public addresses only: no keys, no passwords.\n\n' "$CHAIN" "$TODAY"
   printf 'Gas price %s gwei, margin x%s, at least %s HYPE for any wallet that sends.\n\n' "$GWEI" "$MARGIN" "$FLOOR"
+  printf 'The relayer is funded for %s full day(s) at its daily ceilings (pool %s Mgas + allowance %s Mgas, from app/env/relayer.env.example), so it cannot run dry inside a day of traffic within its limits; top it up from ops when the runway alert fires. Exits never wait on it: anyone can send their own exit.\n\n' "$RDAYS" "$POOL_M" "$ALLOW_M"
   printf '| Role | Address | Pays for | Gas (units) | Fund with (HYPE) |\n|---|---|---|---|---|\n'
   printf '%s\n%s\n' "$ROLES" "$REPORTER_LINE" | while IFS='|' read -r role what; do
     a="$(addr_of "$role")"; [ -n "$a" ] || a="printed by the enclave at first start"

@@ -157,13 +157,13 @@ export function relayer(ch: Chain, s: Stack, over: Partial<RelayerConfig> = {}) 
   return r;
 }
 
-/** R2: before a relayed open, deposit one whole `value` token at the vault's address (once), so tests of other rules
- *  meet the open precondition. `postBare` skips it. */
+/** R2: before a relayed open or bind (P-F-02), deposit one whole `value` token at the vault's address (once), so tests
+ *  of other rules meet the value precondition. `postBare` skips it. */
 export async function post(r: { app: any }, body: any, headers: Record<string, string> = { "CF-IPCountry": "DE" }, env: any = PEER) {
   const st = stackOf.get(r);
-  if (st && body?.kind === "open") {
+  if (st && (body?.kind === "open" || body?.kind === "bind")) {
     try {
-      const v = await vaultOf(st.ch, st.s, body.args.owner, body.args.salt);
+      const v = body.kind === "bind" ? (body.args.vault as Address) : await vaultOf(st.ch, st.s, body.args.owner, body.args.salt);
       // Written straight into MockERC20's balanceOf slot (mapping at slot 3): no transaction, so tests that turn
       // automine off or race two posts see no extra tx and no deployer nonce clash.
       const key = keccak256(encodeAbiParameters([{ type: "address" }, { type: "uint256" }], [v, 3n]));

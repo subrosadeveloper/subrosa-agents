@@ -114,6 +114,15 @@ grep -qE '^\| treasury \| 0x[0-9a-fA-F]{40} \| .* \| 0 \| 0 \|$' "$OUT/wallets.m
 grep -qE '^\| reporter \| printed by the enclave at first start \| .* \| 9217530 \| 0\.0093 \|$' "$OUT/wallets.md" \
   || fail "reporter row: $(grep '^| reporter' "$OUT/wallets.md")"
 grep -q 'report not found' "$OUT/wallets.md" || fail "rows missing from the given fork file are not marked as recorded numbers"
+# P-F-03: the relayer is funded for one full day at its ceilings: (600 + 300) Mgas from relayer.env.example = 0.9 HYPE.
+P_M="$(grep -E '^RELAYER_GAS_PER_DAY_M=' "$ROOT/app/env/relayer.env.example" | cut -d= -f2)"
+A_M="$(grep -E '^RELAYER_ALLOWANCE_GAS_PER_DAY_M=' "$ROOT/app/env/relayer.env.example" | cut -d= -f2)"
+R_GAS=$(( (P_M + A_M) * 1000000 ))
+R_HYPE="$(awk -v g="$R_GAS" 'BEGIN { printf "%.4f", g / 1e9 }')"
+grep -qE "^\| relayer \| 0x[0-9a-fA-F]{40} \| .* \| $R_GAS \| $R_HYPE \|\$" "$OUT/wallets.md" \
+  || fail "relayer row is not one day at the ceilings ($R_GAS gas, $R_HYPE HYPE): $(grep '^| relayer' "$OUT/wallets.md")"
+grep -q 'funded for 1 full day(s) at its daily ceilings' "$OUT/wallets.md" || fail "the pack does not say how the relayer is sized"
+ok "relayer funded for one full day at its pool + allowance ceilings ($R_GAS gas)"
 ok "gas table: count x fork-run gas x price x margin, rounded up; reporter is a funding line only"
 
 # Safe owners: the three signer addresses, threshold 2.

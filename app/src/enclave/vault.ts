@@ -6,7 +6,8 @@
 // approval or a board post. W1 defines it and uses it nowhere.
 import { privateKeyToAccount } from "viem/accounts";
 import { HL_VENUES, type HlVenue } from "../../../sdk/src/policy";
-import type { Signer } from "../venues/types";
+import type { L1Signer, Signer } from "../venues/types";
+import { signL1Action } from "../venues/hyperliquid/signing";
 import type { Sealer } from "./sealer";
 import { SeatStore, type SeatStoreOpts } from "./seats";
 
@@ -20,7 +21,8 @@ export const KEEPER_PATH = "keeper/v1";
 export const KEEPER_DOMAIN_NAME = "Subrosa Keeper";
 export const KEEPER_PRIMARY_TYPE = "KeeperIntent";
 
-export interface VenueSigner extends Signer { readonly role: "venue"; readonly venue: EvmVenue; readonly masterId: string }
+/** P-G-01: the trading key signs allow-listed Hyperliquid L1 actions only (no signTypedData, no signMessage). */
+export interface VenueSigner extends L1Signer { readonly role: "venue"; readonly venue: EvmVenue; readonly masterId: string }
 export interface ReporterSigner extends Signer {
   readonly role: "reporter"; signMessage(msg: string): Promise<`0x${string}`>;
   /** ReceiptBoard posts only (todo 12): signs a serialisable tx request; the statements job checks the target. */
@@ -113,8 +115,10 @@ export class KeyVault {
     try {
       {
         const acct = privateKeyToAccount(`0x${bytes.toString("hex")}`);
+        // The account object stays inside this closure; only the allow-listed L1 path reaches it (P-G-01).
+        const raw: Signer = { address: acct.address, signTypedData: (td: unknown) => acct.signTypedData(td as Parameters<typeof acct.signTypedData>[0]) };
         s = Object.freeze({ role: "venue", venue, masterId: m, address: acct.address,
-          signTypedData: (td: unknown) => acct.signTypedData(td as Parameters<typeof acct.signTypedData>[0]),
+          signL1Action: (action: unknown, nonce: number, net: "mainnet" | "testnet", vault: `0x${string}` | null = null) => signL1Action(raw, action, nonce, net, vault),
           toJSON: () => ({ role: "venue", venue, address: acct.address }) }) as VenueSigner;
       }
     } finally { bytes.fill(0); }

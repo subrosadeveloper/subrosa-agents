@@ -5,7 +5,7 @@
 import { encode } from "@msgpack/msgpack";
 import { keccak256, toHex, hexToBytes, type Hex } from "viem";
 import { HL_AGENT_ACTIONS } from "../../../../sdk/src/venues/hyperliquid";
-import type { Signer } from "../types";
+import type { AgentSigner } from "../types";
 import type { HlNet } from "./config";
 
 const AGENT_TYPES: ReadonlySet<string> = new Set(HL_AGENT_ACTIONS);
@@ -58,9 +58,11 @@ export function splitSig(sig: Hex): { r: string; s: string; v: number } {
   return { r: "0x" + sig.slice(2, 66), s: "0x" + sig.slice(66, 130), v };
 }
 
-/** Signs an L1 action with the agent. Throws before signing for any non-agent action type (R5) or builder field (R4). */
-export async function signL1Action(agent: Signer, action: unknown, nonce: number, net: HlNet, vault: `0x${string}` | null = null): Promise<{ r: string; s: string; v: number }> {
+/** Signs an L1 action with the agent. Throws before signing for any non-agent action type (R5) or builder field (R4).
+ *  An enclave trading key (L1Signer, P-G-01) runs the same checks again inside itself. */
+export async function signL1Action(agent: AgentSigner, action: unknown, nonce: number, net: HlNet, vault: `0x${string}` | null = null): Promise<{ r: string; s: string; v: number }> {
   assertAgentAction(action);
+  if ("signL1Action" in agent) return agent.signL1Action(action, nonce, net, vault);
   return splitSig(await agent.signTypedData(l1TypedData(actionHash(action, nonce, vault), net)));
 }
 

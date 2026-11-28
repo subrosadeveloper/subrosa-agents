@@ -2,6 +2,7 @@
 // xyz:NVDA the NVDA perp). Only quotes of the same instrument are ever compared. W1 has one keyless source, the
 // Hyperliquid info API; Elysium has no on-chain price today (D45), so no chain source exists here.
 import type { Network } from "../mandate/markets";
+import type { HlBudget } from "../venues/hyperliquid/budget";
 
 export type PriceSource = "hl";
 /** Order venues the feed prices: the trade.xyz dex. Core and Kinetiq venues have no feed yet, so their new risk is refused. */
@@ -53,6 +54,9 @@ export interface PriceConfig {
   /** RC15: per-attempt fetch timeout (default 5 s) and per-call retry budget (default 20 s, below maxAgeMs). */
   timeoutMs?: number; budgetMs?: number;
   hl?: { url: string; dex: string } | false;
+  /** P-H-04: the process-wide Hyperliquid budget the venue adapters draw from; info reads take their weight from it at
+   *  read priority, so closes keep priority and the IP stays under its limit. Unset: paced only (tests, tools). */
+  hlBudget?: HlBudget;
   fetch?: typeof fetch;
   sleep?: (ms: number) => Promise<void>;
   /** R6: receives every batch of accepted quotes (the enclave points this at the replay log). */

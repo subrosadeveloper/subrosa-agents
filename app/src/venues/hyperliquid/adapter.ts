@@ -3,7 +3,7 @@
 // It can only emit HL_AGENT_ACTIONS types (signL1Action enforces it) and never a builder field.
 // Reduce-only orders are never blocked here: the gate hook, read failures and the $10 minimum do not apply to them.
 import type { HlVenue } from "../../../../sdk/src/policy";
-import type { PlaceResult, Signer, VenueAdapter, VenueFill, VenueOrder, VenuePosition } from "../types";
+import type { AgentSigner, PlaceResult, VenueAdapter, VenueFill, VenueOrder, VenuePosition } from "../types";
 import { hlAssetId, hlConfig, type HlNet } from "./config";
 import { BACKOFF_MAX_WAIT_MS, postJson } from "./http";
 import { EXCHANGE_WEIGHT, PRIO_CLOSE, PRIO_ORDER, PRIO_READ, infoWeight, sharedHlBudget, type HlBudget, type Priority } from "./budget";
@@ -24,7 +24,7 @@ interface Attempt { body: { action: Record<string, unknown>; nonce: number; sign
 interface MarketInfo { name: string; asset: number; szDecimals: number; maxLeverage: number }
 
 export interface HyperliquidAdapterOpts {
-  net: HlNet; dex: string; master: `0x${string}`; agent: Signer;
+  net: HlNet; dex: string; master: `0x${string}`; agent: AgentSigner;
   fetch?: typeof fetch; nonce?: () => number; sleep?: (ms: number) => Promise<void>;
   /** Opening-order gate (calendar, kill switch). Never consulted for reduce-only orders. */
   gate?: () => boolean | Promise<boolean>;
@@ -42,7 +42,7 @@ export class HyperliquidAdapter implements VenueAdapter {
   readonly dex: string;
   readonly master: `0x${string}`;
   private api: string;
-  private agent: Signer;
+  private agent: AgentSigner;
   private nextNonce: () => number;
   private markets: Map<string, MarketInfo> | null = null;
   private lastMid = new Map<string, number>();

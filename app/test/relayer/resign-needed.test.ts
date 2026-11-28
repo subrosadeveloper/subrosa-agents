@@ -3,7 +3,7 @@
 // tells the user to sign again. While the predecessor is queued or sent, behaviour is unchanged.
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { RESIGN_MESSAGE } from "../../src/relayer/service";
-import { deadline, deployStack, fund, mint, newHotWallet, newOwner, nonceOf, openDirect, policy, post, relayer, salt, settle, signOpen, signBind, signWithdraw, startAnvil, type Chain, type HotWallet, type Stack, CENT } from "./helpers";
+import { deadline, deployStack, fund, mint, newHotWallet, newOwner, nonceOf, openDirect, policy, post, relayer, rpcProxy, salt, settle, signOpen, signBind, signWithdraw, startAnvil, type Chain, type HotWallet, type Stack, CENT } from "./helpers";
 
 let ch: Chain, s: Stack;
 const wallets: HotWallet[] = [];
@@ -33,13 +33,15 @@ test("resign_needed: open expires, the withdraw queued behind it is not sent", a
 
 test("resign_needed: a predecessor send_error does the same", async () => {
   const hw = await hot();
-  const r = relayer(ch, s, { account: hw.account });
+  const px = rpcProxy(ch.rpc);
+  const r = relayer(ch, s, { account: hw.account, rpcUrl: px.url });
   const u = newOwner(); const vault = await openDirect(ch, s, u); await mint(ch, s.token, vault, 10n * CENT);
   const n = await nonceOf(ch, s, u.address);
   const va = await post(r, await signBind(u, s, vault, u.address, "0x000000000000000000000000000000000000beef", n, await deadline(ch)));
   const w = await post(r, await signWithdraw(u, s, vault, s.token, u.address, 10n * CENT, n + 1n, await deadline(ch)));
-  r.items.get(va.json.id)!.gas = 1n; // the node refuses it at send time (intrinsic gas too low)
-  await settle(r, [va.json.id, w.json.id]);
+  // The node refuses the bytes for good at send time (a gas limit set too low is now re-estimated first, P-F-01).
+  px.setHook((m, body) => m === "eth_sendRawTransaction" ? Response.json({ jsonrpc: "2.0", id: body.id, error: { code: -32000, message: "transaction type not supported" } }) : undefined);
+  try { await settle(r, [va.json.id, w.json.id]); } finally { px.stop(); }
   expect(r.items.get(va.json.id)!.code).toBe("send_error");
   expect(r.items.get(w.json.id)!.code).toBe("resign_needed");
   expect((await status(r, w.json.id)).message).toBe(RESIGN_MESSAGE);

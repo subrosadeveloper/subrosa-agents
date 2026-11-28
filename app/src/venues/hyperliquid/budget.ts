@@ -1,6 +1,7 @@
 // One Hyperliquid REST budget per process (RC10). Hyperliquid limits REST traffic to 1200 weight per minute per IP
 // (docs: exchange actions weigh 1; clearinghouseState, allMids, l2Book, orderStatus, spotClearinghouseState and
-// exchangeStatus weigh 2; userRole 60; other info requests 20). Every adapter on the enclave's IP draws from the same
+// exchangeStatus weigh 2; userRole 60; other info requests 20). Every adapter on the enclave's IP, and the price feed and
+// market data (P-H-04, at read priority), draw from the same
 // token bucket, sized so any 60 s window stays below the venue limit. A 429 pauses the whole bucket (shared
 // backoff) instead of each request retrying on its own. Waiters are served by priority (reduce-only and cancels
 // first, then other orders, then reads) and round-robin across masters within a priority, so one master's load

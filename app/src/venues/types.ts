@@ -31,3 +31,11 @@ export interface VenueAdapter {
 
 /** Enclave-held signer. The private key is never exported through this interface. */
 export interface Signer { address: `0x${string}`; signTypedData(td: unknown): Promise<`0x${string}`> }
+/** P-G-01: a trading key that signs Hyperliquid L1 actions only. It has no general signTypedData: the 4-action
+ *  allow-list and the builder scan run inside the key object, so no future call site can reach the raw key. */
+export interface L1Signer {
+  address: `0x${string}`;
+  signL1Action(action: unknown, nonce: number, net: "mainnet" | "testnet", vault?: `0x${string}` | null): Promise<{ r: string; s: string; v: number }>;
+}
+/** What a venue adapter trades with: the enclave's L1Signer, or a plain signer (tests, read-only tools). */
+export type AgentSigner = Signer | L1Signer;
