@@ -6,7 +6,7 @@
 import { rootFromSignature, deriveMaster, DERIVE_MESSAGE } from "../../sdk/src/derive";
 import { withdrawTypedData, revokeTypedData } from "../../sdk/src/vault";
 import { withdraw3TypedData } from "../../sdk/src/venues/hyperliquid";
-import { sendAssetTypedData } from "../../web/src/wiring/exit-hl";
+import { sendAssetTypedData, usdClassTransferTypedData } from "../../web/src/wiring/exit-hl";
 import { brand } from "../../sdk/src/brands/active";
 import { privateKeyToAccount } from "../../sdk/node_modules/viem/accounts/index";
 
@@ -79,6 +79,18 @@ async function main() {
       const a = account(req.index, req.expect);
       let built: ReturnType<typeof sendAssetTypedData>;
       try { built = sendAssetTypedData({ master: a.address, sourceDex: p.sourceDex, destinationDex: p.destinationDex, amountUsd: p.amount, time: Number(big(p.time, "time")), mainnet: p.mainnet === true }); }
+      catch { return fail("bad_args"); }
+      const s = splitSig(await a.signTypedData(built.typedData as any));
+      return out({ signer: a.address, body: { action: built.action, nonce: built.action.nonce, signature: { r: s.r, s: s.s, v: parseInt(s.v, 16) } } });
+    }
+    case "hlclass": {
+      // P-I-01: move USDC from the master's own HyperCore spot balance to its own perp balance (toPerp is fixed true;
+      // there is no destination: it never leaves the account). Signed by the master, never an agent key.
+      const p = req.params ?? {};
+      if (typeof p.amount !== "string") fail("bad_args");
+      const a = account(req.index, req.expect);
+      let built: ReturnType<typeof usdClassTransferTypedData>;
+      try { built = usdClassTransferTypedData({ amountUsd: p.amount, time: Number(big(p.time, "time")), mainnet: p.mainnet === true }); }
       catch { return fail("bad_args"); }
       const s = splitSig(await a.signTypedData(built.typedData as any));
       return out({ signer: a.address, body: { action: built.action, nonce: built.action.nonce, signature: { r: s.r, s: s.s, v: parseInt(s.v, 16) } } });

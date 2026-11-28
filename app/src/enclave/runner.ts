@@ -118,6 +118,8 @@ export interface FeedSnapshot {
   refuseNewRisk?: (venue: AgentVenue, symbol: string, usedPx?: number) => string | null;
   /** FS-1: reduce prices from each order venue's own quote; a mandate bound to a venue is priced from its entry. */
   pricesByVenue?: Partial<Record<AgentVenue, Record<string, number>>>;
+  /** P-H-03: symbols whose market reads as halted on its venue (no book). A rule's close on one waits ("halted"). */
+  halted?: string[];
 }
 export interface Feeds { snapshot(masterId: string, nowMs: number): Promise<FeedSnapshot> }
 /** Production default until the price feed lands: no data, so rules open nothing (closes still run on positions). */
@@ -566,11 +568,12 @@ export class Runner {
       // holdings UNKNOWN (never empty or zero): the rules hedge what was read and the runner records the rest.
       const positions = this.bookPositions(m);
       const unread = venues.filter((v) => readFailed[v] || expired[v]).sort();
-      const held = heldStockExposure(positions, unread);
+      const held = heldStockExposure(positions, unread, { network: m.network, venues });
       const stockExposureUsd = { ...held };
       for (const [k, u] of Object.entries(feed.stockExposureUsd ?? {})) stockExposureUsd[k] = Math.round(((stockExposureUsd[k] ?? 0) + u) * 100) / 100;
       const view = { nowMs, prices, highs20d: feed.highs20d, stockExposureUsd, positions, weekSpentUsd: m.weekSpentUsd,
         ...(feed.strict ? { strict: true } : {}),
+        ...(feed.halted?.length ? { halted: feed.halted } : {}),
         own: this.ownView(m),
         // r3-r3_runner_policy-02: venues not read this tick; a hedge rule makes no decision from their stale book
         stale: unread };

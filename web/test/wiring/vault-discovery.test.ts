@@ -68,6 +68,15 @@ describe("RC21 vault-discovery.chunked", () => {
     const first = r.calls.length;
     r.setLatest(30_000_100n);
     expect(await vaultsOf(31337, OWNER)).toEqual([VAULT]);
-    expect(r.calls.slice(first)).toEqual([{ from: 30_000_001n, to: 30_000_100n }]);
+    expect(r.calls.slice(first)).toEqual([{ from: 30_000_001n - factory.RESCAN_BLOCKS, to: 30_000_100n }]);
+  });
+  it("P-I-06: an empty answer for the newest blocks (a lagging getLogs node) is scanned again on the next lookup", async () => {
+    const r = cappedRpc({ latest: 30_000_000n, cap: 10_000_000n, vaultAt: 29_999_990n });
+    let lag = true;
+    const lagging = { ...r.client, getLogs: async (q: never) => (lag ? [] : (r.client.getLogs as (q: never) => Promise<unknown>)(q)) } as unknown as PublicClient;
+    _setClientForTests(lagging);
+    expect(await vaultsOf(31337, OWNER)).toEqual([]);
+    lag = false;
+    expect(await vaultsOf(31337, OWNER)).toEqual([VAULT]);
   });
 });

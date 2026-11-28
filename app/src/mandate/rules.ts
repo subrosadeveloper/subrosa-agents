@@ -24,6 +24,9 @@ export interface MarketView {
    *  them, and their holdings are UNKNOWN: stockExposureUsd then covers only the venues that were read (never a zero
    *  for what could not be read). */
   stale?: string[];
+  /** P-H-03: markets that read as halted on their venue (no book). A close on one is not re-sent every tick: the rule
+   *  records `halted` and sends it again on the first tick the market trades (closes are never dropped). */
+  halted?: string[];
 }
 
 /** What a rule's decision is. `unknown`: venues whose holdings this decision could not see (recorded by the runner). */
@@ -106,8 +109,12 @@ function hedgeEnd(v: MarketView, s: RuleState, id: string, venue: PerpVenue, mar
   if (ownOf(v, id).inFlight) return { intents: [], next: s };
   const filled = hedgeFilled(v, s, id);
   if (!(filled > 0)) return { intents: [], next: cleared };
-  return { intents: [closeShort(venue, market, heldOn(v.positions, venue, market), filled)], next: { ...cleared, closing: true, owe: filled, c0: ownOf(v, id).closed } };
+  const next = { ...cleared, closing: true, owe: filled, c0: ownOf(v, id).closed };
+  // P-H-03: a halted market takes no order; the close is owed (closing) and goes out once the market trades again
+  if (isHalted(v, market)) return { intents: [], next: { ...next, halted: true } };
+  return { intents: [closeShort(venue, market, heldOn(v.positions, venue, market), filled)], next };
 }
+const isHalted = (v: MarketView, market: string): boolean => (v.halted ?? []).includes(market);
 
 /** A close runs until this event's own close fills cover what it owed, or a fresh read shows no short left. Each tick
  *  it re-sends the rest (reduce-only, never gated). Returns null once done (the caller then evaluates normally). */
@@ -118,13 +125,15 @@ function closingStep(v: MarketView, s: RuleState, id: string, venue: PerpVenue, 
   const held = heldOn(v.positions, venue, market);
   if (!(rest > 0) || (fresh(v, venue) && !own.inFlight && !(held < 0))) return null;
   if (own.inFlight) return { intents: [], next: s };
-  return { intents: [closeShort(venue, market, held, rest)], next: s };
+  if (isHalted(v, market)) return { intents: [], next: s.halted === true ? s : { ...s, halted: true } };
+  const { halted: _h, ...going } = s;
+  return { intents: [closeShort(venue, market, held, rest)], next: going };
 }
 
 /** Clears the closing fields once a close is done. */
 function closed(s: RuleState): RuleState {
   if (s.closing !== true) return s;
-  const { closing: _c, owe: _o, c0: _k, ...rest } = s;
+  const { closing: _c, owe: _o, c0: _k, halted: _h, ...rest } = s;
   return rest;
 }
 
@@ -166,6 +175,13 @@ function weekendHedge(id: string, p: WeekendHedgeParams): Rule {
   };
 }
 
+/** Protect: short the stock's perp when it drops dropPct below its high, take it off on recovery or once nothing is
+ *  left to protect. "Nothing left" needs every venue read and an explicit 0 holding (the runner writes 0 for each stock
+ *  a read venue lists, P-H-01); a holding that could not be read is never zero.
+ *  Partial-sale behaviour: on Elysium each stock lists on one Hyperliquid market, the same one the long is on, so the
+ *  "hedge" nets against the long (one position per asset): it is a reduce, a partial sale, not a separate short. With
+ *  coverRatio 1 the book reads flat after it fills, so the next tick sees 0 held and ends the event; the reduce-only
+ *  buy that ends it is refused on a flat book (or closes what a short remains), and the long is never bought back. */
 function protect(id: string, p: ProtectParams, stock: string, venue: PerpVenue): Rule {
   return {
     id,

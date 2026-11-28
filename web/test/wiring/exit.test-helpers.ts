@@ -26,6 +26,11 @@ export async function world(chainId = 31337) {
     hlState: async (_m, dex) => (dex ? { withdrawable: "0.0", accountValue: "0.0" } : { withdrawable: "12.5", accountValue: "12.5" }),
     hlSendAsset: async (_m, dex) => { log.push(`hlsend:${dex}`); },
     hlWithdraw: async () => { log.push("hl"); },
+    hlDexes: async () => ["xyz", "mkts"],
+    hlCollateral: async () => 0,
+    hlSpot: async () => [],
+    hlToPerp: async () => { log.push("hltoperp"); },
+    vaultHype: async () => 0n,
     nowMs: () => 1_800_000_000_000,
     ...over,
   });

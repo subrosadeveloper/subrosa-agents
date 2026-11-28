@@ -6,9 +6,9 @@
 #       [--index 0 --index 1 | --count 3] [--sign-with ledger] [--venues] \
 #       [--execute (--self-submit --wallet ledger | --relayer URL | --direct)] [--top-up-gas] [--from-block N]
 #
-# Per strategy account (master): find its vaults on Elysium (factory logs), revoke the agent, withdraw every token to
-# --to, then with --venues: Hyperliquid (main, xyz and mkts dexes: a master-signed sendAsset dex -> main, then withdraw3 to
-# --to), and finally sweep whatever the master holds on Elysium to --to. Gas on Elysium is paid in HYPE. Every step
+# Per strategy account (master): find its vaults on Elysium (factory logs), revoke the agent, withdraw every token and
+# any HYPE to --to, then with --venues: Hyperliquid (spot USDC -> perp by usdClassTransfer, every dex perpDexs lists ->
+# main by sendAsset, both master-signed, then withdraw3 to --to), and finally sweep what the master holds on Elysium. Every step
 # reads chain or venue state first and skips what is already done, so it is safe to run again; a second run after a
 # full exit prints "nothing left" (exit 0). A read that fails (RPC or venue error) prints "could not check ...,
 # run again" and exits 2; a failed step exits 1. Moving funds from Elysium back to HyperEVM over the canonical bridge
@@ -343,6 +343,19 @@ vault_step() { # <index> <master> <vault> [since block]
     case "$t" in u:*) candidate "$i" "$m" "$v" "${t#u:}"; continue ;; esac
     withdraw_token "$i" "$m" "$v" "$t"
   done
+  vault_hype "$i" "$m" "$v"
+}
+
+# vault_hype <index> <master> <vault>: P-I-02. HYPE at a vault (sent to its address before it opened, or forced in)
+# leaves by withdrawEth, an owner call the master sends itself (there is no BySig form for the relayer), in every mode.
+vault_hype() {
+  local i="$1" m="$2" v="$3" rc=0
+  rd_uint "$CAST" balance "$v" --rpc-url "$RPC" || rc=$?
+  [ "$rc" = 0 ] || { unknown "the HYPE balance of vault $v"; return 0; }
+  [ "$RV" != 0 ] || return 0
+  plan "withdrawEth all $RV wei of HYPE from $v to $TO (sent by master $m itself: it pays the gas)"
+  [ "$EXECUTE" = 1 ] || return 0
+  master_tx "$i" "$m" "$v" "$("$CAST" calldata 'withdrawEth(address,uint256)' "$TO" "$MAXUINT")" || return 0
 }
 
 # candidate <index> <master> <holder> <token>: a Transfer-log-only candidate (anyone can emit such a log). Nothing is
@@ -397,18 +410,46 @@ recent() { # <state file> <max age s>: a venue withdrawal we already sent and th
   [ $(( $(date +%s) - $(sed -n 1p "$1") )) -lt "$2" ]
 }
 
-# hl_read <master> <dex, "" = main>: HW = withdrawable, HAV = account value (both plain decimals) or status 1 (unknown).
-# HIP-3 dexes keep their own margin, so each dex the product uses is read on its own (ER-1).
-hl_read() {
-  local m="$1" dex="$2" q rc=0
-  q="{\"type\":\"clearinghouseState\",\"user\":\"$m\"${dex:+,\"dex\":\"$dex\"}}"
-  HW=""; HAV=""; HL_WHY=""
-  api "$HL_API/info" -X POST -H 'content-type: application/json' -d "$q" || rc=$?
+# hl_info <json query>: AV = the /info answer, or status 1 (unknown; HL_WHY says why)
+hl_info() {
+  local rc=0
+  HL_WHY=""
+  api "$HL_API/info" -X POST -H 'content-type: application/json' -d "$1" || rc=$?
   [ "$rc" = 0 ] || { HL_WHY="HTTP $API_CODE"; return 1; }
+}
+# hl_read <master> <dex, "" = main>: HW = withdrawable, HAV = account value (both plain decimals) or status 1 (unknown).
+# HIP-3 dexes keep their own margin, so each dex is read on its own (ER-1).
+hl_read() {
+  local m="$1" dex="$2" q
+  q="$("$JQ" -cn --arg u "$m" --arg d "$dex" '{type:"clearinghouseState",user:$u} + (if $d == "" then {} else {dex:$d} end)')"
+  HW=""; HAV=""
+  hl_info "$q" || return 1
   HW="$(jget "$AV" '.withdrawable // empty')"; HAV="$(jget "$AV" '.marginSummary.accountValue // empty')"
   is_dec "$HW" && is_dec "$HAV" || { HL_WHY="no withdrawable or accountValue in the answer"; return 1; }
 }
 is_dec() { case "$1" in ''|*[!0-9.]*|*.*.*|.*) return 1 ;; *) return 0 ;; esac; }
+# P-I-01: every dex perpDexs lists, not a fixed set (a leaked agent key could move margin to any of them). Read once
+# per run; the product's own dexes come first and are read even when the list cannot be (that is still unknown).
+# Names are 1-16 printable characters with no space, quote or backslash (testnet has names like "i<3fl").
+HL_DEXLIST=""; HL_DEXLIST_OK=0
+hl_dexes() {
+  local got
+  [ "$HL_DEXLIST_OK" = 0 ] || return 0
+  HL_DEXLIST="$HL_DEXES"
+  hl_info '{"type":"perpDexs"}' || return 1
+  got="$(printf '%s' "$AV" | "$JQ" -r 'if type != "array" then error("not a list") else .[] | select(. != null) | .name
+    | if type == "string" and test("^[!-~]{1,16}$") and (test("[\"\\\\]") | not) then . else error("bad name") end end' 2>/dev/null)" \
+    || { HL_WHY="the dex list could not be parsed"; return 1; }
+  HL_DEXLIST="$(printf '%s\n' $HL_DEXES $got | awk '!seen[$0]++')"; HL_DEXLIST_OK=1
+}
+# hl_collateral <dex>: HCOL = the dex's collateral token id (0 = USDC) from meta, or status 1 (unknown)
+hl_collateral() {
+  HCOL=""
+  case " $HL_DEXES " in *" $1 "*) HCOL=0; return 0 ;; esac # the product's dexes: USDC (checked live, exit-hl.ts)
+  hl_info "$("$JQ" -cn --arg d "$1" '{type:"meta",dex:$d}')" || return 1
+  HCOL="$(jget "$AV" '.collateralToken // empty')"
+  is_uint "$HCOL" || { HL_WHY="no collateralToken in the answer"; return 1; }
+}
 # hl_margin_held <dex label> <withdrawable> <account value>: open positions hold margin that no withdrawal can move
 hl_margin_held() {
   if [ "$(printf '%s > %s\n' "$3" "$2" | /usr/bin/bc)" = 1 ]; then
@@ -421,31 +462,81 @@ hl_post() { # <signed body>: HL_RES = the answer; status 0 when it says ok
   if HL_RES="$("$CURL" -sS --max-time 30 -X POST -H 'content-type: application/json' -d "$1" "$HL_API/exchange" 2>&1)"; then :; fi
   [ "$(jget "$HL_RES" '.status // empty')" = ok ]
 }
-hl_step() { # Hyperliquid: every dex. xyz -> main by sendAsset (master-signed, to the master itself), then withdraw3 to --to
-  local i="$1" m="$2" w units chain dex xw moved=0 pend=0
-  chain=true; [ "$HL_TESTNET" = 0 ] || chain=false
-  for dex in $HL_DEXES; do
+# hl_spot <index> <master>: P-I-01. HyperCore spot is where a HyperEVM -> Core deposit lands. Free USDC (token 0) moves
+# to perp by a usdClassTransfer signed by the master (toPerp, same account); USDC held by open spot orders and every
+# other coin are STUCK with the action to take. Unreadable spot is unknown. HL_PEND/HL_MOVED feed the withdraw3 below.
+hl_spot() {
+  local i="$1" m="$2" rows row coin tok tot hold free IFS_OLD="$IFS"
+  hl_info "$("$JQ" -cn --arg u "$m" '{type:"spotClearinghouseState",user:$u}')" || { unknown "the hyperliquid spot balance of $m ($HL_WHY)"; return 0; }
+  rows="$(printf '%s' "$AV" | "$JQ" -r 'if (.balances | type) != "array" then error("no balances") else .balances[]
+    | [(.coin | tostring | gsub("[^A-Za-z0-9._:-]"; "?")), (.token | tostring), (.total | tostring), (.hold | tostring)] | join(" ") end' 2>/dev/null)" \
+    || { HL_WHY="no balances in the answer"; unknown "the hyperliquid spot balance of $m ($HL_WHY)"; return 0; }
+  IFS='
+'
+  for row in $rows; do
+    IFS="$IFS_OLD"
+    set -f; set -- $row; set +f
+    coin="$1"; tok="$2"; tot="$3"; hold="${4:-}"
+    is_uint "$tok" && is_dec "$tot" && is_dec "$hold" || { unknown "the hyperliquid spot balance of $m (a balance could not be read)"; continue; }
+    if [ "$tok" != 0 ]; then
+      [ "$(dec_units "$tot" 18)" = 0 ] || { note "  STUCK: hyperliquid spot holds $tot $coin (token $tok). Sell it for USDC or send it out on Hyperliquid with this account, then run again"; STUCK=$((STUCK + 1)); }
+      continue
+    fi
+    if [ "$(printf '%s > 0\n' "$hold" | /usr/bin/bc)" = 1 ]; then
+      note "  STUCK: hyperliquid spot holds $hold USDC in open spot orders. Cancel them on Hyperliquid, then run again"; STUCK=$((STUCK + 1))
+    fi
+    free="$(printf 'scale=8; %s - %s\n' "$tot" "$hold" | /usr/bin/bc)"; case "$free" in .*) free="0$free" ;; esac
+    free="$(printf '%s' "$free" | sed -e 's/\(\.[0-9]*[1-9]\)0*$/\1/' -e 's/\.0*$/.0/')"
+    [ "$(dec_units "$free" 6)" -gt 0 ] || { note "  ok:   hyperliquid spot free USDC $free"; continue; }
+    plan "hyperliquid usdClassTransfer of $free USDC from spot to perp (signed by master $m, same account), for the withdraw3 below"
+    if [ "$EXECUTE" = 1 ]; then
+      signed .body "{\"op\":\"hlclass\",\"index\":$i,\"expect\":\"$m\",\"params\":{\"amount\":\"$free\",\"time\":\"$(date +%s)000\",\"mainnet\":$HL_CHAIN}}" \
+        || { sign_fail "the hyperliquid spot to perp move of $m"; continue; }
+      if hl_post "$SV"; then note "  sent: hyperliquid moved $free USDC from spot to perp"; DONE=$((DONE + 1)); HL_MOVED=1
+      else note "  STUCK: hyperliquid refused the spot to perp move: $HL_RES"; STUCK=$((STUCK + 1)); fi
+    else HL_PEND="$(printf '%s + %s\n' "$HL_PEND" "$free" | /usr/bin/bc)"; fi
+  done
+  IFS="$IFS_OLD"
+}
+hl_step() { # Hyperliquid: spot, then every dex -> main by sendAsset (master-signed, to itself), then withdraw3 to --to
+  local i="$1" m="$2" w units dex xw dexes
+  HL_CHAIN=true; [ "$HL_TESTNET" = 0 ] || HL_CHAIN=false
+  HL_MOVED=0; HL_PEND=0
+  hl_spot "$i" "$m"
+  hl_dexes || unknown "the hyperliquid dex list (perpDexs; dexes other than $HL_DEXES are not checked) ($HL_WHY)"
+  dexes="$HL_DEXLIST"
+  set -f
+  for dex in $dexes; do
     hl_read "$m" "$dex" || { unknown "the hyperliquid dex $dex of $m ($HL_WHY)"; continue; }
-    xw="$HW"; hl_margin_held "dex $dex" "$HW" "$HAV"
+    xw="$HW"
+    [ "$(dec_units "$HAV" 6)" -gt 0 ] || [ "$(dec_units "$xw" 6)" -gt 0 ] || { note "  ok:   hyperliquid dex $dex withdrawable $xw USDC"; continue; }
+    hl_collateral "$dex" || { unknown "the collateral of hyperliquid dex $dex ($HL_WHY)"; continue; }
+    if [ "$HCOL" != 0 ]; then
+      note "  STUCK: hyperliquid dex $dex holds $HAV of collateral token $HCOL (not USDC; withdrawable $xw). Close any positions and move it out on Hyperliquid with this account, then run again"
+      STUCK=$((STUCK + 1)); continue
+    fi
+    hl_margin_held "dex $dex" "$HW" "$HAV"
     [ "$(dec_units "$xw" 6)" -gt 0 ] || { note "  ok:   hyperliquid dex $dex withdrawable $xw USDC"; continue; }
     plan "hyperliquid sendAsset of $xw USDC from dex $dex to the main dex (signed by master $m, to itself), for the withdraw3 below"
     if [ "$EXECUTE" = 1 ]; then
-      signed .body "{\"op\":\"hlsend\",\"index\":$i,\"expect\":\"$m\",\"params\":{\"sourceDex\":\"$dex\",\"destinationDex\":\"\",\"amount\":\"$xw\",\"time\":\"$(date +%s)000\",\"mainnet\":$chain}}" \
+      signed .body "$("$JQ" -cn --argjson i "$i" --arg m "$m" --arg d "$dex" --arg a "$xw" --arg t "$(date +%s)000" --argjson mn "$HL_CHAIN" \
+        '{op:"hlsend",index:$i,expect:$m,params:{sourceDex:$d,destinationDex:"",amount:$a,time:$t,mainnet:$mn}}')" \
         || { sign_fail "the hyperliquid move from dex $dex of $m"; continue; }
-      if hl_post "$SV"; then note "  sent: hyperliquid moved $xw USDC from dex $dex to the main dex"; DONE=$((DONE + 1)); moved=1
+      if hl_post "$SV"; then note "  sent: hyperliquid moved $xw USDC from dex $dex to the main dex"; DONE=$((DONE + 1)); HL_MOVED=1
       else note "  STUCK: hyperliquid refused the move from dex $dex: $HL_RES"; STUCK=$((STUCK + 1)); fi
-    else pend="$(printf '%s + %s\n' "$pend" "$xw" | /usr/bin/bc)"; fi
+    else HL_PEND="$(printf '%s + %s\n' "$HL_PEND" "$xw" | /usr/bin/bc)"; fi
   done
+  set +f
   hl_read "$m" "" || { unknown "the hyperliquid account of $m ($HL_WHY)"; return 0; }
-  w="$HW"; [ "$moved" = 1 ] || hl_margin_held "main dex" "$HW" "$HAV"
+  w="$HW"; [ "$HL_MOVED" = 1 ] || hl_margin_held "main dex" "$HW" "$HAV"
   # dry run: what the planned moves will add to the main dex
-  [ "$pend" = 0 ] || w="$(printf '%s + %s\n' "$w" "$pend" | /usr/bin/bc)"
+  [ "$HL_PEND" = 0 ] || w="$(printf '%s + %s\n' "$w" "$HL_PEND" | /usr/bin/bc)"
   case "$w" in .*) w="0$w" ;; esac
   units="$(dec_units "$w" 6)"
   if [ "$units" -le 1000000 ]; then note "  ok:   hyperliquid withdrawable $w USDC (nothing above the 1 USDC fee)"; return 0; fi
   plan "hyperliquid withdraw3 of $w USDC to $TO (arrives on Arbitrum, minus the 1 USDC fee)"
   [ "$EXECUTE" = 1 ] || return 0
-  signed .body "{\"op\":\"hl\",\"index\":$i,\"expect\":\"$m\",\"params\":{\"destination\":\"$TO\",\"amount\":\"$w\",\"time\":\"$(date +%s)000\",\"mainnet\":$chain}}" \
+  signed .body "{\"op\":\"hl\",\"index\":$i,\"expect\":\"$m\",\"params\":{\"destination\":\"$TO\",\"amount\":\"$w\",\"time\":\"$(date +%s)000\",\"mainnet\":$HL_CHAIN}}" \
     || { sign_fail "the hyperliquid withdraw3 of $m"; return 0; }
   if hl_post "$SV"; then note "  sent: hyperliquid accepted the withdrawal"; DONE=$((DONE + 1))
   else note "  STUCK: hyperliquid answered: $HL_RES"; STUCK=$((STUCK + 1)); fi
@@ -480,7 +571,8 @@ for m in $MASTERS; do
     vu=0; vs="$(rpc_logs "$FROM_BLOCK" "$LATEST" "[\"$T_OPENED\",null,\"$(pad32 "$m")\"]" "$FACTORY" | "$JQ" -r '.topics[1] + " " + (.blockNumber)' | sed 's/^0x000000000000000000000000/0x/' | sort -u)"
   fi
   [ -n "$vs" ] || [ "$vu" = 1 ] || note "  ok:   no vaults"
-  # vs holds "vault [openedAtBlockHex]" lines; tokens sent to a vault are looked for from ~1 day before it opened
+  # vs holds "vault [openedAtBlockHex]" lines; tokens sent to a vault are looked for from 200,000 blocks (about 8 hours
+  # at about 6.7 blocks a second) before it opened
   first=""
   while read -r v ob; do
     [ -n "$v" ] || continue

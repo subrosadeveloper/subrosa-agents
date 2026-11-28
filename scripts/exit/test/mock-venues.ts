@@ -2,11 +2,13 @@
 // Response shapes follow the recorded docs (Hyperliquid /info + /exchange, the relayer's /v1/relay). Withdrawals are
 // accepted only when the signature recovers to the account's master, exactly as the venue checks it, and then zero the
 // mock balance.
-//   bun mock-venues.ts <port> <state.json>   (state: { hl: {addr: "12.5"}, hlDex: {xyz: {addr: "500.0" | {withdrawable, accountValue}}} })
+//   bun mock-venues.ts <port> <state.json>   (state: { hl: {addr: "12.5"}, hlDex: {xyz: {addr: "500.0" | {withdrawable, accountValue}}},
+//     spot: {addr: [{coin, token, total, hold}]}, perpDexs: [null, {name}...] (default null, xyz, mkts), collateral: {dex: token id} (default 0),
+//     failType: {"<info type>": <HTTP status>} })
 // The relayer part submits withdrawBySig / revokeBySig to MOCK_RPC from the unlocked MOCK_RELAY_FROM account.
 import { recoverTypedDataAddress, encodeFunctionData, parseAbi } from "../../../sdk/node_modules/viem/_esm/index.js";
 import { withdraw3TypedData } from "../../../sdk/src/venues/hyperliquid";
-import { sendAssetTypedData } from "../../../web/src/wiring/exit-hl";
+import { sendAssetTypedData, usdClassTransferTypedData } from "../../../web/src/wiring/exit-hl";
 
 const [port, stateFile] = [Number(process.argv[2]), process.argv[3]];
 const state: any = JSON.parse(await Bun.file(stateFile).text());
@@ -34,6 +36,11 @@ Bun.serve({ port, hostname: "127.0.0.1", async fetch(req) {
   if (state.fail?.[u.pathname]) return j({ error: "injected failure" }, Number(state.fail[u.pathname]));
   // HIP-3 dexes keep their own clearinghouse (dex "" or absent = the main dex). A value is "12.5" (all free) or
   // { withdrawable, accountValue } (accountValue above withdrawable = margin held by open positions).
+  if (u.pathname === "/info" && state.failType?.[body.type]) return j({ error: "injected failure" }, Number(state.failType[body.type]));
+  if (u.pathname === "/info" && body.type === "perpDexs") return j(state.perpDexs ?? [null, { name: "xyz" }, { name: "mkts" }]);
+  if (u.pathname === "/info" && body.type === "meta") return j({ universe: [], collateralToken: state.collateral?.[body.dex] ?? 0 });
+  // P-I-01: HyperCore spot balances
+  if (u.pathname === "/info" && body.type === "spotClearinghouseState") return j({ balances: state.spot?.[lc(body.user)] ?? [] });
   if (u.pathname === "/info" && body.type === "clearinghouseState") {
     if (body.dex && state.failDex?.[body.dex]) return j({ error: "injected failure" }, Number(state.failDex[body.dex]));
     const a = acct(body.dex ? state.hlDex[body.dex]?.[lc(body.user)] : state.hl[lc(body.user)]);
@@ -43,6 +50,19 @@ Bun.serve({ port, hostname: "127.0.0.1", async fetch(req) {
     const a = body.action;
     const s = body.signature;
     const sig = `${s.r}${s.s.slice(2)}${s.v.toString(16).padStart(2, "0")}`;
+    if (a.type === "usdClassTransfer") {
+      // spot -> perp of the signer's own account (the venue moves the signer's own balance; there is no destination)
+      const { typedData } = usdClassTransferTypedData({ amountUsd: a.amount, time: a.nonce, mainnet: a.hyperliquidChain === "Mainnet" });
+      const who = lc(await recoverTypedDataAddress({ ...(typedData as any), signature: sig as any }));
+      sends.push({ signer: who, type: "usdClassTransfer", toPerp: String(a.toPerp), amount: a.amount });
+      const bals: any[] = (state.spot ??= {})[who] ?? [];
+      const u0 = bals.find((b) => b.token === 0);
+      if (a.toPerp !== true || !u0 || Number(u0.total) - Number(u0.hold) < Number(a.amount)) return j({ status: "err", response: "Insufficient balance." });
+      u0.total = String(Number(u0.total) - Number(a.amount));
+      const to = acct(state.hl[who]);
+      state.hl[who] = { withdrawable: String(Number(to.withdrawable) + Number(a.amount)), accountValue: String(Number(to.accountValue) + Number(a.amount)) };
+      return j({ status: "ok", response: { type: "default" } });
+    }
     if (a.type === "sendAsset") {
       // the venue checks the signature against the account: only the master itself can move its own margin
       const { typedData } = sendAssetTypedData({ master: a.destination, sourceDex: a.sourceDex, destinationDex: a.destinationDex, amountUsd: a.amount, time: a.nonce, mainnet: a.hyperliquidChain === "Mainnet" });

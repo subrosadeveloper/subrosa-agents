@@ -6,7 +6,7 @@
 import { isAddress, type Address, type Hex } from "viem";
 import { revokeTypedData, withdrawTypedData } from "../../../sdk/src/vault";
 import { withdraw3TypedData } from "../../../sdk/src/venues/hyperliquid";
-import { HL_DEX_NAME, HL_EXIT_DEXES, parseHlState, sendAssetTypedData, usdUnits, type HlDexState } from "./exit-hl";
+import { HL_DEX_NAME, HL_EXIT_DEXES, HL_SPOT_USDC_TOKEN, exitDexes, parseHlState, parsePerpDexs, parseSpot, sendAssetTypedData, usdClassTransferTypedData, usdUnits, type HlDexState, type SpotBalance } from "./exit-hl";
 import { ChainMismatch, contractsFor, tokensFor } from "./contracts";
 import { callData, ownerNonce, publicClient, tokenBalance, vaultsOf } from "./factory";
 import { hlApi, hlMainnet } from "./env";
@@ -34,6 +34,16 @@ export interface ExitDeps {
   /** Moves USDC from a HIP-3 dex to the main dex. Signed by the master; the destination is the master itself. */
   hlSendAsset(m: Master, sourceDex: string, amountUsd: string): Promise<void>;
   hlWithdraw(m: Master, destination: Address, amountUsd: string): Promise<void>;
+  /** P-I-01: every HIP-3 dex name perpDexs lists. Throws when it cannot be read. */
+  hlDexes(): Promise<string[]>;
+  /** P-I-01: the collateral token id of a dex (0 = USDC). Throws when it cannot be read. */
+  hlCollateral(dex: string): Promise<number>;
+  /** P-I-01: the account's HyperCore spot balances. Throws when they cannot be read. */
+  hlSpot(master: Address): Promise<SpotBalance[]>;
+  /** P-I-01: usdClassTransfer of spot USDC to perp, signed by the master (same account, toPerp only). */
+  hlToPerp(m: Master, amountUsd: string): Promise<void>;
+  /** P-I-02: the native HYPE balance of a vault, in wei. Throws when it cannot be read. */
+  vaultHype(chainId: number, vault: Address): Promise<bigint>;
   nowMs(): number;
 }
 
@@ -74,6 +84,8 @@ async function venueJson(url: string, init: RequestInit): Promise<{ ok: boolean;
   } catch { throw new Error("venue unreachable"); } finally { clearTimeout(t); }
 }
 const short = (a: string) => `${a.slice(0, 6)}...${a.slice(-4)}`;
+/** wei -> "5" / "0.25" HYPE (18 decimals, trailing zeros dropped). */
+const hype = (w: bigint) => { const f = (w % 10n ** 18n).toString().padStart(18, "0").replace(/0+$/, ""); return `${w / 10n ** 18n}${f ? `.${f}` : ""}`; };
 
 const defaults: ExitDeps = {
   vaultsOf, balance: tokenBalance, nonce: ownerNonce, relay, track,
@@ -116,6 +128,32 @@ const defaults: ExitDeps = {
     const j = res.j as { status?: string };
     if (!res.ok || j.status === "err") throw new Error("the venue refused the withdrawal");
   },
+  async hlDexes() {
+    const r = await venueJson(`${hlApi()}/info`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ type: "perpDexs" }), credentials: "omit" });
+    if (!r.ok) throw new Error("venue unreachable");
+    return parsePerpDexs(r.j);
+  },
+  async hlCollateral(dex) {
+    const r = await venueJson(`${hlApi()}/info`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ type: "meta", dex }), credentials: "omit" });
+    const c = (r.j as { collateralToken?: unknown } | null)?.collateralToken;
+    if (!r.ok || typeof c !== "number" || !Number.isInteger(c) || c < 0) throw new Error("venue unreachable");
+    return c;
+  },
+  async hlSpot(master) {
+    const r = await venueJson(`${hlApi()}/info`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ type: "spotClearinghouseState", user: master }), credentials: "omit" });
+    if (!r.ok) throw new Error("venue unreachable");
+    return parseSpot(r.j);
+  },
+  async hlToPerp(m, amountUsd) {
+    const time = Date.now();
+    const { action, typedData } = usdClassTransferTypedData({ amountUsd, time, mainnet: hlMainnet() });
+    const sig = await masterSigner(m).signTypedData(typedData as never);
+    const r = sig.slice(2, 66), s = sig.slice(66, 130), v = parseInt(sig.slice(130, 132), 16);
+    const res = await venueJson(`${hlApi()}/exchange`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action, nonce: time, signature: { r: `0x${r}`, s: `0x${s}`, v } }), credentials: "omit" });
+    const j = res.j as { status?: string };
+    if (!res.ok || j.status !== "ok") throw new Error("the venue refused the move");
+  },
+  async vaultHype(_chainId, vault) { return publicClient().getBalance({ address: vault }); },
   nowMs: () => Date.now(),
 };
 
@@ -211,6 +249,16 @@ export async function* exitAll(ms: Master[], opts: ExitOpts): AsyncGenerator<Exi
     }
   }
 
+  // (2b) P-I-02: HYPE at a vault (sent to its address before it opened, or forced in) leaves only by withdrawEth, an
+  // owner call from the account key itself (the relayer has no signed form of it). Shown, never "nothing there".
+  for (const { m, vault } of found) {
+    const id = `hype:${vault}`, label = `HYPE in vault ${short(vault)}`;
+    let wei: bigint;
+    try { wei = await d.vaultHype(ch, vault); } catch { yield { id, group: "vault", label, status: "failed", detail: "The HYPE balance could not be read. Run the exit again." }; continue; }
+    if (wei === 0n) continue;
+    yield { id, group: "vault", label, status: "failed", detail: `${hype(wei)} HYPE is in this vault. It comes out with withdrawEth sent from account ${m.index + 1} itself (it needs a little HYPE for gas): run scripts/exit/exit.sh with --execute, or see the exit guide.` };
+  }
+
   // (3) venue close and withdrawals, signed by the master
   for (const m of ms) {
     const idc = `close:${m.address}`, lc = `Ask the agent to close positions only (account ${m.index + 1})`;
@@ -225,10 +273,11 @@ export async function* exitAll(ms: Master[], opts: ExitOpts): AsyncGenerator<Exi
   }
 }
 
-/** ER-1: Hyperliquid keeps margin per dex and withdraw3 pays only from the main dex. Read every dex the product uses;
- *  margin held by open positions is a failed step (the user closes them); free USDC on xyz is moved to the main dex by
- *  a master-signed sendAsset to the master itself; then withdraw3. A dex that cannot be read is a failed step, never
- *  "nothing there". */
+/** ER-1: Hyperliquid keeps margin per dex and withdraw3 pays only from the main dex. P-I-01: HyperCore spot (where a
+ *  HyperEVM deposit lands) and every dex perpDexs lists are read too. Free spot USDC moves to perp by a master-signed
+ *  usdClassTransfer; free USDC on a dex moves to the main dex by a master-signed sendAsset to the master itself; then
+ *  withdraw3. Margin held by open positions, other spot coins and a dex whose collateral is not USDC are failed steps
+ *  with the action to take. Anything that cannot be read is a failed step, never "nothing there". */
 async function* hlSteps(d: ExitDeps, m: Master, destination: Address): AsyncGenerator<ExitStep> {
   const acct = `(account ${m.index + 1})`;
   const held = (st: HlDexState) => { const w = usdUnits(st.withdrawable)!, av = usdUnits(st.accountValue)!; return av > w ? av - w : 0n; };
@@ -236,13 +285,51 @@ async function* hlSteps(d: ExitDeps, m: Master, destination: Address): AsyncGene
   const marginStep = (dex: string, name: string, h: bigint): ExitStep => ({ id: `margin:${dex || "main"}:${m.address}`, group: "venue", label: `Free the margin on ${name} ${acct}`, status: "failed",
     detail: `${usd(h)} USDC is held by open positions. Close them on Hyperliquid (the agent can no longer trade), then run the exit again.` });
   let moved = false;
-  for (const dex of HL_EXIT_DEXES) {
-    const name = `Hyperliquid ${dex} (${HL_DEX_NAME[dex]})`, id = `move:${dex}:${m.address}`, label = `Move USDC from ${name} to the main Hyperliquid account ${acct}`;
+
+  // spot
+  const ids = `spot:${m.address}`, ls = `Move USDC from Hyperliquid spot to the main Hyperliquid account ${acct}`;
+  let spot: SpotBalance[] | null = null;
+  try { spot = await d.hlSpot(m.address); } catch { yield { id: ids, group: "venue", label: ls, status: "failed", detail: "Hyperliquid spot could not be read. Run the exit again." }; }
+  for (const b of spot ?? []) {
+    const total = usdUnits(b.total)!, hold = usdUnits(b.hold)!;
+    if (b.token !== HL_SPOT_USDC_TOKEN) {
+      if (total > 0n || /[1-9]/.test(b.total)) yield { id: `spotcoin:${b.token}:${m.address}`, group: "venue", label: `${b.coin} on Hyperliquid spot ${acct}`, status: "failed",
+        detail: `${b.total} ${b.coin} is on Hyperliquid spot. Sell it for USDC or send it out on Hyperliquid with this account, then run the exit again.` };
+      continue;
+    }
+    if (hold > 0n) yield { id: `spothold:${m.address}`, group: "venue", label: `Free the USDC in Hyperliquid spot orders ${acct}`, status: "failed",
+      detail: `${usd(hold)} USDC is held by open spot orders. Cancel them on Hyperliquid, then run the exit again.` };
+    const free = total > hold ? total - hold : 0n;
+    if (free === 0n) continue;
+    yield { id: ids, group: "venue", label: ls, status: "running" };
+    try { await d.hlToPerp(m, usd(free)); moved = true; yield { id: ids, group: "venue", label: ls, status: "ok" }; }
+    catch (e) { yield { id: ids, group: "venue", label: ls, status: "failed", detail: (e as Error).message }; }
+  }
+
+  // every dex
+  let listed: string[] | null = null;
+  try { listed = await d.hlDexes(); } catch {
+    yield { id: `dexes:${m.address}`, group: "venue", label: `Read the list of Hyperliquid dexes ${acct}`, status: "failed",
+      detail: `The list could not be read, so only ${HL_EXIT_DEXES.join(" and ")} were checked. Run the exit again.` };
+  }
+  for (const dex of exitDexes(listed)) {
+    const name = `Hyperliquid ${dex}${dex in HL_DEX_NAME ? ` (${HL_DEX_NAME[dex as keyof typeof HL_DEX_NAME]})` : ""}`, id = `move:${dex}:${m.address}`, label = `Move USDC from ${name} to the main Hyperliquid account ${acct}`;
     let st: HlDexState;
     try { st = await d.hlState(m.address, dex); } catch { yield { id, group: "venue", label, status: "failed", detail: `${name} could not be read. Run the exit again.` }; continue; }
+    const w = usdUnits(st.withdrawable)!, av = usdUnits(st.accountValue)!;
+    if (w === 0n && av === 0n) continue;
+    if (!(HL_EXIT_DEXES as readonly string[]).includes(dex)) {
+      let col: number;
+      try { col = await d.hlCollateral(dex); } catch { yield { id, group: "venue", label, status: "failed", detail: `The collateral of ${name} could not be read. Run the exit again.` }; continue; }
+      if (col !== HL_SPOT_USDC_TOKEN) {
+        yield { id, group: "venue", label: `Funds on ${name} ${acct}`, status: "failed",
+          detail: `${st.accountValue} of collateral token ${col} (not USDC) is on ${name}. Close any positions and move it out on Hyperliquid with this account, then run the exit again.` };
+        continue;
+      }
+    }
     const h = held(st);
     if (h > 0n) yield marginStep(dex, name, h);
-    if (!(usdUnits(st.withdrawable)! > 0n)) continue;
+    if (!(w > 0n)) continue;
     yield { id, group: "venue", label, status: "running" };
     try { await d.hlSendAsset(m, dex, st.withdrawable); moved = true; yield { id, group: "venue", label, status: "ok" }; }
     catch (e) { yield { id, group: "venue", label, status: "failed", detail: (e as Error).message }; }

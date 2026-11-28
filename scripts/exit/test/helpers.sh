@@ -4,6 +4,20 @@ set -eu
 X_TEST="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 X_DIR="$(cd "$X_TEST/.." && pwd -P)"
 . "$X_DIR/../deploy/test/helpers.sh"
+# SUBROSA_TEST_PORTS="LO HI": take ports only from that range (parallel agents on one machine keep apart)
+if [ -n "${SUBROSA_TEST_PORTS:-}" ]; then
+  free_port() {
+    local lo hi p
+    lo="${SUBROSA_TEST_PORTS% *}"; hi="${SUBROSA_TEST_PORTS#* }"; p="$lo"
+    while [ "$p" -le "$hi" ]; do
+      if ! lsof -nP -iTCP:"$p" -sTCP:LISTEN >/dev/null 2>&1 && ! grep -qx "$p" "$WORK/.ports" 2>/dev/null; then
+        echo "$p" >> "$WORK/.ports"; echo "$p"; return 0
+      fi
+      p=$((p + 1))
+    done
+    fail "no free port in $SUBROSA_TEST_PORTS"
+  }
+fi
 EXIT_SH="$X_DIR/exit.sh"
 DERIVE_SH="$X_DIR/derive.sh"
 BUN="${SUBROSA_BUN:-/opt/homebrew/bin/bun}"; [ -x "$BUN" ] || BUN="$HOME/.bun/bin/bun"

@@ -54,7 +54,8 @@ describe("R4 statements", () => {
   it("a tampered sealed payload fails the proof", async () => {
     const { m, bundle, e } = await world();
     chainReturning(e.root);
-    const items = bundle.items.map((i) => ({ ...i, sealed: { ...i.sealed, iv: i.sealed.iv.replace(/.$/, "A") } }));
+    // flip the IV's last character to a different one (replacing it with a fixed "A" was a no-op when it already was "A")
+    const items = bundle.items.map((i) => ({ ...i, sealed: { ...i.sealed, iv: i.sealed.iv.replace(/.$/, (c: string) => (c === "A" ? "B" : "A")) } }));
     const r = await loadStatements(m, 7, { chainId: 31337, bundle: { ...bundle, items } });
     expect(r).toEqual({ statement: null, proofOk: false, day: "2026-11-10" });
   });

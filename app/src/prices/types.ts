@@ -13,6 +13,8 @@ export interface Quote {
   instrument?: string;
   /** False when the source says its market is closed or delisted: reduce only. */
   open?: boolean;
+  /** P-H-03: the HIP-3 market is listed but has no book (deployer-halted): never open or fresh, closes wait on it. */
+  halted?: boolean;
 }
 
 export interface PriceBook {

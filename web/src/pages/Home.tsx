@@ -67,7 +67,7 @@ export function Home() {
 
       <section aria-labelledby="exit-time">
         <h2 id="exit-time">How long an exit takes</h2>
-        <p>Withdrawing from your vault and from Hyperliquid takes one signature. Moving funds back from Elysium to HyperEVM over the canonical bridge then takes about 24 hours. Plan for that wait.</p>
+        <p>Withdrawing from your vault and from Hyperliquid takes one signature. Hyperliquid pays its withdrawal out on Arbitrum, so that part does not wait for the bridge. Moving funds back from Elysium to HyperEVM over the canonical bridge takes about 24 hours. Plan for that wait.</p>
       </section>
 
       <section aria-labelledby="region">

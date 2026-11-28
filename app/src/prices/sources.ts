@@ -12,7 +12,7 @@ export const HL_URL: Record<Network, string> = { mainnet: "https://api.hyperliqu
 export function parseHl(raw: unknown, net: Network, symbols: string[], tsMs: number): Quote[] {
   if (!Array.isArray(raw) || raw.length < 2) return [];
   const uni = (raw[0] as { universe?: { name: string; isDelisted?: boolean }[] })?.universe ?? [];
-  const ctxs = raw[1] as { markPx?: string; oraclePx?: string }[];
+  const ctxs = raw[1] as { markPx?: string; oraclePx?: string; midPx?: string | null; impactPxs?: unknown }[];
   const map = VENUE_MARKETS[net]["hl-tradexyz"];
   const out: Quote[] = [];
   for (const symbol of symbols) {
@@ -21,7 +21,13 @@ export function parseHl(raw: unknown, net: Network, symbols: string[], tsMs: num
     const i = uni.findIndex((u) => u.name === coin && !u.isDelisted);
     if (i < 0 || !ctxs?.[i]) continue; // delisted or missing: no quote, so no new risk on it
     const px = Number(ctxs[i].markPx ?? ctxs[i].oraclePx);
-    out.push({ symbol, px, tsMs, source: "hl", instrument: coin.split(":")[1], open: true });
+    // P-H-03: a deployer can halt a HIP-3 market. The answer has no halt flag; a halted (or delisted) market has no
+    // book: midPx and impactPxs are null and markPx stays frozen (checked live 2026-11-27 on xyz and km delisted
+    // markets). A listed market with no book is read as halted: closed for new risk, and closes on it wait.
+    // Both fields must be present and null (a live answer always carries them).
+    const c = ctxs[i];
+    const halted = "midPx" in c && c.midPx === null && "impactPxs" in c && c.impactPxs === null;
+    out.push({ symbol, px, tsMs, source: "hl", instrument: coin.split(":")[1], open: !halted, ...(halted ? { halted: true } : {}) });
   }
   return out;
 }

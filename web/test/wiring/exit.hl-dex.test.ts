@@ -115,6 +115,6 @@ describe("ER-1 sendAsset is signed by the master, to the master", () => {
     expect(action.destination).toBe(a);
     expect(typedData.message.destination).toBe(a);
     expect(action.token).toBe("USDC:0xeb62eee3685fc4c43992febcd9e75443");
-    expect(() => sendAssetTypedData({ master: a, sourceDex: "evil", destinationDex: "", amountUsd: "1", time: 1, mainnet: true })).toThrow();
+    expect(() => sendAssetTypedData({ master: a, sourceDex: "ev il", destinationDex: "", amountUsd: "1", time: 1, mainnet: true })).toThrow();
   });
 });

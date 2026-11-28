@@ -117,15 +117,17 @@ export function priceFeeds(book: PriceBook & { check?: QuoteBook["check"] }, net
       const prices: Record<string, number> = {};
       // FS-1: each order venue also gets its own reduce prices, so a rule bound to a venue decides on that venue's quote
       const pricesByVenue: Record<OrderVenue, Record<string, number>> = { "hl-tradexyz": {} };
+      const halted: string[] = [];
       for (const s of symbols) {
         const q = book.forReduce(s, nowMs, firstVenueListing(network, s) as OrderVenue | undefined);
         if (q) prices[s] = px(s, q);
+        if (q?.halted === true) halted.push(s);
         for (const v of ORDER_VENUES) { const qv = book.forReduce(s, nowMs, v); if (qv) pricesByVenue[v][s] = px(s, qv); }
       }
       market?.watch?.(masterId);
       const md = market ? market.state.view(symbols, nowMs) : {};
       return {
-        ...b, ...md, prices, pricesByVenue,
+        ...b, ...md, prices, pricesByVenue, ...(halted.length ? { halted } : {}),
         refuseNewRisk: (venue: AgentVenue, symbol: string, usedPx?: number) => {
           if (!(ORDER_VENUES as readonly string[]).includes(venue)) return `no_price_source ${symbol} ${venue}`; // core and Kinetiq: no feed yet
           let q: Quote | null;

@@ -44,8 +44,15 @@ export const TEMPLATE_MMF = 0.05;
 /** The master's own HIP-3 stock-perp exposure, per canonical stock: the long notional it holds across the HL venues,
  *  from the runner's position reads (posKey `${venue}|${symbol}`). Shorts (including a hedge's own) count as none.
  *  W1 holdings come only from here; the user's HyperCore spot is W2. */
-export function heldStockExposure(positions: Record<string, number>, unread: readonly string[] = []): Record<string, number> {
+/** P-H-01 (port review r1): with `read` (the network and the venues this tick read), every stock a read venue lists
+ *  gets an explicit 0 when nothing is held there, so a rule can tell "read and none held" from "not read". A venue in
+ *  `unread` gets no entry (unknown, never zero). */
+export function heldStockExposure(positions: Record<string, number>, unread: readonly string[] = [], read?: { network: Network; venues: readonly string[] }): Record<string, number> {
   const out: Record<string, number> = {};
+  for (const v of read?.venues ?? []) {
+    if (unread.includes(v)) continue;
+    for (const sym of Object.keys(VENUE_MARKETS[read!.network][v as PerpVenue] ?? {})) if (KIND[sym] === "stock") out[sym] ??= 0;
+  }
   for (const [k, usd] of Object.entries(positions)) {
     // a venue not read this tick: its holdings are unknown, so its stale book counts for nothing here (never as zero:
     // the rules see the venue in MarketView.stale)

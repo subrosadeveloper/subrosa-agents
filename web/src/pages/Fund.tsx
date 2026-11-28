@@ -67,7 +67,7 @@ export function Fund({ state }: { state: AppState }) {
 
       <section aria-labelledby="slow">
         <h2 id="slow">Getting funds back out</h2>
-        <p>Withdrawing from the vault and from Hyperliquid takes one signature. Moving funds back from Elysium to HyperEVM over the canonical bridge then takes about 24 hours. It needs no third party. Plan for that wait before you fund.</p>
+        <p>Withdrawing from the vault and from Hyperliquid takes one signature. Hyperliquid pays its withdrawal out on Arbitrum, so that part does not wait for the bridge. Moving funds back from Elysium to HyperEVM over the canonical bridge takes about 24 hours. It needs no third party. Plan for that wait before you fund.</p>
       </section>
     </>
   );

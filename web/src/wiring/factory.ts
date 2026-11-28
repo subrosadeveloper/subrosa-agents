@@ -27,6 +27,10 @@ export async function ownerNonce(chainId: number, owner: Address): Promise<bigin
 // the exit scan only the blocks they have not seen.
 const VAULT_OPENED = parseAbiItem("event VaultOpened(address indexed vault, address indexed owner, bytes32 salt)");
 const CHUNK = 5_000_000n, MIN_CHUNK = 1_000n, TRIES = 5;
+/** P-I-06: an empty answer for the newest blocks is not trusted for the session. A load-balanced RPC whose getLogs node
+ *  lags its getBlockNumber node can answer [] for blocks it has not seen yet, so every lookup scans the last
+ *  RESCAN_BLOCKS again (about 5 minutes at about 6.7 blocks a second). Duplicates are dropped. */
+export const RESCAN_BLOCKS = 2_000n;
 let backoffMs = 400;
 const scanned = new Map<string, { next: bigint; vaults: Address[] }>();
 export const _resetVaultScanForTests = (delayMs = 1) => { scanned.clear(); backoffMs = delayMs; };
@@ -36,7 +40,8 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 export async function vaultsOf(chainId: number, owner: Address): Promise<Address[]> {
   const { factory } = contractsFor(chainId);
   const key = `${chainId}:${owner.toLowerCase()}`;
-  const st = scanned.get(key) ?? { next: deployBlock(chainId, "AgentVaultFactory"), vaults: [] };
+  const start = deployBlock(chainId, "AgentVaultFactory");
+  const st = scanned.get(key) ?? { next: start, vaults: [] };
   const latest = await publicClient().getBlockNumber();
   let chunk = CHUNK, fails = 0;
   while (st.next <= latest) {
@@ -54,6 +59,8 @@ export async function vaultsOf(chainId: number, owner: Address): Promise<Address
     for (const l of logs) { const v = l.args.vault as Address; if (!st.vaults.some((x) => x.toLowerCase() === v.toLowerCase())) st.vaults.push(v); }
     st.next = to + 1n;
   }
+  const keep = latest + 1n - RESCAN_BLOCKS;
+  if (st.next > keep) st.next = keep > start ? keep : start;
   scanned.set(key, st);
   return [...st.vaults];
 }
