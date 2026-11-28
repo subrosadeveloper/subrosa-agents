@@ -1,20 +1,28 @@
 #!/bin/bash
-# Rehearses every run-sheet action on a local chain 31337: build the Safe batch (safe-batch.sh), the Safe executes it
+# Rehearses every run-sheet action on a local chain (31337, or an Elysium fork with --chain 99901): build the Safe batch (safe-batch.sh), the Safe executes it
 # (impersonated), apply.sh refuses before the eta and sends nothing, warp, apply.sh applies, then read-only checks and
 # the pause ledger (a throwaway copy). Ends with "rehearsal PASS: N of N" or stops at the first failed check.
 #   /bin/bash scripts/timelock/rehearse.sh             own anvil (chain 31337, free port), repo deploy + listing scripts
 #   /bin/bash scripts/timelock/rehearse.sh --harness   the fork harness already running (scripts/fork/run.sh): a
 #                                                      snapshot is taken first and reverted at the end
-# Refuses any RPC that is not 127.0.0.1/localhost with chain id 31337. Stops only the anvil pid it started.
+#   /bin/bash scripts/timelock/rehearse.sh --chain 99901
+#                                                      own anvil forked from Elysium mainnet (ELYSIUM_RPC_URL or the
+#                                                      public RPC; read-only), so the chain id is 99901: deployed with
+#                                                      the 99901 config (a throwaway copy with test owners) and the W1
+#                                                      listings. The adapter section is replaced by a check that W1
+#                                                      refuses an adapter (D45); USDC (fixed 1 USD) is the asset lever.
+# Refuses any RPC that is not 127.0.0.1/localhost with the expected chain id (31337, or 99901 in --chain 99901).
+# Stops only the anvil pid it started.
 set -eu
 . "$(cd "$(dirname "$0")" && pwd -P)/lib.sh"
 ANVIL="$HOME/.foundry/bin/anvil"
 FORK_OUT="${SUBROSA_FORK_OUT:-$ROOT/scripts/fork/out}"
-MODE=own
+MODE=own; CHAIN=31337
 case "${1:-}" in
   "") ;;
   --harness) MODE=harness ;;
-  *) die "usage: rehearse.sh [--harness]" ;;
+  --chain) [ "${2:-}" = "99901" ] || die "usage: rehearse.sh [--harness | --chain 99901]"; MODE=elysium; CHAIN=99901 ;;
+  *) die "usage: rehearse.sh [--harness | --chain 99901]" ;;
 esac
 need_tools
 LOGD="$TL_OUT/rehearsal"
@@ -35,10 +43,13 @@ trap 'exit 143' TERM
 N=0
 ok() { N=$((N + 1)); printf 'ok   %2d %s\n' "$N" "$*"; }
 fail() { printf 'FAIL %s\n' "$*"; say "rehearsal FAILED after $N checks (logs: $LOGD)"; exit 1; }
-need_31337() {
+need_chain() {
   is_local_rpc "$1" || die "refusing $1: the rehearsal only talks to a local anvil"
-  [ "$("$CAST" chain-id --rpc-url "$1" 2>/dev/null)" = "31337" ] || die "refusing $1: chain id is not 31337"
+  [ "$("$CAST" chain-id --rpc-url "$1" 2>/dev/null)" = "$CHAIN" ] || die "refusing $1: chain id is not $CHAIN"
 }
+# arm: on 99901 the deploy and timelock scripts broadcast only with SUBROSA_ARM and the chain id typed again (stdin);
+# the RPC is checked local first (need_chain), and every sender is an unlocked throwaway address on the local anvil
+arm() { if [ "$CHAIN" = "31337" ]; then "$@" < /dev/null; else echo "$CHAIN" | SUBROSA_ARM="$CHAIN" "$@"; fi; }
 impersonate() {
   "$CAST" rpc anvil_setBalance "$1" 0x56BC75E2D63100000 --rpc-url "$RPC" >/dev/null
   "$CAST" rpc anvil_impersonateAccount "$1" --rpc-url "$RPC" >/dev/null
@@ -51,7 +62,7 @@ iso() { date -u -r "$1" '+%Y-%m-%dT%H:%MZ'; }
 # batch <log> <action> [args]: run safe-batch.sh; BATCH_TXT = the calls file ("" when nothing to do)
 batch() {
   local log="$LOGD/$1.log"; shift
-  /bin/bash "$TL_DIR/safe-batch.sh" 31337 "$RPC" "$@" > "$log" 2>&1 || fail "safe-batch $*: $(tail -1 "$log")"
+  /bin/bash "$TL_DIR/safe-batch.sh" "$CHAIN" "$RPC" "$@" > "$log" 2>&1 || fail "safe-batch $*: $(tail -1 "$log")"
   BATCH_TXT="$(grep '^batch:' "$log" | awk '{print $2}' | sed 's/\.json$/.txt/')"
 }
 # safe_exec <from>: the Safe (impersonated) executes the calls of BATCH_TXT; TXH = the last tx hash
@@ -69,7 +80,9 @@ safe_exec() {
 apply_expect() {
   local log="$LOGD/$1.log" want="$2" n0; shift 2
   n0="$("$CAST" nonce "$SENDER" --rpc-url "$RPC")"
-  SUBROSA_SENDER="$SENDER" /bin/bash "$TL_DIR/apply.sh" 31337 "$RPC" "$@" > "$log" 2>&1 || fail "apply $*: $(tail -1 "$log")"
+  SUBROSA_SENDER="$SENDER" arm /bin/bash "$TL_DIR/apply.sh" "$CHAIN" "$RPC" "$@" > "$log" 2>&1 || fail "apply $*: $(tail -1 "$log")"
+  # 99901: the confirmation prompt (stderr, no newline) shares the log line with the outcome; drop it
+  sed 's/^Broadcast to Elysium MAINNET (99901)\. Type the chain id again to continue: //' "$log" > "$log.tmp" && mv "$log.tmp" "$log"
   case "$want" in
     wait) grep -q '^wait: .* is ready 20' "$log" || fail "apply $* should wait: $(tail -1 "$log")" ;;
     applied) grep -q '^applied: .*read-back ok' "$log" || fail "apply $* should apply: $(tail -1 "$log")" ;;
@@ -77,13 +90,13 @@ apply_expect() {
   esac
   if [ "$want" != "applied" ]; then [ "$("$CAST" nonce "$SENDER" --rpc-url "$RPC")" = "$n0" ] || fail "apply $* sent a tx"; fi
 }
-ledger() { /bin/bash "$TL_DIR/ledger.sh" append chain=31337 "$@" >> "$LOGD/ledger.log" 2>&1 || fail "ledger refused: $(tail -1 "$LOGD/ledger.log")"; }
+ledger() { /bin/bash "$TL_DIR/ledger.sh" append chain="$CHAIN" "$@" >> "$LOGD/ledger.log" 2>&1 || fail "ledger refused: $(tail -1 "$LOGD/ledger.log")"; }
 eq() { [ "$(lower "$1")" = "$(lower "$2")" ] || fail "$3: got $1, want $2"; }
 
 # ───────────── target chain ─────────────
 if [ "$MODE" = "harness" ]; then
   [ -f "$FORK_OUT/anvil.pid" ] && kill -0 "$(cat "$FORK_OUT/anvil.pid")" 2>/dev/null || die "no fork harness running (start it: /bin/bash scripts/fork/run.sh)"
-  RPC="$(cat "$FORK_OUT/anvil.rpc")"; need_31337 "$RPC"
+  RPC="$(cat "$FORK_OUT/anvil.rpc")"; need_chain "$RPC"
   SAFE="$(grep '^SAFE=' "$FORK_OUT/env.sh" | cut -d= -f2)"
   export SUBROSA_CONFIG_DIR="$FORK_OUT/config" SUBROSA_LISTINGS_DIR="$FORK_OUT/listings" SUBROSA_DEPLOYMENTS_DIR="$FORK_OUT/deployments"
   CONFIG_DIR="$SUBROSA_CONFIG_DIR"; LISTINGS_DIR="$SUBROSA_LISTINGS_DIR"; DEPLOY_DIR="$SUBROSA_DEPLOYMENTS_DIR"
@@ -93,47 +106,78 @@ else
   export SUBROSA_DEPLOYMENTS_DIR="$WORK/deployments" SUBROSA_OUT_DIR="$WORK/deploy-out"
   DEPLOY_DIR="$SUBROSA_DEPLOYMENTS_DIR"; OUT_DIR="$SUBROSA_OUT_DIR"
   mkdir -p "$DEPLOY_DIR" "$OUT_DIR"
+  # SUBROSA_TEST_PORTS="LO HI": take the port from that range (parallel agents on one machine keep apart)
+  plo=30000; pn=20000
+  if [ -n "${SUBROSA_TEST_PORTS:-}" ]; then plo="${SUBROSA_TEST_PORTS% *}"; pn=$(( ${SUBROSA_TEST_PORTS#* } - plo + 1 )); fi
   port=""; t=0
   while [ $t -lt 50 ]; do
-    p=$(( (RANDOM % 20000) + 30000 ))
+    p=$(( (RANDOM % pn) + plo ))
     if ! lsof -nP -iTCP:"$p" -sTCP:LISTEN >/dev/null 2>&1; then port="$p"; break; fi
     t=$((t + 1))
   done
   [ -n "$port" ] || die "no free port"
-  "$ANVIL" --port "$port" --chain-id 31337 > "$LOGD/anvil.log" 2>&1 &
+  if [ "$MODE" = "elysium" ]; then
+    # cancun: without it the fork's first eth_call fails with "Excess blob gas not set" (Elysium blocks)
+    "$ANVIL" --port "$port" --fork-url "${ELYSIUM_RPC_URL:-https://rpc.elysium.kinetiq.xyz}" --hardfork cancun --accounts 1 \
+      --compute-units-per-second 30 --retries 20 > "$LOGD/anvil.log" 2>&1 &
+  else
+    "$ANVIL" --port "$port" --chain-id 31337 > "$LOGD/anvil.log" 2>&1 &
+  fi
   ANVIL_PID=$!
   RPC="http://127.0.0.1:$port"; i=0
   while ! "$CAST" chain-id --rpc-url "$RPC" >/dev/null 2>&1; do
     i=$((i + 1)); [ $i -lt 120 ] || die "anvil did not start (see $LOGD/anvil.log)"; sleep 0.5
   done
-  need_31337 "$RPC"
-  SAFE="$(jget "$CONFIG_DIR/31337.json" .safe)"
-  /bin/bash "$ROOT/scripts/deploy/deploy.sh" 31337 "$RPC" > "$LOGD/deploy.log" 2>&1 || fail "deploy.sh: $(tail -1 "$LOGD/deploy.log")"
-  /bin/bash "$ROOT/scripts/deploy/queue-listings.sh" 31337 "$RPC" > "$LOGD/queue-listings.log" 2>&1 || fail "queue-listings.sh"
-  BATCH_TXT="$OUT_DIR/31337/queue-calls.txt"; safe_exec "$SAFE"
+  need_chain "$RPC"
+  if [ "$MODE" = "elysium" ]; then
+    # a throwaway copy of the 99901 config and listings: test owners (fresh addresses, the Safe impersonated) and, for
+    # the rotation lever, the local receipt book entry (the committed 99901 listings open no book yet)
+    export SUBROSA_CONFIG_DIR="$WORK/config" SUBROSA_LISTINGS_DIR="$WORK/listings"
+    CONFIG_DIR="$SUBROSA_CONFIG_DIR"; LISTINGS_DIR="$SUBROSA_LISTINGS_DIR"
+    mkdir -p "$CONFIG_DIR" "$LISTINGS_DIR"
+    SAFE="$(new_actor)"; DEP="$(new_actor)"
+    "$JQ" --arg s "$SAFE" --arg o "$(new_actor)" --arg t "$(new_actor)" --arg p "$(new_actor)" \
+      '.safe=$s | .payees={ops:$o,treasury:$t,perks:$p,burn:"0x000000000000000000000000000000000000dEaD"}' \
+      "$ROOT/contracts/script/config/99901.json" > "$CONFIG_DIR/99901.json"
+    "$JQ" --slurpfile l "$ROOT/contracts/script/listings/31337.json" '.book=$l[0].book' \
+      "$ROOT/contracts/script/listings/99901.json" > "$LISTINGS_DIR/99901.json"
+    SUBROSA_ALLOW_DIRTY=1 SUBROSA_SENDER="$DEP" arm /bin/bash "$ROOT/scripts/deploy/deploy.sh" 99901 "$RPC" > "$LOGD/deploy.log" 2>&1 \
+      || fail "deploy.sh 99901: $(tail -1 "$LOGD/deploy.log")"
+  else
+    SAFE="$(jget "$CONFIG_DIR/31337.json" .safe)"
+    /bin/bash "$ROOT/scripts/deploy/deploy.sh" 31337 "$RPC" > "$LOGD/deploy.log" 2>&1 || fail "deploy.sh: $(tail -1 "$LOGD/deploy.log")"
+  fi
+  /bin/bash "$ROOT/scripts/deploy/queue-listings.sh" "$CHAIN" "$RPC" > "$LOGD/queue-listings.log" 2>&1 || fail "queue-listings.sh: $(tail -1 "$LOGD/queue-listings.log")"
+  BATCH_TXT="$OUT_DIR/$CHAIN/queue-calls.txt"; safe_exec "$SAFE"
   warp 172800
-  /bin/bash "$ROOT/scripts/deploy/apply-listings.sh" 31337 "$RPC" > "$LOGD/apply-listings.log" 2>&1 || fail "apply-listings.sh"
-  ok "own node $RPC (anvil-pid $ANVIL_PID, chain 31337): deployed and listed with the repo scripts"
+  SUBROSA_SENDER="${DEP:-}" arm /bin/bash "$ROOT/scripts/deploy/apply-listings.sh" "$CHAIN" "$RPC" > "$LOGD/apply-listings.log" 2>&1 || fail "apply-listings.sh: $(tail -1 "$LOGD/apply-listings.log")"
+  ok "own node $RPC (anvil-pid $ANVIL_PID, chain $CHAIN): deployed and listed with the repo scripts"
 fi
-CHAIN=31337
 REG="$(need_live AgentRegistry)"; ROUTER="$(need_live SubscriptionRouter)"; BOARD="$(need_live ReceiptBoard)"
-V4="$(deployed_addr 31337 UniswapV4Adapter)"; WHYPE="$(deployed_addr 31337 MockWHYPE)"
+if [ "$CHAIN" = "31337" ]; then V4="$(deployed_addr 31337 UniswapV4Adapter)"; WHYPE="$(deployed_addr 31337 MockWHYPE)"
+else W1USDC="$(jget "$CONFIG_DIR/$CHAIN.json" .usdc)"; fi
 SENDER="$(new_actor)"
 BOOK_SAFE="$SAFE"                                  # the receipt book's admin is fixed at openBook
 SAFE="$(rd "$REG" 'owner()(address)')"            # the harness hands ownership on; sign as whoever owns it now
 RSAFE="$(rd "$ROUTER" 'owner()(address)')"
 DELAY="$(rd "$REG" 'delay()(uint64)')"
 ensure_live() { # ensure_live adapter <Name>: the rehearsal starts from a live item (queue, warp, apply if not)
-  local a; a="$(deployed_addr 31337 "$2")"
+  local a; a="$(deployed_addr "$CHAIN" "$2")"
   [ "$(reg_live "$1" "$a")" = "true" ] && return 0
   if [ "$(reg_eta "$1" "$a")" = "0" ]; then batch "pre-$2" "queue-$1" "$2"; safe_exec "$SAFE"; fi
   warp "$DELAY"; apply_expect "pre-apply-$2" applied "$1" "$2"
 }
-ensure_live adapter UniswapV4Adapter
 D2=$((DELAY + 86400)); [ "$D2" -le 2592000 ] || D2=86400
+if [ "$CHAIN" = "31337" ]; then
+ensure_live adapter UniswapV4Adapter
 ok "start state: registry owner $SAFE, router owner $RSAFE, V4 adapter and WHYPE live, registry delay $DELAY s"
+else
+eq "$(reg_live asset "$W1USDC")" true "W1 USDC listed at the start"
+ok "start state: registry owner $SAFE, router owner $RSAFE, W1 USDC (fixed 1 USD) listed, no adapter, registry delay $DELAY s"
+fi
 
 # ───────────── 1. registry adapter: pause (instant), queue reopen, early apply refused, warp, apply, verify ─────────────
+if [ "$CHAIN" = "31337" ]; then
 batch a1 remove-adapter UniswapV4Adapter; safe_exec "$SAFE"
 eq "$(rd "$REG" 'isAdapter(address)(bool)' "$V4")" false "after remove-adapter"
 ledger when="$(when_now)" contract=AgentRegistry lever=adapter target="$V4" action=pause tx="$TXH" by=safe why="rehearsal: adapter paused"
@@ -155,8 +199,16 @@ ok "APPLY at the eta by an outside key: isAdapter true, pending 0; ledger row 'u
 apply_expect a6 nothing adapter UniswapV4Adapter
 batch a7 queue-adapter UniswapV4Adapter; grep -q '^nothing to do: adapter UniswapV4Adapter is already live' "$LOGD/a7.log" || fail "re-queue not a no-op"
 ok "RE-RUN: apply says 'nothing pending', safe-batch says 'already live' and writes no batch"
+else
+# W1 on Elysium lists no adapter (D45): the adapter levers are not rehearsed; safe-batch refuses to queue one
+if /bin/bash "$TL_DIR/safe-batch.sh" "$CHAIN" "$RPC" queue-adapter UniswapV4Adapter > "$LOGD/a0.log" 2>&1; then fail "safe-batch queued an adapter on $CHAIN"; fi
+grep -q 'no adapter is queued on Elysium in W1' "$LOGD/a0.log" || fail "adapter refusal: $(tail -1 "$LOGD/a0.log")"
+eq "$(rd "$REG" 'isAdapter(address)(bool)' "$(deployed_addr "$CHAIN" UniswapV4Adapter)")" false "V4 adapter on $CHAIN"
+ok "ADAPTER (W1, D45): safe-batch refuses queue-adapter on $CHAIN; the deployed V4 adapter is not listed"
+fi
 
 # ───────────── 2. registry asset: pause (instant delist); no venue lever since D48 ─────────────
+if [ "$CHAIN" = "31337" ]; then
 eq "$(reg_live asset "$WHYPE")" true "WHYPE listed before the pause"
 batch v1 delist-asset MockWHYPE; safe_exec "$SAFE"
 eq "$(reg_live asset "$WHYPE")" false "after delist-asset"
@@ -173,6 +225,22 @@ apply_expect v3 applied asset MockWHYPE
 eq "$(reg_live asset "$WHYPE")" true "WHYPE after apply"
 ledger when="$(when_now)" contract=AgentRegistry lever=asset target="$WHYPE" action=unpause tx="$(grep '^applied:' "$LOGD/v3.log" | sed 's/.* in tx \(0x[0-9a-f]*\).*/\1/')" by=anyone why="rehearsal: asset relisted"
 ok "RELIST: queueAsset by the Safe, apply.sh waits, then applies after the delay; ledger rows queued, unpause"
+else
+# W1: the one listed asset is USDC at a fixed 1 USD (no price source, so no fresh price is needed to relist)
+batch v1 delist-asset "$W1USDC"; safe_exec "$SAFE"
+eq "$(reg_live asset "$W1USDC")" false "after delist-asset"
+ledger when="$(when_now)" contract=AgentRegistry lever=asset target="$W1USDC" action=pause tx="$TXH" by=safe why="rehearsal: asset paused"
+ok "PAUSE delistAsset(USDC) by the Safe: unlisted at once; ledger row 'pause'"
+impersonate "$SAFE"
+out="$("$CAST" send --unlocked --from "$SAFE" --rpc-url "$RPC" --json "$REG" 'queueAsset(address,(bool,bool,uint8,address))' "$W1USDC" "(true,true,6,$ZERO)" 2>&1)" || fail "re-queue USDC"
+TXH="$(printf '%s' "$out" | "$JQ" -r .transactionHash)"
+ledger when="$(when_now)" contract=AgentRegistry lever=asset target="$W1USDC" action=unpause-queued tx="$TXH" ready="$(iso "$(reg_eta asset "$W1USDC")")" by=safe why="rehearsal: asset relist queued"
+apply_expect v2 wait asset "$W1USDC"
+warp "$DELAY"; apply_expect v3 applied asset "$W1USDC"
+eq "$(reg_live asset "$W1USDC")" true "USDC after apply"
+ledger when="$(when_now)" contract=AgentRegistry lever=asset target="$W1USDC" action=unpause tx="$(grep '^applied:' "$LOGD/v3.log" | sed 's/.* in tx \(0x[0-9a-f]*\).*/\1/')" by=anyone why="rehearsal: asset relisted"
+ok "RELIST USDC (fixed 1 USD, 6 decimals): queueAsset by the Safe, apply.sh waits, then applies after the delay"
+fi
 
 # ───────────── 3. registry delay: queue a change, apply; queue back, cancel; queue back, apply ─────────────
 batch d1 queue-delay "$D2"; safe_exec "$SAFE"
@@ -220,7 +288,7 @@ eq "$(rd "$ROUTER" 'burn()(address)')" "$P4" "burn payee"
 ok "PAYEES: queue, cancel (ops unchanged), queue, early apply waits, apply after 2 days (all four payees moved)"
 
 # ───────────── 5. receipt book reporter rotation ─────────────
-SALT="$(jget "$LISTINGS_DIR/31337.json" .book.salt)"
+SALT="$(jget "$LISTINGS_DIR/$CHAIN.json" .book.salt)"
 NEWREP="$(new_actor)"
 batch r1 queue-rotation "$SALT" "$NEWREP" "$(openssl rand -hex 32)"; safe_exec "$BOOK_SAFE"
 apply_expect r2 wait rotation "$SALT"
@@ -242,10 +310,12 @@ eq "$(rd "$ROUTER" 'pendingOwner()(address)')" "$ZERO" "pendingOwner cleared"
 ok "OWNERSHIP: transfer leaves the owner unchanged, accept from the new Safe moves it; handed back the same way"
 
 # ───────────── 7. end state ─────────────
-/bin/bash "$TL_DIR/status.sh" 31337 "$RPC" > "$LOGD/status.log" 2>&1 || fail "status.sh: $(tail -1 "$LOGD/status.log")"
+/bin/bash "$TL_DIR/status.sh" "$CHAIN" "$RPC" > "$LOGD/status.log" 2>&1 || fail "status.sh: $(tail -1 "$LOGD/status.log")"
 grep -q '^pending none$' "$LOGD/status.log" || fail "status shows pending items: $(grep '^pending' "$LOGD/status.log")"
-grep -q '^registry.isAdapter.UniswapV4Adapter true$' "$LOGD/status.log" || fail "status: V4 adapter"
-ok "status.sh (read-only): nothing pending, V4 adapter live"
+if [ "$CHAIN" = "31337" ]; then
+  grep -q '^registry.isAdapter.UniswapV4Adapter true$' "$LOGD/status.log" || fail "status: V4 adapter"
+  ok "status.sh (read-only): nothing pending, V4 adapter live"
+else ok "status.sh (read-only): nothing pending"; fi
 /bin/bash "$TL_DIR/ledger.sh" check > "$LOGD/ledger-check.log" 2>&1 || fail "ledger check: $(cat "$LOGD/ledger-check.log")"
 /bin/bash "$TL_DIR/ledger.sh" open > "$LOGD/ledger-open.log" 2>&1
 grep -q '^nothing paused$' "$LOGD/ledger-open.log" || fail "ledger shows open pauses: $(cat "$LOGD/ledger-open.log")"
