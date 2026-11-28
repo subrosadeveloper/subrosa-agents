@@ -179,7 +179,7 @@ Nothing of ours is on this route: no website, relayer or enclave. The same text 
        checking the signature first would make each junk request cost a recovery, which is the work the bucket bounds.
      - A caller with no key gets the same answers on the two agents routes whether or not the address has a seat. A
        seated address whose owner check fails is served on the stranger's whole path: the same units, body parse,
-       region gate, ticket checks and one signature recovery, and it is refused (401) only where a stranger with the
+       ticket checks and one signature recovery, and it is refused (401) only where a stranger with the
        master's valid signature would go on. Only the key holder can reach that point (rescore 10 and 11, ADM-2, fixed).
      - Seat capacity is one operator setting (`ENCLAVE_SEATS_MAX`, default 10,000). When it is reached a new master
        is refused (503 `at_capacity`) before anything is posted to a venue; there is an alert at 80% and on

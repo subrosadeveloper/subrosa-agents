@@ -109,9 +109,6 @@ Keys held by the enclave are trade-only on every venue. The relayer pays gas for
 - `app/src/prices/market.ts`
 - `app/src/prices/sources.ts`
 - `app/src/prices/types.ts`
-- `app/src/region/dbip.ts`
-- `app/src/region/index.ts`
-- `app/src/region/main.ts`
 - `app/src/relayer/calls.ts`
 - `app/src/relayer/env.ts`
 - `app/src/relayer/keystore.ts`
@@ -153,7 +150,6 @@ Keys held by the enclave are trade-only on every venue. The relayer pays gas for
 - `sdk/src/deployments.ts`
 - `sdk/src/derive.ts`
 - `sdk/src/exec.ts`
-- `sdk/src/geofence.ts`
 - `sdk/src/hash.ts`
 - `sdk/src/index.ts`
 - `sdk/src/policy.ts`

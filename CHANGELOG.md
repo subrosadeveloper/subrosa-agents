@@ -5,6 +5,14 @@ Format: a section per milestone, newest first.
 
 ## Unreleased
 
+### No region limits (D67)
+- No country is blocked anywhere. The region service (`app/src/region/`, `app/env/region.env.example`), the SDK country
+  list (`sdk/src/geofence.ts`), the relayer and enclave region checks, the web app's region notices and
+  `VITE_REGION_URL` are removed. New accounts, agent keys, mandates, funding and trading are open from every country;
+  exit, statements and status are unchanged.
+- The relayer's front-proxy list for its request budgets is now `RELAYER_TRUSTED_PROXIES`; a leftover `REGION_*` key is
+  refused at boot. The enclave reads no proxy or country setting, and its compose file forwards none (image re-pinned).
+
 ### Elysium port
 Subrosa moved from its earlier target chain to Elysium (an Arbitrum Orbit L2 on HyperEVM: chain 99901, testnet 99801).
 Gas is HYPE and the vault's money is bridged USDC.

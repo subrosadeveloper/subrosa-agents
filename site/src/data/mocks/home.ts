@@ -292,7 +292,7 @@ export const footer = {
     },
   ] satisfies { title: string; links: NavLink[] }[],
   disclaimer:
-    "Trading involves risk. Subrosa is not deployed yet and has not been audited. Exits from Elysium back to HyperEVM take about 24 hours. Positions and fills are public; identity privacy is not absolute. Not offered in the US, Canada, UK, Switzerland, UAE, Singapore or sanctioned regions.",
+    "Trading involves risk. Subrosa is not deployed yet and has not been audited. Exits from Elysium back to HyperEVM take about 24 hours. Positions and fills are public; identity privacy is not absolute.",
   legal: "Subrosa Agents · Private by design",
   // "Footer / 768" splits the legal line into a badge and the copyright row.
   badge: "Your strategy. Your control.",
