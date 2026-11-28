@@ -4,6 +4,7 @@
 // does not carry the WalletConnect code. The project id is public (it is in every page that uses it); its domain
 // allowlist on the Reown side is what limits it.
 import { CHAINS } from "./chains";
+import { WC_UNAVAILABLE } from "./env";
 import { injectedWallet, type WalletLike } from "./wallet";
 import { brand } from "../sdk";
 
@@ -25,7 +26,7 @@ let live: WcProvider | null = null;
 
 /** Open the WalletConnect modal (QR on desktop, wallet list on a phone) and return the connected wallet. */
 export async function walletConnectWallet(projectId: string): Promise<WalletLike> {
-  if (!projectId) throw new Error("WalletConnect is not set up in this build. Use a browser wallet.");
+  if (!projectId) throw new Error(WC_UNAVAILABLE);
   const { EthereumProvider } = await import("@walletconnect/ethereum-provider");
   const origin = globalThis.location?.origin ?? "https://app.subrosa-agents.com";
   const provider = (await EthereumProvider.init({

@@ -1,23 +1,55 @@
 import type { AppState } from "../types";
-import { useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { DERIVE_MESSAGE, brand } from "../sdk";
 import { useActions, errorText } from "../wiring/actions";
-import { wcProjectId } from "../wiring/env";
+import { WC_UNAVAILABLE, wcProjectId } from "../wiring/env";
+import { discoverWallets, type InstalledWallet, type WalletDiscovery } from "../wiring/eip6963";
 
-export const WC_MISSING = "WalletConnect is not set up in this build. Use a browser wallet.";
+const NONE: InstalledWallet[] = [];
+
+/** The installed browser wallets (EIP-6963, else window.ethereum), live while the page is open. */
+function useInstalledWallets(): InstalledWallet[] {
+  const [d, setD] = useState<WalletDiscovery | null>(null);
+  useEffect(() => { const x = discoverWallets(window); setD(x); return () => x.stop(); }, []);
+  return useSyncExternalStore((f) => (d ? d.subscribe(f) : () => {}), () => (d ? d.list() : NONE));
+}
 
 export function Connect({ state }: { state: AppState }) {
   const act = useActions();
   const [msg, setMsg] = useState<string | null>(null);
+  const [open, setOpen] = useState(false);
+  const installed = useInstalledWallets();
   const run = (f: () => Promise<void>) => () => { setMsg(null); f().catch((e) => setMsg(errorText(e))); };
+  const pick = (f: () => Promise<void>) => run(async () => { await f(); setOpen(false); });
   return (
     <>
       <h1>Connect</h1>
       <p>Connect a wallet, then sign one message. The wallet is only used to sign; nothing is sent and nothing costs gas.</p>
       <p className="row">
-        <button className="btn" onClick={wcProjectId() ? (act ? run(() => act.connectWalletConnect()) : undefined) : () => setMsg(WC_MISSING)}>Connect with WalletConnect</button>
-        <button className="btn secondary" onClick={act ? run(() => act.connect()) : undefined}>Use browser wallet</button>
+        <button className="btn" aria-expanded={open} aria-controls="wallet-picker" onClick={() => { setMsg(null); setOpen((o) => !o); }}>Connect wallet</button>
       </p>
+      {open && (
+        <div id="wallet-picker" className="picker" role="group" aria-label="Choose a wallet">
+          {installed.length === 0 && <p className="muted">No browser wallet found on this device.</p>}
+          <ul>
+            {installed.map((w) => (
+              <li key={w.id}>
+                <button className="pick" onClick={act ? pick(() => act.connect(w.provider)) : undefined}>
+                  {w.icon ? <img src={w.icon} alt="" width={28} height={28} /> : <span className="pick-icon" aria-hidden="true">{w.name.slice(0, 1)}</span>}
+                  <span className="pick-name">{w.name}</span>
+                  <span className="tag">Installed</span>
+                </button>
+              </li>
+            ))}
+            <li>
+              <button className="pick" onClick={wcProjectId() ? (act ? pick(() => act.connectWalletConnect()) : undefined) : () => setMsg(WC_UNAVAILABLE)}>
+                <span className="pick-icon" aria-hidden="true">W</span>
+                <span className="pick-name">WalletConnect<span className="muted pick-sub">QR code on a computer, wallet app on a phone</span></span>
+              </button>
+            </li>
+          </ul>
+        </div>
+      )}
       {act && state.wallet.connected && <p className="row"><button className="btn" onClick={run(() => act.derive())}>Sign the message</button><button className="btn secondary" onClick={() => act.lock()}>Lock</button></p>}
       {msg && <p role="alert" className="err">{msg}</p>}
       <section aria-labelledby="sig">

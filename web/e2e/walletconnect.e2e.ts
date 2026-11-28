@@ -37,7 +37,7 @@ async function mockWalletConnect(page: Page) {
 for (const width of [1440, 390]) {
   test.describe(`${width} px`, () => {
     test.use(width === 1440 ? { viewport: { width: 1440, height: 900 }, isMobile: false, hasTouch: false } : { viewport: { width: 390, height: 844 } });
-    test("the WalletConnect button opens the modal with no console error", async ({ page }) => {
+    test("the WalletConnect row opens the modal with no console error", async ({ page }) => {
       const errors: string[] = [];
       // the app's own services are answered by mockWorld (statements has none yet: a 404 the app expects); any other error fails
       page.on("console", (m) => { if (m.type() === "error" && !/\.e2e\.test$/.test(new URL(m.location().url || "http://x").hostname)) errors.push(`${m.text()} ${m.location().url}`); });
@@ -45,7 +45,8 @@ for (const width of [1440, 390]) {
       await mockWorld(page);
       const unexpected = await mockWalletConnect(page);
       await page.goto("/connect");
-      await page.getByRole("button", { name: "Connect with WalletConnect" }).click();
+      await page.getByRole("button", { name: "Connect wallet" }).click();
+      await page.getByRole("button", { name: /^WalletConnect/ }).click();
       await expect(page.locator("w3m-modal")).toBeAttached({ timeout: 30_000 });
       await expect(page.locator("w3m-router")).toBeVisible({ timeout: 30_000 });
       // desktop shows the pairing QR; a phone shows the wallet list (it opens the wallet app instead of a QR)

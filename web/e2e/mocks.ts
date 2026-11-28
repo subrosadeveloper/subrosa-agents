@@ -15,13 +15,15 @@ const CORS = { "access-control-allow-origin": "*", "access-control-allow-headers
 
 export const walletAccount = privateKeyToAccount(generatePrivateKey());
 
-/** window.ethereum for chain 31337. personal_sign is signed in node with a throwaway key; calls are counted on window. */
-export async function injectWallet(page: Page) {
+/** window.ethereum for chain 31337. personal_sign is signed in node with a throwaway key; calls are counted on window.
+ * With `announce` the same provider also announces itself by EIP-6963 under that name, and is not put on
+ * window.ethereum (so the picker can only find it through the announcement). */
+export async function injectWallet(page: Page, announce?: { name: string; rdns: string }) {
   await page.exposeFunction("__walletSign", (hex: Hex) => walletAccount.signMessage({ message: { raw: hex } }));
-  await page.addInitScript((address: string) => {
+  await page.addInitScript(([address, ann]: [string, { name: string; rdns: string } | null]) => {
     const w = window as unknown as { __calls: Record<string, number>; __walletSign: (h: string) => Promise<string>; ethereum: unknown };
     w.__calls = {};
-    w.ethereum = {
+    const provider = {
       request: async ({ method, params }: { method: string; params?: unknown[] }) => {
         w.__calls[method] = (w.__calls[method] ?? 0) + 1;
         if (method === "eth_requestAccounts" || method === "eth_accounts") return [address];
@@ -31,7 +33,13 @@ export async function injectWallet(page: Page) {
         throw new Error("unsupported " + method);
       },
     };
-  }, walletAccount.address);
+    if (!ann) { w.ethereum = provider; return; }
+    const icon = "data:image/svg+xml;base64," + btoa('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 28"><rect width="28" height="28" rx="6" fill="#e2761b"/></svg>');
+    const detail = Object.freeze({ info: { uuid: "e2e-0000-6963", name: ann.name, icon, rdns: ann.rdns }, provider });
+    const send = () => window.dispatchEvent(new CustomEvent("eip6963:announceProvider", { detail }));
+    window.addEventListener("eip6963:requestProvider", send);
+    send();
+  }, [walletAccount.address, announce ?? null] as [string, { name: string; rdns: string } | null]);
 }
 export const walletCalls = (page: Page, method: string) => page.evaluate((m) => (window as unknown as { __calls: Record<string, number> }).__calls[m] ?? 0, method);
 

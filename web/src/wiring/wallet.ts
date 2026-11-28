@@ -11,7 +11,7 @@ export interface WalletLike {
   sendTransaction(tx: { to: Address; data: Hex }): Promise<Hex>;
 }
 
-interface Eip1193 { request(a: { method: string; params?: unknown[] }): Promise<unknown> }
+export interface Eip1193 { request(a: { method: string; params?: unknown[] }): Promise<unknown> }
 
 /** The injected (browser extension) wallet, or any EIP-1193 provider (walletconnect.ts passes its provider here). */
 export async function injectedWallet(provider: Eip1193 | undefined = (globalThis as { ethereum?: Eip1193 }).ethereum): Promise<WalletLike> {

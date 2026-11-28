@@ -75,9 +75,12 @@ describe("todo 29 gap 5: buttons with no handler", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save mandate" }));
     expect(saveLimits).toHaveBeenCalledWith(500, 5000);
   });
-  it("Connect: the WalletConnect button answers (it is not set up in this build)", () => {
+  it("Connect: the WalletConnect row answers (no project id in this build)", () => {
+    vi.stubEnv("VITE_WC_PROJECT_ID", "");
     page("/connect", mocks.disconnected, { connect: vi.fn(async () => {}) });
-    fireEvent.click(screen.getByRole("button", { name: "Connect with WalletConnect" }));
-    expect(screen.getByRole("alert").textContent).toMatch(/browser wallet/);
+    fireEvent.click(screen.getByRole("button", { name: "Connect wallet" }));
+    fireEvent.click(screen.getByRole("button", { name: /^WalletConnect/ }));
+    expect(screen.getByRole("alert").textContent).toMatch(/installed wallet/);
+    vi.unstubAllEnvs();
   });
 });

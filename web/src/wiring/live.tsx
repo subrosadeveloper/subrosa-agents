@@ -97,7 +97,7 @@ export function LiveProvider({ children, render }: { children?: ReactNode; rende
   useEffect(() => subscribeWallet(() => setTick((n) => n + 1)), []);
 
   const actions = useMemo<Actions>(() => ({
-    async connect() { setWallet(await injectedWallet()); },
+    async connect(provider) { setWallet(await injectedWallet(provider)); },
     async connectWalletConnect() {
       const { walletConnectWallet } = await import("./walletconnect");
       setWallet(await walletConnectWallet(wcProjectId()));

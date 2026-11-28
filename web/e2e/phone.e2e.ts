@@ -4,7 +4,8 @@ import { DEST, injectWallet, mockWorld, walletAccount, walletCalls } from "./moc
 
 async function connectAndDerive(page: Page) {
   await page.goto("/connect");
-  await page.getByRole("button", { name: "Use browser wallet" }).click();
+  await page.getByRole("button", { name: "Connect wallet" }).click();
+  await page.getByRole("button", { name: /Browser wallet.*Installed/ }).click();
   await page.getByRole("button", { name: "Sign the message" }).click();
   await expect(page.getByRole("button", { name: "Lock" })).toBeVisible();
   await expect.poll(() => walletCalls(page, "personal_sign")).toBe(1);

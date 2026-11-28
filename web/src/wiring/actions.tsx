@@ -2,9 +2,11 @@
 // buttons render as before; with LiveProvider they call the wiring modules.
 import { createContext, useContext } from "react";
 import type { ExitStep } from "./exit";
+import type { Eip1193 } from "./wallet";
 
 export interface Actions {
-  connect(): Promise<void>;
+  /** Connect an installed browser wallet: the provider the picker chose (EIP-6963), else window.ethereum. */
+  connect(provider?: Eip1193): Promise<void>;
   /** Connect over WalletConnect (needs VITE_WC_PROJECT_ID); the wallet then follows the same path as connect(). */
   connectWalletConnect(): Promise<void>;
   derive(): Promise<void>;

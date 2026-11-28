@@ -31,3 +31,5 @@ export const hlMainnet = (): boolean => (import.meta.env as Record<string, unkno
 
 /** The Reown (WalletConnect) project id; empty when the build has none, and then only the browser wallet is offered. */
 export const wcProjectId = (): string => String((import.meta.env as Record<string, unknown>).VITE_WC_PROJECT_ID ?? "").trim();
+/** Said when the build has no Reown project id: the installed wallets still connect. */
+export const WC_UNAVAILABLE = "WalletConnect is unavailable in this build. Pick an installed wallet instead.";
