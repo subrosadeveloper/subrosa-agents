@@ -1,4 +1,4 @@
-// Relayer client (todo 11). Codes: bad_sig expired nonce_used sim_revert bad_args region busy rpc_down runway_empty,
+// Relayer client (todo 11). Codes: bad_sig expired nonce_used sim_revert bad_args region busy dust rpc_down runway_empty,
 // and resign_needed, which means an earlier action in the queue failed and this one was not sent.
 import type { Address, Hex } from "viem";
 import { service } from "./env";
@@ -16,6 +16,7 @@ export function describeCode(code: string | undefined): string {
     case "sim_revert": return "The chain would reject this call, so it was not sent.";
     case "region": return "Not available in your region. Exit still works.";
     case "busy": case "runway_empty": return "The relayer is not taking new accounts right now. Try again later.";
+    case "dust": return "This vault holds too small an amount for the relayer to move. Send it yourself if you want it.";
     case "rpc_down": return "The relayer cannot reach the chain. You can send the same signature yourself.";
     default: return "The relayer did not accept this.";
   }

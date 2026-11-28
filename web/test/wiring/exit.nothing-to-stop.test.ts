@@ -48,14 +48,25 @@ describe("exit leaves out calls that could only be refused", () => {
     expect(steps.filter((s) => s.id.startsWith("withdraw:")).every((s) => s.status === "ok")).toBe(true);
   }, 20_000);
 
-  it("an account the enclave said has no seat: no reduce-only call, its venue exit still runs", async () => {
+  it("DR-2: a cached no-seat still asks reduce-only (the seat may be made in another browser); its venue exit still runs", async () => {
     const w = await world();
     const seat = (m: { index: number }) => (m.index === 1 ? "none" as const : "unknown" as const);
     const steps = finals(await collect(exitAll(w.ms, { destination: DEST, confirmedDestination: DEST, chainId: 31337, deps: w.deps({ seat }) })));
-    expect(w.log.filter((l) => l === "reduce").length).toBe(1);
-    expect(steps.find((s) => s.id === `close:${w.ms[1].address}`)?.status).toBe("skipped");
+    expect(w.log.filter((l) => l === "reduce").length).toBe(2);
+    expect(steps.find((s) => s.id === `close:${w.ms[1].address}`)?.status).toBe("ok");
     expect(steps.find((s) => s.id === `close:${w.ms[0].address}`)?.status).toBe("ok");
     expect(w.log.filter((l) => l === "hl").length).toBe(2); // both accounts still withdraw from the venue
+  });
+
+  it("DR-2 control: a cached no-seat whose reduce-only is refused is shown as nothing to stop, and the exit goes on", async () => {
+    const w = await world();
+    const seat = (m: { index: number }) => (m.index === 1 ? "none" as const : "unknown" as const);
+    const reduceOnly = async (m: { index: number }) => { w.log.push("reduce"); if (m.index === 1) throw new Error("unauthorized"); };
+    const steps = finals(await collect(exitAll(w.ms, { destination: DEST, confirmedDestination: DEST, chainId: 31337, deps: w.deps({ seat, reduceOnly }) })));
+    expect(w.log.filter((l) => l === "reduce").length).toBe(2);
+    const c1 = steps.find((s) => s.id === `close:${w.ms[1].address}`)!;
+    expect(c1.status).toBe("skipped"); expect(c1.detail).toMatch(/no agent seat/);
+    expect(w.log.filter((l) => l === "hl").length).toBe(2);
   });
 
   it("the seat record cannot be read: reduce-only is asked as before", async () => {

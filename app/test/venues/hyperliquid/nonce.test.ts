@@ -21,6 +21,28 @@ describe("R8 nonces", () => {
     const c = new NonceSource({ now: () => 9000, lastPersisted: store });
     expect(c.next()).toBe(9000);
   });
+  test("DR-3: a persisted nonce more than a day ahead (a forward clock jump, since fixed) is reseeded from now", () => {
+    const DAY = 86_400_000, now = 1_800_000_000_000;
+    let store = 0;
+    const alerts: number[] = [];
+    const n = new NonceSource({ now: () => now, lastPersisted: now + 2 * DAY, persist: (x) => (store = x), onReseed: (ahead) => alerts.push(ahead) });
+    const first = n.next();
+    // inside Hyperliquid's window (about T-2 d to T+1 d), so closes are accepted again
+    expect(first).toBeGreaterThanOrEqual(now); expect(first).toBeLessThan(now + DAY);
+    expect(store).toBe(first);
+    expect(alerts).toEqual([2 * DAY]);
+    // and still strictly increasing from there, also across a restart from the reseeded value
+    const seen = [first, n.next(), n.next()];
+    for (let i = 1; i < seen.length; i++) expect(seen[i]).toBeGreaterThan(seen[i - 1]);
+    expect(new NonceSource({ now: () => now, lastPersisted: store }).next()).toBe(seen[2] + 1);
+  });
+  test("DR-3 control: a persisted nonce less than a day ahead keeps climbing from it (it may have been accepted)", () => {
+    const DAY = 86_400_000, now = 1_800_000_000_000;
+    const alerts: number[] = [];
+    const n = new NonceSource({ now: () => now, lastPersisted: now + DAY - 60_000, onReseed: (a) => alerts.push(a) });
+    expect(n.next()).toBe(now + DAY - 60_000 + 1);
+    expect(alerts).toEqual([]);
+  });
   test("is persisted before it is used", () => {
     const order: string[] = [];
     const n = new NonceSource({ now: () => 1, persist: () => order.push("persist") });

@@ -38,7 +38,7 @@ test("ER-2: N sybil vaults x D days of dust and vault-to-vault withdraws are nev
     // 1. The PoC's shuffle: 1 wei vault-to-vault (dust) and a whole token into another vault. Never relayed.
     for (const { o, a, b } of syb) for (const [from, to, amt] of [[b, a, 1n], [a, b, UNIT]] as const) for (const tk of tokens) {
       const res = await post(r, await signWithdraw(o, s, from, tk, to, amt, await nonceOf(ch, s, o.address), await deadline(ch, 86_400 * 30)));
-      expect(res.status).toBe(429); expect(res.json.hint).toBe("self-submit"); expect(res.json.guide).toBeDefined();
+      expect(res.status).toBe(400); expect(res.json.code).toBe("dust"); expect(res.json.hint).toBe("self-submit"); expect(res.json.guide).toBeDefined();
     }
     expect(await ch.pub.getBalance({ address: h.account.address })).toBe(bal0); // nothing relayed, nothing paid
     // 2. Real exits (a whole token to the owner) from every vault: the allowance pays until the global ceiling.

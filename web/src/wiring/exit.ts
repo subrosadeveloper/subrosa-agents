@@ -2,10 +2,10 @@
 // address the user typed, (3) venue close and withdrawals signed by the master, (4) venue key revokes. Each step is
 // independent: a failure is reported and the next step still runs. Nothing here reads the region API, the enclave's
 // state, the statements API or the kill switch to decide anything; the exit needs the chain, the master keys, and
-// either the relayer or the user's own wallet. Two best-effort calls are left out when they could only be refused:
-// the vault revoke when the chain shows no agent and no HyperCore account on the vault (nothing to stop), and the
-// reduce-only ask when the enclave already told this browser the account has no seat (seats.ts). Any read that
-// fails sends the call as before; neither touches a withdrawal.
+// either the relayer or the user's own wallet. One best-effort call is left out when it could only be refused: the
+// vault revoke when the chain shows no agent and no HyperCore account on the vault (nothing to stop). A read that
+// fails sends the call as before. The reduce-only ask is always sent (DR-2); a "no seat" this browser remembers
+// (seats.ts) only words its refusal. Neither touches a withdrawal.
 import { isAddress, type Address, type Hex } from "viem";
 import { revokeTypedData, withdrawTypedData } from "../../../sdk/src/vault";
 import { withdraw3TypedData } from "../../../sdk/src/venues/hyperliquid";
@@ -33,7 +33,7 @@ export interface ExitDeps {
   receipt(chainId: number, hash: Hex): Promise<"success" | "reverted">;
   /** Best effort: ask the enclave to stop opening risk. Exit proceeds whatever this does. */
   reduceOnly(m: Master): Promise<void>;
-  /** What the enclave last told this browser about the master's seat ("none": reduce-only would be refused). */
+  /** What the enclave last told this browser about the master's seat; words a refused reduce-only, never skips it. */
   seat(m: Master): SeatState;
   /** The vault's agent and HyperCore account on chain. Throws when they cannot be read (the revoke is then sent). */
   vaultAgent(chainId: number, vault: Address): Promise<{ agent: Address; hlAccount: Address }>;
@@ -75,6 +75,10 @@ const TTL_S = 3600;
 const RECEIPT_TIMEOUT_MS = 180_000;
 /** Relayer answers about this one step (the relayer itself is working); anything else means skip it from now on. */
 const STEP_CODES = new Set(["bad_sig", "expired", "nonce_used", "sim_revert", "bad_args", "resign_needed"]);
+/** DR-1: refusals the relayer gives for one vault's step only (a withdraw too small for it to pay for). They never
+ *  mark the relayer stalled, so one vault's dust cannot send every later vault's real withdrawal to self-submit. */
+const OWN_STEP_CODES = new Set(["dust"]);
+const stepOnly = (code: string | undefined) => STEP_CODES.has(code ?? "") || OWN_STEP_CODES.has(code ?? "");
 const RELAY_TIMEOUT_MS = 12_000, RELAY_TRACK_FACTOR = 8, VENUE_FETCH_MS = 15_000, VAULT_READ_MS = 5_000;
 /** Resolves to `late()` once `ms` passes, whatever `p` does (it is left to settle on its own). */
 function within<T>(p: Promise<T>, ms: number, late: () => T): Promise<T> {
@@ -205,10 +209,10 @@ export async function* exitAll(ms: Master[], opts: ExitOpts): AsyncGenerator<Exi
     if (opts.signal?.aborted) return { ok: false, detail: "Stopped.", canSelf: true };
     if (stalled) return { ok: false, detail: "The relayer did not send an earlier step. Send this one yourself.", canSelf: true };
     const r = await within(d.relay(kind, args, sig), relayMs, () => ({ ok: false, code: "timeout", message: "The relayer did not answer in time. Send it yourself.", selfSubmit: true }));
-    if (!r.ok) { if (!STEP_CODES.has(r.code ?? "")) stalled = true; return { ok: false, detail: r.message, canSelf: true }; }
+    if (!r.ok) { if (!stepOnly(r.code)) stalled = true; return { ok: false, detail: r.message, canSelf: true }; }
     if (r.state !== "mined" && r.selfSubmit) stalled = true; // this step is still tracked (bounded); later ones skip it
     const done = r.state === "mined" ? r : await within(d.track(r.id!), relayMs * RELAY_TRACK_FACTOR, () => ({ ok: false, code: "timeout", message: "The relayer did not answer in time. Send it yourself.", selfSubmit: true }));
-    if (!done.ok && !STEP_CODES.has(done.code ?? "")) stalled = true;
+    if (!done.ok && !stepOnly(done.code)) stalled = true;
     return done.ok ? { ok: true, tx: done.txHash } : { ok: false, detail: done.message, canSelf: true };
   };
 
@@ -282,11 +286,14 @@ export async function* exitAll(ms: Master[], opts: ExitOpts): AsyncGenerator<Exi
   // (3) venue close and withdrawals, signed by the master
   for (const m of ms) {
     const idc = `close:${m.address}`, lc = `Ask the agent to close positions only (account ${m.index + 1})`;
-    let noSeat = false;
-    try { noSeat = d.seat(m) === "none"; } catch { /* ask anyway */ }
-    if (noSeat) yield { id: idc, group: "venue", label: lc, status: "skipped", detail: "This account has no agent seat, so there is nothing to stop." };
-    else try { await d.reduceOnly(m); yield { id: idc, group: "venue", label: lc, status: "ok" }; }
-    catch { yield { id: idc, group: "venue", label: lc, status: "skipped", detail: "The agent service did not answer. Your withdrawal does not depend on it." }; }
+    // DR-2: always asked (bounded to 5 s). A cached "no seat" can be up to a day old and a seat made in another
+    // browser since then would never be told to stop; the cache only words the answer when the ask is refused.
+    try { await d.reduceOnly(m); yield { id: idc, group: "venue", label: lc, status: "ok" }; }
+    catch {
+      let noSeat = false;
+      try { noSeat = d.seat(m) === "none"; } catch { /* unknown */ }
+      yield { id: idc, group: "venue", label: lc, status: "skipped", detail: noSeat ? "This account has no agent seat, so there is nothing to stop." : "The agent service did not answer. Your withdrawal does not depend on it." };
+    }
     yield* hlSteps(d, m, opts.destination);
   }
 

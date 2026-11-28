@@ -21,7 +21,7 @@ import { hype, promNum, runwayFrom, topUpWei, RUNWAY_TARGET_DAYS, type Mined } f
 
 export type State = "queued" | "sent" | "mined" | "failed";
 export type Lane = "exit" | "open";
-export type Code = "bad_sig" | "expired" | "nonce_used" | "sim_revert" | "bad_args" | "busy" | "not_relayed" | "too_costly" | "rpc_down" | "no_value";
+export type Code = "bad_sig" | "expired" | "nonce_used" | "sim_revert" | "bad_args" | "busy" | "not_relayed" | "too_costly" | "rpc_down" | "no_value" | "dust"; // dust: an own-only withdraw (under 1/100 of a token, or into another vault)
 
 export interface Item {
   id: Hex; kind: Kind; lane: Lane; data: Hex; gas: bigint;
@@ -602,7 +602,9 @@ export function createRelayer(cfg: RelayerConfig) {
       try { c = await assess(it.kind, it.args, it.data, it.id, true); } catch { return retryLater(it, "rpc"); }
       if ("code" in c) return failUnsent(it, c.code);
       const paid = pay(it.kind, c, true);
-      if (!paid) { if (isExit(it.kind)) await alertNoPay(); return failUnsent(it, "busy"); }
+      // DR-1: an own-only step (dust, or a move into another vault) fails with its own code, never "busy", so the web
+      // exit keeps relaying every other vault's withdrawal.
+      if (!paid) { if (noPay === "ownOnly") return failUnsent(it, "dust"); if (isExit(it.kind)) await alertNoPay(); return failUnsent(it, "busy"); }
       Object.assign(it, { chk: c, gas: c.gas, paid, deferred: false });
     } else {
       // P-F-01: simulated and re-estimated right before the send. The L1 data share can rise while an item waits (an
@@ -858,7 +860,8 @@ export function createRelayer(cfg: RelayerConfig) {
     if (!paid) {
       log({ event: "refused", kind, id, code: "gas_budget" });
       if (!exit) return c.json({ code: "busy", detail: "the relayer is not taking new accounts right now; try again later" }, 503);
-      if (noPay === "ownOnly") return c.json({ code: "busy", detail: "the relayer does not pay for dust or for moves into another vault; send this signature yourself", hint: "self-submit", guide }, 429);
+      // DR-1: a step-level answer (400 "dust"), not "busy": the relayer is working, only this one step is not paid for.
+      if (noPay === "ownOnly") return c.json({ code: "dust", detail: "the relayer does not pay for dust or for moves into another vault; send this signature yourself", hint: "self-submit", guide }, 400);
       await alertNoPay();
       return c.json({ code: "busy", detail: "the relayer's paid exits for today are used up; send this signature yourself", hint: "self-submit", guide }, 429, { "Retry-After": "600" });
     }

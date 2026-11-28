@@ -90,10 +90,11 @@ test("r3-relayer-01 shared gas pool: pays only past a vault's allowance; past it
   await settle(r, [again.json.id]);
   // dust past the allowance is never paid from the pool, even with room in it
   const dust = await w(1n);
-  expect(dust.status).toBe(429); expect(dust.json.hint).toBe("self-submit");
+  // DR-1: answered for this step only ("dust", 400), never "busy", so the web exit keeps relaying other vaults
+  expect(dust.status).toBe(400); expect(dust.json.code).toBe("dust"); expect(dust.json.hint).toBe("self-submit"); expect(dust.json.guide).toBeTruthy();
   t += 86_400_000; // a new day: the vault's allowance is back, but dust never uses it (ER-2)
   const next = await w(1n);
-  expect(next.status).toBe(429); expect(next.json.hint).toBe("self-submit");
+  expect(next.status).toBe(400); expect(next.json.code).toBe("dust"); expect(next.json.hint).toBe("self-submit");
   const whole = await w();
   expect(whole.status).toBe(202);
 });

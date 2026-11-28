@@ -1,9 +1,9 @@
 // What the enclave last answered, in this browser, about whether a master has a seat. A master with no seat gets a 401
-// on every seat route (status, reduce-only), so once the enclave has said "no seat" the page stops asking for a day
-// and the exit skips its reduce-only call for that account. A "no seat" answer older than a day, or a seat made in
+// on every seat route (status, reduce-only), so once the enclave has said "no seat" the page stops asking for status
+// for a day. The exit still always sends its reduce-only call (DR-2) and uses this only to word a refusal. A "no seat" answer older than a day, or a seat made in
 // another browser, is learned again by asking. Only salted tags are kept (keccak256(salt || address), the salt comes
-// from the in-memory root), so storage never holds a master address. Nothing here can stop a withdrawal: the exit
-// reads it only to leave out a best-effort call the enclave would refuse.
+// from the in-memory root), so storage never holds a master address. Nothing here can stop a withdrawal or a call
+// the exit makes.
 import { concat, keccak256, stringToHex, type Hex } from "viem";
 import { withRoot, type Master } from "./session";
 
