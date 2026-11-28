@@ -8,7 +8,7 @@ services:
     # FS-2: the image is named by digest, never by tag. scripts/enclave/build.sh rebuilds it from this repo (the build
     # is reproducible), `--check` refuses a digest that differs from this line and `--pin` rewrites it. The name has no
     # registry yet: a real host needs <registry>/subrosa-enclave@sha256:... of the linux/amd64 build (README).
-    image: subrosa-enclave@sha256:f9863d3dbad3f34a311f4de2f534a36027f58dd1144f3685a454688af44fa33c
+    image: subrosa-enclave@sha256:52bb65d0b07c22e6ad4f9c8836d35fe39eba6698cb73f8ac3dd43215fdfa8808
     read_only: true
     user: "1000:1000"
     cap_drop: [ALL]
