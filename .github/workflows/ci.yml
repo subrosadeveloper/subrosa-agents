@@ -86,6 +86,11 @@ jobs:
       - uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1.9.2
         with:
           version: ${{ env.FOUNDRY_VERSION }}
+      # The owner scripts (scripts/deploy, run by the statements e2e test) call the fixed ~/.foundry/bin paths.
+      - name: Link Foundry into ~/.foundry/bin
+        run: |
+          mkdir -p "$HOME/.foundry/bin"
+          for t in forge cast anvil; do ln -sf "$(command -v "$t")" "$HOME/.foundry/bin/$t"; done
       - run: forge build
         working-directory: contracts
       # app tests import sdk/src, whose imports (viem) resolve from sdk/node_modules.
