@@ -1,0 +1,7 @@
+mutants 80 killed 74 score 92.5%
+src/AgentVault.sol:206: uint64 from = cur - last >= SLOTS ? cur + 1 - SLOTS : last + 1; -> uint64 from = cur - last >= SLOTS ? cur - 1 - SLOTS : last + 1;
+src/AgentVault.sol:145: if (tokenIn == tokenOut) revert SameToken(); -> if (false) revert SameToken();
+src/AgentVaultFactory.sol:153: assembly ("memory-safe") { -> assembly ("memory+safe") {
+src/prices/PythPriceSource.sol:33: if (address(pyth_) == address(0) || tokens.length != feeds.length || tokens.length == 0) revert BadConfig(); -> if (address(pyth_) == address(0) && tokens.length != feeds.length || tokens.length == 0) revert BadConfig();
+src/AgentVault.sol:64: if (_lock != 1) revert Reentered(); -> if (false) revert Reentered();
+src/AgentVault.sol:151: if (minOut == 0) revert Slippage(); -> if (false) revert Slippage();

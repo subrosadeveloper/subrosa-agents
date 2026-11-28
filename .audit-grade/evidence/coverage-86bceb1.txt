@@ -1,0 +1,55 @@
+# coverage on 86bceb1, in-scope core (lines)
+## contracts: forge coverage --no-match-path 'test/fork/*' --no-match-coverage '(test|mocks|script)/'
+| File                              | % Lines          | % Statements     | % Branches       | % Funcs          |
+| src/AgentRegistry.sol             | 100.00% (73/73)  | 100.00% (93/93)  | 100.00% (16/16)  | 100.00% (17/17)  |
+| src/AgentVault.sol                | 100.00% (94/94)  | 96.75% (119/123) | 82.14% (23/28)   | 100.00% (20/20)  |
+| src/AgentVaultFactory.sol         | 100.00% (59/59)  | 100.00% (72/72)  | 100.00% (8/8)    | 100.00% (15/15)  |
+| src/ReceiptBoard.sol              | 98.04% (50/51)   | 98.48% (65/66)   | 93.33% (14/15)   | 88.89% (8/9)     |
+| src/SubscriptionRouter.sol        | 98.72% (77/78)   | 100.00% (94/94)  | 100.00% (16/16)  | 94.12% (16/17)   |
+| src/adapters/AdapterLib.sol       | 100.00% (10/10)  | 100.00% (11/11)  | 100.00% (2/2)    | 100.00% (4/4)    |
+| src/adapters/LifiAdapter.sol      | 100.00% (26/26)  | 95.12% (39/41)   | 85.71% (6/7)     | 100.00% (3/3)    |
+| src/adapters/UniswapV3Adapter.sol | 100.00% (11/11)  | 100.00% (18/18)  | 100.00% (2/2)    | 100.00% (2/2)    |
+| src/adapters/UniswapV4Adapter.sol | 100.00% (38/38)  | 98.31% (58/59)   | 95.00% (19/20)   | 100.00% (4/4)    |
+| src/adapters/ZeroExAdapter.sol    | 100.00% (19/19)  | 97.37% (37/38)   | 100.00% (5/5)    | 100.00% (2/2)    |
+| src/libraries/ECDSA.sol           | 100.00% (24/24)  | 96.88% (31/32)   | 83.33% (5/6)     | 100.00% (3/3)    |
+| src/libraries/SafeTransferLib.sol | 87.50% (7/8)     | 92.86% (13/14)   | 50.00% (1/2)     | 100.00% (2/2)    |
+| src/prices/PythPriceSource.sol    | 100.00% (21/21)  | 100.00% (50/50)  | 100.00% (9/9)    | 100.00% (3/3)    |
+| src/utils/EIP712.sol              | 100.00% (15/15)  | 100.00% (13/13)  | 100.00% (2/2)    | 100.00% (5/5)    |
+| src/utils/Owned2Step.sol          | 100.00% (14/14)  | 100.00% (13/13)  | 100.00% (3/3)    | 100.00% (4/4)    |
+| Total                             | 99.45% (538/541) | 98.51% (726/737) | 92.91% (131/141) | 98.18% (108/110) |
+
+## app and sdk: bun test --coverage --coverage-reporter=lcov; src/ files only; files no test loads are added as uncovered (est = raw code lines x the lcov/raw ratio of loaded files)
+ 0 fail
+ 2700810 expect() calls
+Ran 762 tests across 143 files. [176.72s]
+app: loaded src files 71: 4790/5032 = 95.19%
+unloaded src files 15: raw code lines 449, est lcov lines 338 (ratio 0.75)
+  src/statements/verify.ts 79
+  src/statements/main.ts 62
+  src/bin/bot.ts 55
+  src/bin/relayer.ts 54
+  src/bot/types.ts 42
+  src/statements/config.ts 37
+  src/venues/types.ts 33
+  src/bot/enclaveClient.ts 24
+  src/bin/mcp.ts 18
+  src/bot/tg.ts 14
+  src/bin/statements.ts 11
+  src/bin/enclave.ts 10
+  src/mandate/index.ts 4
+  src/bin/usage.ts 3
+  src/bin/verify-statement.ts 3
+with unloaded (est): 4790/5370 = 89.20%;  with unloaded (raw): 4790/5481 = 87.39%
+TOTALS 4790 5032 338 449
+ 0 fail
+ 46398 expect() calls
+Ran 82 tests across 15 files. [1198.00ms]
+sdk: loaded src files 14: 396/407 = 97.30%
+unloaded src files 2: raw code lines 19, est lcov lines 14 (ratio 0.71)
+  src/brand.ts 16
+  src/hash.ts 3
+with unloaded (est): 396/421 = 94.06%;  with unloaded (raw): 396/426 = 92.96%
+TOTALS 396 407 14 19
+
+combined (est): (538+4790+396)/(541+5370+421) = 5724/6332 = 90.40% -> rubric band >=85%: 1.2
+combined (loaded files only): 5724/5980 = 95.72% (not used; see the independent check C1 of e670266)

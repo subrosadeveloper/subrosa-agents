@@ -1,0 +1,17 @@
+# mutation on 86bceb1: python3 -I contracts/mutation/mutate.py <scratch copy> src/AgentRegistry.sol,src/prices/PythPriceSource.sol,src/AgentVault.sol,src/AgentVaultFactory.sol 80 (seed 7)
+# killed 68, survived 6, build-failed 6; score = killed/(killed+survived) = 68/74 = 91.9%
+mutants 80 compiled 74 killed 68 (compiled only) did-not-compile 6 score 91.9% of compiled
+survivors:
+src/AgentVault.sol:206: uint64 from = cur - last >= SLOTS ? cur + 1 - SLOTS : last + 1; -> uint64 from = cur - last >= SLOTS ? cur - 1 - SLOTS : last + 1;
+src/AgentVault.sol:145: if (tokenIn == tokenOut) revert SameToken(); -> if (false) revert SameToken();
+src/AgentVaultFactory.sol:153: assembly ("memory-safe") { -> assembly ("memory+safe") {
+src/prices/PythPriceSource.sol:33: if (address(pyth_) == address(0) || tokens.length != feeds.length || tokens.length == 0) revert BadConfig(); -> if (address(pyth_) == address(0) && tokens.length != feeds.length || tokens.length == 0) revert BadConfig();
+src/AgentVault.sol:64: if (_lock != 1) revert Reentered(); -> if (false) revert Reentered();
+src/AgentVault.sol:151: if (minOut == 0) revert Slippage(); -> if (false) revert Slippage();
+did not compile (not counted as killed):
+src/AgentVault.sol:222: for (uint64 b = from; b <= last; ++b) { -> for (uint64 b = from; b <= last; +-b) {
+src/AgentVaultFactory.sol:131: keccak256(abi.encode(BIND_TYPEHASH, vault, hlAccount, registrar, nonces[owner]++, deadline)), -> keccak256(abi.encode(BIND_TYPEHASH, vault, hlAccount, registrar, nonces[owner]+-, deadline)),
+src/AgentVaultFactory.sol:96: keccak256(abi.encode(WITHDRAW_TYPEHASH, vault, token, to, amount, nonces[owner]++, deadline)), -> keccak256(abi.encode(WITHDRAW_TYPEHASH, vault, token, to, amount, nonces[owner]+-, deadline)),
+src/AgentVault.sol:207: for (uint64 b = from; b <= cur; ++b) { -> for (uint64 b = from; b <= cur; +-b) {
+src/AgentVaultFactory.sol:105: _check(owner, keccak256(abi.encode(REVOKE_TYPEHASH, vault, nonces[owner]++, deadline)), deadline, sig); -> _check(owner, keccak256(abi.encode(REVOKE_TYPEHASH, vault, nonces[owner]+-, deadline)), deadline, sig);
+src/prices/PythPriceSource.sol:35: for (uint256 i; i < tokens.length; ++i) { -> for (uint256 i; i < tokens.length; +-i) {
