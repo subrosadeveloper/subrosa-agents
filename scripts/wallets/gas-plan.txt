@@ -2,13 +2,14 @@
 # Gas on Elysium is paid in HYPE. One line per cost:  role|count|label|fallback gas|what it is
 # label: the start of a Step cell in the fork run report (docs/fork-run/fork-run-<date>.md, table | Step | Tx | Gas |).
 #   A label ending in * sums every row that starts with it; otherwise the first matching row is used.
-#   A label starting with "est:" is not in the fork run: the fallback gas is an estimate and the pack says so.
+#   A label starting with "est:" is not in the fork run: the fallback gas is an estimate and the pack says so. Rows marked
+#   "(rehearsal)" carry the gas measured in the mainnet-fork rehearsal of 2026-11-27 rather than a guess.
 # fallback gas: the Elysium fork run's own number on 2026-11-27, used only when the report is not found (the pack says which).
 # The relayer rows are its planned use; make-pack.sh funds it for at least one full day at its daily ceilings
 # (RELAYER_GAS_PER_DAY_M + RELAYER_ALLOWANCE_GAS_PER_DAY_M in app/env/relayer.env.example, --relayer-days N).
 deployer|1|deploy.sh (repo script, whole contract set)|8278848|deploy.sh, every contract (once)
-deployer|1|Safe batch: queueAsset USDC|92194|apply-listings.sh, the USDC apply after the delay (queueAsset gas as the proxy: the fork run does not log apply gas)
-safe-signer-1|1|est: Safe 1.4.1 createProxyWithNonce, 3 owners|300000|create the 2-of-3 Safe
+deployer|1|est: applyAsset USDC (rehearsal)|46730|apply-listings.sh, the USDC apply after the delay
+safe-signer-1|1|est: Safe 1.4.1 createProxyWithNonce, 3 owners (rehearsal)|305799|create the 2-of-3 Safe
 safe-signer-1|1|Safe batch:*|207002|execute the listing queue batch (queueAsset USDC, openBook)
 safe-signer-1|8|est: Safe execTransaction overhead|100000|signature checks and MultiSend wrapper, per Safe transaction
 safe-signer-1|1|Safe delists USDC (instant)|29960|emergency: delist the listed asset
@@ -18,7 +19,8 @@ safe-signer-1|1|Safe queues new payees|116732|change payees
 safe-signer-2|1|Safe delists USDC (instant)|29960|reserve: execute the emergency delist if signer 1 is away
 safe-signer-2|2|est: Safe execTransaction overhead|100000|per Safe transaction
 relayer|100|relayed open (POST /v1/relay kind open)|263826|openBySig, first 100 users
-relayer|200|relayed withdraw|80633|withdrawBySig, 2 per user
+relayer|100|est: relayed partial withdraw (rehearsal)|97765|withdrawBySig that leaves a balance, to a new recipient, 1 per user
+relayer|100|est: relayed full withdraw (rehearsal)|78225|withdrawBySig of everything left, 1 per user
 relayer|100|relayed bind|78372|bindHyperCoreAccountBySig, 1 per user
 relayer|100|relayed revoke|56247|revokeBySig, 1 per user
 ops|20|est: plain HYPE transfer|21000|top-ups to the relayer and reporter

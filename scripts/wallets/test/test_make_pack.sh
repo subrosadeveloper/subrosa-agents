@@ -108,8 +108,9 @@ for n in "$(id -un)" "$(git config --get user.name || true)"; do
 done
 ok "no password and no 32-byte hex value in stdout, stderr, $(ls "$OUT" | wc -l | tr -d ' ') pack files or the PDF; no names"
 
-# Gas table: deployer = 1 x 10,000,000 + 1 x 100,000 = 10,100,000 gas -> 0.0101 HYPE at 1 gwei, margin 1.
-grep -qE '^\| deployer \| 0x[0-9a-fA-F]{40} \| .* \| 10100000 \| 0\.0101 \|$' "$OUT/wallets.md" || fail "deployer gas row: $(grep '^| deployer' "$OUT/wallets.md")"
+# Gas table: deployer = 1 x 10,000,000 + 1 x 46,730 (applyAsset, measured in the rehearsal) = 10,046,730 gas -> 0.0101 HYPE
+# at 1 gwei, margin 1.
+grep -qE '^\| deployer \| 0x[0-9a-fA-F]{40} \| .* \| 10046730 \| 0\.0101 \|$' "$OUT/wallets.md" || fail "deployer gas row: $(grep '^| deployer' "$OUT/wallets.md")"
 grep -qE '^\| treasury \| 0x[0-9a-fA-F]{40} \| .* \| 0 \| 0 \|$' "$OUT/wallets.md" || fail "treasury should need 0"
 grep -qE '^\| reporter \| printed by the enclave at first start \| .* \| 9217530 \| 0\.0093 \|$' "$OUT/wallets.md" \
   || fail "reporter row: $(grep '^| reporter' "$OUT/wallets.md")"
