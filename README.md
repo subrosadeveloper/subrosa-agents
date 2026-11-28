@@ -115,7 +115,7 @@ nor sends; a missing source prints `unknown (why)` instead of a guess.
 and feeds from `contracts/script/listings/<chain>.json`) and prints one plain line per event: owner changes and
 waiting 2-step transfers, every timelock queue, apply and cancel, delists and relists, receipt-board reporter
 rotations, large or unusual vault outflows, price feeds stale past the listing's `maxStale`, the relayer's allowance
-ceiling (from its `/metrics`) and a change of the enclave's `/v1/health` digest. It never signs, sends or pauses
+ceiling and a low or empty relayer HYPE balance (both from its `/metrics`) and a change of the enclave's `/v1/health` digest. It never signs, sends or pauses
 anything. What each line means and who acts: [SECURITY.md](SECURITY.md) "Contacts and monitoring".
 
 - Once, from the deploy block: `bun scripts/monitor/watch.ts --chain 99801 --once --from deploy --verbose`

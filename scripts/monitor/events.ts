@@ -257,13 +257,29 @@ export function condition(st: State, key: string, open: boolean, nowIso: string,
 /** Relayer /metrics text: one alert per UTC day when allowance-paid gas reaches the ceiling (mirrors the relayer's own). */
 export function checkRelayer(st: State, metrics: string, nowSec: number): Alert[] {
   const num = (re: RegExp) => { const m = metrics.match(re); return m ? Number(m[1]) : undefined; };
+  const out = relayerGas(st, num, nowSec);
   const used = num(/^relayer_allowance_gas_used\{window="day"\}\s+([0-9.e+]+)/m);
   const cap = num(/^relayer_allowance_gas_ceiling\s+([0-9.e+]+)/m);
-  if (used === undefined || cap === undefined || cap <= 0) return [];
+  if (used === undefined || cap === undefined || cap <= 0) return out;
   const day = iso(nowSec).slice(0, 10);
-  if (used < cap || st.relayerCeilingDay === day) return [];
+  if (used < cap || st.relayerCeilingDay === day) return out;
   st.relayerCeilingDay = day;
-  return [{ key: `relayer-ceiling:${day}`, severity: "ACT", text: `Relayer allowance ceiling reached: ${used} of ${cap} gas today. Exits past it use the shared pool, then users are told to send their signed exit themselves, until 00:00 UTC. Check for one actor filling it (runbook relayer.md); nothing is paused` }];
+  return [...out, { key: `relayer-ceiling:${day}`, severity: "ACT", text: `Relayer allowance ceiling reached: ${used} of ${cap} gas today. Exits past it use the shared pool, then users are told to send their signed exit themselves, until 00:00 UTC. Check for one actor filling it (runbook relayer.md); nothing is paused` }];
+}
+
+/** Relayer HYPE balance from its own /metrics gauges: one ACT line when the balance is empty or the relayer marks its
+ *  runway low (under 7 days), one all-clear when it recovers. Alerts only: the watcher never sends funds. A relayer
+ *  out of gas never blocks an exit (owners can send their signed exit themselves); it only stops the free relay. */
+function relayerGas(st: State, num: (re: RegExp) => number | undefined, nowSec: number): Alert[] {
+  const bal = num(/^relayer_balance_hype\s+([0-9.e+-]+)/m);
+  if (bal === undefined) return [];
+  const low = bal <= 0 || num(/^relayer_runway_low\s+([0-9.e+-]+)/m) === 1;
+  const days = num(/^relayer_runway_days\s+([0-9.e+-]+)/m);
+  const topUp = num(/^relayer_topup_hype\s+([0-9.e+-]+)/m);
+  const left = `${bal} HYPE${days === undefined ? "" : `, about ${days.toFixed(1)} days`}`;
+  return condition(st, "relayer-gas-low", low, iso(nowSec),
+    `Relayer HYPE balance low: ${left}. Top up the relayer wallet with HYPE${topUp ? ` (about ${topUp} HYPE gives 30 days)` : ""}; until then users send their signed exit themselves`,
+    `Relayer HYPE balance recovered: ${left}`);
 }
 
 /** Enclave /v1/health: the version and compose hash form the digest; any change is reported once. */

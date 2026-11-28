@@ -194,6 +194,7 @@ contract, the steps to reproduce and the impact. We will acknowledge the report 
 | The owner Safe's module, guard or fallback handler | `EnabledModule`, `ExecutionFromModuleSuccess`, `ChangedGuard`, `ChangedFallbackHandler` (a handler other than none or the 1.4.1 one) on the registry and router owner, and `getModulesPaginated` / `getStorageAt` read each pass (a state that was already there is seen too) | ACT (`DisabledModule`, a guard removed or a known handler: NOTE) |
 | The owner Safe's signers | `AddedOwner`, `RemovedOwner`, `ChangedThreshold` | ACT |
 | Relayer allowance ceiling reached | relayer `/metrics` (`relayer_allowance_gas_used`, `relayer_allowance_gas_ceiling`), once per UTC day | ACT |
+| Relayer HYPE balance low or empty | relayer `/metrics` (`relayer_balance_hype`, `relayer_runway_low`, `relayer_runway_days`, `relayer_topup_hype`), one line when it starts and one when it recovers | ACT |
 | Enclave digest changed | enclave `/v1/health` (version and compose hash) | ACT |
 
 - Stale inputs: a price the registry refuses is a note, never a pause. The registry already refuses new risk on a
@@ -202,5 +203,6 @@ contract, the steps to reproduce and the impact. We will acknowledge the report 
   release until the watcher reads it.
 - Who acts: the Safe signers. Owner changes, timelock queues and reporter rotations follow
   [RUNBOOK-TIMELOCK.md](RUNBOOK-TIMELOCK.md) (an unplanned queue is removed or cancelled by the Safe; removals are
-  instant). Relayer ceiling lines follow the relayer runbook. A large outflow is an owner's right; the team checks
+  instant). Relayer ceiling and relayer balance lines follow the relayer runbook (a low balance is topped up with
+  HYPE by the owner; the watcher never sends funds). A large outflow is an owner's right; the team checks
   it matches a known user and never touches the vault.
