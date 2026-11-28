@@ -85,7 +85,7 @@ if [ "$MODE" = "self" ] || [ "$TOPUP" = 1 ]; then
     wallet_args "$WALLET"; SEND_ARGS="$WALLET_ARGS"
   fi
 fi
-case "$RELAYER" in ''|https://*|http://127.0.0.1:*|http://localhost:*) ;; *) die "--relayer must be an https URL" ;; esac
+case "$RELAYER" in ""|https://*) ;; *) is_local_rpc "$RELAYER" || die "--relayer must be an https URL" ;; esac
 
 mkdir -p "$OUT/$CHAIN/state"
 RUN_TS="$(date -u +%Y%m%dT%H%M%SZ)"
