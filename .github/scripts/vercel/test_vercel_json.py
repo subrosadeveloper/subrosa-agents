@@ -3,7 +3,7 @@
 
 Vercel runs ignoreCommand in the project's root directory: exit 1 means build, exit 0 means skip.
 Proved for each project:
-  - pinned commands (web: Bun from package.json "packageManager" through npx; site: npm ci --ignore-scripts);
+  - pinned commands (web: Vercel's Bun with the frozen lockfile; site: npm ci --ignore-scripts);
   - web sends X-Robots-Tag: noindex, nofollow on every path (pre-launch; it comes off at launch);
   - no change under the root or its extra paths: skip (exit 0);
   - a change under the root, or under each extra path: build (exit 1);
@@ -113,8 +113,8 @@ def main():
         bun = json.load(f)["packageManager"].split("@", 1)[1]
     web, site = load("web/vercel.json"), load("site/vercel.json")
 
-    check(f"npx -y bun@{bun} install --frozen-lockfile" in web.get("installCommand", ""), f"web: install pins bun@{bun}")
-    check(web.get("buildCommand", "").startswith(f"npx -y bun@{bun} run build"), f"web: build pins bun@{bun}")
+    check(web.get("installCommand", "").startswith("bun install --frozen-lockfile"), "web: install uses Vercel's Bun with the frozen lockfile (npx is not on Vercel's Bun image: exit 127, 2026-11-28)")
+    check(web.get("buildCommand", "") == "bun run build", "web: build runs bun run build")
     check(web.get("outputDirectory") == "dist", "web: output is dist")
     check(any(r.get("destination") == "/index.html" for r in web.get("rewrites", [])), "web: client routes rewrite to index.html")
     robots = [h for blk in web.get("headers", []) if blk.get("source") == "/(.*)" for h in blk.get("headers", [])
