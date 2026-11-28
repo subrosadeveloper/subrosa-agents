@@ -5,7 +5,7 @@
 //     and enforces a hard lifetime (default 15 min) because anvil has no lifetime flag of its own.
 // Never uses pkill or a pattern kill.
 import { spawn } from "node:child_process";
-import os from "node:os";
+import { foundryBin } from "./foundry-bin";
 
 export interface AnvilProc { pid: number; kill(): void }
 
@@ -33,7 +33,7 @@ function hook() {
 /** Spawns anvil with the given args. Resolves once the PID is known (the chain may still be booting). */
 export async function spawnAnvil(args: string[], opts: { maxLifetimeSec?: number } = {}): Promise<AnvilProc> {
   hook();
-  const bin = process.env.ANVIL_BIN || `${os.homedir()}/.foundry/bin/anvil`;
+  const bin = foundryBin("anvil");
   const life = String(opts.maxLifetimeSec ?? 900);
   const sh = spawn("/bin/sh", ["-c", WATCHDOG, "anvil-watchdog", String(process.pid), life, bin, ...args], { stdio: ["ignore", "pipe", "ignore"] });
   const pid = await new Promise<number>((res, rej) => {

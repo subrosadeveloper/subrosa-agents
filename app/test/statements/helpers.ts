@@ -3,6 +3,7 @@
 // and are never printed. Admin transactions use anvil's unlocked default account (no key handled here).
 import { setDefaultTimeout } from "bun:test";
 import { spawnAnvil } from "../../../test-support/spawn-anvil";
+import { foundryBin } from "../../../test-support/foundry-bin";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
@@ -23,7 +24,7 @@ import { StatementsJob, type JobDeps } from "../../src/statements/job";
 import type { Hex } from "../../src/statements/types";
 
 setDefaultTimeout(120_000);
-export const ANVIL = join(homedir(), ".foundry/bin/anvil");
+export const ANVIL = foundryBin("anvil");
 export const ADMIN = "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266" as Hex; // public anvil account 0
 export const REPO = join(import.meta.dir, "../../..");
 export const TEST_HOME = join(homedir(), ".subrosa/statements-test");

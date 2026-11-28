@@ -3,9 +3,9 @@
 // venue account by sig, revoke by sig, withdraw by sig: each relayed over HTTP, mined, and the vault state checked.
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
+import { foundryBin } from "../../../test-support/foundry-bin";
 import { createWalletClient, getAddress, http, type Address, type Hex } from "viem";
 import { factoryFor } from "../../src/relayer/env";
 import { art, listToken, CONTRACTS, GENERATED_JSON, fund, newHotWallet, newOwner, policy, post, relayer, salt, settle, signOpen, signRevoke, signBind, signWithdraw, startAnvil, type Chain, type HotWallet, type Stack } from "./helpers";
@@ -20,7 +20,7 @@ beforeAll(async () => {
   tmp = fs.mkdtempSync(path.join(CONTRACTS, "cache/deploy/relayer-e2e-"));
   fs.writeFileSync(path.join(tmp, "prev.json"), "{}");
   fs.copyFileSync(path.join(CONTRACTS, "script/config/31337.json"), path.join(tmp, "config.json"));
-  const run = spawnSync(`${os.homedir()}/.foundry/bin/forge`, ["script", "script/Deploy.s.sol:Deploy", "--rpc-url", ch.rpc, "--unlocked", "--sender", ch.deployer, "--broadcast", "--slow"], {
+  const run = spawnSync(foundryBin("forge"), ["script", "script/Deploy.s.sol:Deploy", "--rpc-url", ch.rpc, "--unlocked", "--sender", ch.deployer, "--broadcast", "--slow"], {
     cwd: CONTRACTS, encoding: "utf8",
     env: { ...process.env, SUBROSA_CONFIG: path.join(tmp, "config.json"), SUBROSA_PREV: path.join(tmp, "prev.json"), SUBROSA_OUT: path.join(tmp, "out.json"), SUBROSA_COMMIT: "e2e" },
   });
