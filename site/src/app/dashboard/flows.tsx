@@ -76,7 +76,7 @@ export function KeysFlow({ live, note }: { live: AppState; note: Note }) {
   return <>
     <p className="modal-kicker">AGENT KEY</p>
     <h2>Trade-only agent</h2>
-    <p>The key can place, cancel and modify orders and set leverage on Hyperliquid perps and HIP-3 markets. It cannot withdraw or send funds; HyperCore enforces that. Each key lasts {brand.agentKeyDays.hyperliquid} days and has a fresh address every time.</p>
+    <p>The key can: Place and cancel orders on Hyperliquid perps and HIP-3 markets, and set leverage. The key cannot: Withdraw or send funds out of your account, or approve other keys; HyperCore enforces that. Each key lasts {brand.agentKeyDays.hyperliquid} days and has a fresh address every time.</p>
     {(live.service === 'full' || live.service === 'busy') && <p className="form-error" role="status">{SERVICE_COPY[live.service]}</p>}
     <div className="modal-stat"><span>Hyperliquid</span><b>{key && key.expiresAtMs !== null && key.status !== 'pending' ? `${isoDate(key.expiresAtMs)} · ${timeLeft(key.expiresAtMs, live.nowMs)}` : 'No key approved yet'}</b></div>
     {renew || !active ? <button className="primary-agent" onClick={approve}>{renew ? 'Approve a new key' : 'Approve key'}</button> : <p>A key is active. Approve a new one after it expires.</p>}

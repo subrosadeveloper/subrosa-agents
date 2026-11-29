@@ -48,6 +48,8 @@ step web-vitest     web       bunx vitest run
 # the landing site: frozen lockfile, no install scripts, static export (a neutral local origin; set the real one to deploy)
 step site-deps      .         /bin/bash .github/scripts/check-site-deps.sh
 step site-build     site      sh -c 'npm ci --ignore-scripts --no-audit --no-fund && NEXT_TELEMETRY_DISABLED=1 NEXT_PUBLIC_SITE_URL=http://localhost:3000 npm run build'
+# the dashboard wiring and data-rule tests (vitest) and the roadmap test (bun)
+step site-test      site      npm test
 # SA-EXCEPTIONS: each inline slither-disable in contracts/src has its reason row in SECURITY.md
 step slither-exceptions . /bin/bash .github/scripts/check-slither-exceptions.sh
 step slither        contracts slither . --filter-paths "test/|src/mocks/|script/" --fail-high
