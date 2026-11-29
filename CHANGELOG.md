@@ -5,6 +5,11 @@ Format: a section per milestone, newest first.
 
 ## Unreleased
 
+### Router grace window
+- `SubscriptionRouter` queued plan and payee changes now expire like the registry's: `applyPlan` and `applyPayees`
+  work from the eta until eta + `GRACE` (14 days) and revert `Expired()` after that; an expired change can be queued
+  again (`contracts/test/RouterGrace.t.sol`; the router invariant model forbids an apply after the window).
+
 ### Security folder
 - New top-level `security/`: `THREAT-MODEL.md` (assets, actors, trust boundaries, each threat with its mitigation and
   test), `INCIDENT-RUNBOOK.md` (pause through the Safe, reopen through the timelock, relayer stop, enclave kill switch,

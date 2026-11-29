@@ -26,6 +26,8 @@ block an owner's exit (section 6).
 | Ownership (Owned2Step) | no delay; two steps | the new owner must accept |
 
 A change to the registry delay waits out the CURRENT delay, in both directions.
+Every queued registry and router change can be applied only from its eta until eta + `GRACE` (14 days, both
+contracts); after that the apply reverts `Expired()` and the change must be queued again (a fresh delay).
 
 ## 2. The procedure every delayed action follows
 
