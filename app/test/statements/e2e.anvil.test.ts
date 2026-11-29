@@ -55,7 +55,7 @@ describe("R11 statements --once on anvil, verified by the holder CLI", () => {
     const other = await devReporter();
     try {
       const r = await sh([BUN, "run", "statements", "--once"], { ...env, STATEMENTS_DATA_DIR: other.dir });
-      expect(r.code).toBe(1);
+      expect(r.code).toBe(78);
       expect(r.err).toContain("refusing to start: reporter does not match the book's reporter on chain");
     } finally { other.cleanup(); }
   });

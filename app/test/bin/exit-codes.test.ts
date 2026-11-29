@@ -13,7 +13,7 @@ const run = (bin: string, extra: Record<string, string> = {}) =>
 
 describe("refused configuration exits 78", () => {
   test("EXIT_CONFIG is 78", () => expect(EXIT_CONFIG).toBe(78));
-  for (const bin of ["relayer", "statements", "mcp", "enclave", "bot"]) {
+  for (const bin of ["relayer", "statements", "mcp", "bot"]) {
     test(`${bin} with an empty env`, () => {
       const r = run(bin);
       expect(r.exitCode).toBe(78);

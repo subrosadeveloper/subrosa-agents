@@ -11,7 +11,7 @@ describe("mcp main", () => {
     const key = "0x" + Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("hex");
     const p = Bun.spawn([process.execPath, MAIN], { env: clean({ MCP_PUBLIC: "1", MCP_HTTP_PORT: String(await portIn(48450, 48499)), AGENT_PRIVATE_KEY: key }), stdout: "pipe", stderr: "pipe" });
     const [code, out, err] = await Promise.all([p.exited, new Response(p.stdout).text(), new Response(p.stderr).text()]);
-    expect(code).toBe(1);
+    expect(code).toBe(78);
     expect(err).toContain("refusing to start: AGENT_PRIVATE_KEY");
     expect(out + err).not.toContain(key);
     expect(out + err).not.toContain(key.slice(2, 20));
@@ -19,7 +19,7 @@ describe("mcp main", () => {
 
   test("refuses to start without MCP_PUBLIC=1", async () => {
     const p = Bun.spawn([process.execPath, MAIN], { env: clean({}), stdout: "pipe", stderr: "pipe" });
-    expect(await p.exited).toBe(1);
+    expect(await p.exited).toBe(78);
     expect(await new Response(p.stderr).text()).toContain("MCP_PUBLIC");
   });
 
