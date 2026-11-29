@@ -3,7 +3,7 @@
 {"tag": "update-NN", "target": "<public sha>", "title": "...", "body": "...", "posters": ["update-NN.png", "update-NN-wide.png"]}
 Posters are read only from POSTERS_DIR and must be named update-NN(-wide).png. The fine-grained token (public repo,
 Contents read/write) is GH_TOKEN in the root-only env file. Prints the release URL. No arguments."""
-import json, os, re, sys, urllib.parse, urllib.request
+import json, os, re, stat, sys, urllib.parse, urllib.request
 os.umask(0o022)
 if len(sys.argv) > 1:
     sys.exit("usage: subrosa-release-ghrelease < request.json")
@@ -47,9 +47,20 @@ for n in names:
     if n in have:
         continue
     p = os.path.join(posters, n)
-    if not os.path.isfile(p):
-        sys.exit(f"poster missing: {p}")
-    code, a = call("POST", f"{up}/repos/{repo}/releases/{rel['id']}/assets?name={urllib.parse.quote(n)}", open(p, "rb").read(), "image/png")
+    # POSTERS_DIR belongs to the release user: open without following a link, plain files only, PNG bytes only, so a
+    # planted link or copy can never turn a root-only file (this wrapper's env) into a public release asset.
+    try:
+        fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0))
+    except OSError as x:
+        sys.exit(f"refused: poster {p} missing or a link ({x.strerror})")
+    with os.fdopen(fd, "rb") as fh:
+        st = os.fstat(fh.fileno())
+        if not stat.S_ISREG(st.st_mode) or st.st_size > 20 * 1024 * 1024:
+            sys.exit(f"refused: poster {p} is not a plain file under 20 MB")
+        data = fh.read()
+    if not data.startswith(b"\x89PNG\r\n\x1a\n"):
+        sys.exit(f"refused: poster {p} is not a PNG")
+    code, a = call("POST", f"{up}/repos/{repo}/releases/{rel['id']}/assets?name={urllib.parse.quote(n)}", data, "image/png")
     if code not in (200, 201):
         sys.exit(f"GitHub upload {n} {code}: {a.get('message', '')[:200]}")
     have[n] = a

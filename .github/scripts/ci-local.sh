@@ -59,6 +59,9 @@ step sync-test      .         python3 -I .github/scripts/sync/test_sync_public.p
 step token-ca-test  .         python3 -I app/scripts/token-ca/test/test_token_ca.py
 # one name per service: sudoers, subrosa-deploy and subrosa-restart name only unit files in the repo
 step service-names  .         python3 -I app/hosting/test_service_names.py
+# the release runner's rules and its GitHub Release root wrapper (posters: plain PNG files only, never a link)
+step release-test   .         python3 -I app/scripts/release/test_release.py
+step release-wrap   .         python3 -I app/scripts/release/test_wrappers.py
 step invariants-rows .        /bin/bash .github/scripts/check-invariants-rows.sh
 step monitor-test   app/scripts/monitor /opt/homebrew/bin/bun test
 step hygiene       .         python3 -I .github/scripts/check-hygiene.py
