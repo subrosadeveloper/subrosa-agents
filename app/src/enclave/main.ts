@@ -1,4 +1,5 @@
 // Enclave service entry point: `bun run enclave`. Config is validated before anything else (R11, R12).
+import { proposerFromEnv } from "../mandate/proposer";
 import { bindKeyRole, keyRole } from "./keyroles";
 import { brand } from "../../../sdk/src/brands/active";
 import { processEnv } from "../config";
@@ -45,7 +46,9 @@ export async function start(env: Record<string, string | undefined> = processEnv
     throw new Error(`no adapter for ${venue}`);
   };
   const prices = enclaveFeeds(env, net, log, clock); // todo 19: the runner's only price input
-  const runner = await Runner.open({ vault, log, sealer, kill, config: engineConfig(), adapters, network: net, feeds: prices.feeds,
+  // row 66: the model path is on by default; its key stays in this container's env (proposer.ts reads it, nothing logs it)
+  const proposer = proposerFromEnv(env) ?? undefined;
+  const runner = await Runner.open({ vault, log, sealer, kill, config: engineConfig(), adapters, network: net, feeds: prices.feeds, proposer,
     logLine: (s) => console.log(s) });
   bindRunner(runner);
   bindReplay(log, runner.seedKeyForReplay);

@@ -4,12 +4,13 @@
 // switch, read failures and clock skew; only an expired key (which cannot sign) stops them, and status reports it.
 import { nyTime } from "../../../sdk/src/calendar";
 import { heldOn, posKey, type BookState, type Intent } from "../../../sdk/src/policy";
-import { compile, settleRule, type Obligation, type Rule, type RuleState } from "../mandate/rules";
+import { compile, settleRule, type MarketView, type Obligation, type Rule, type RuleState } from "../mandate/rules";
 import type { Mandate } from "../mandate/parse";
 import { VENUE_MARKETS, heldStockExposure, routeOf, venueMarketId, type Network, type PerpVenue } from "../mandate/markets";
 import { weekOf } from "../mandate/time";
 import type { VenueAdapter, VenueOrder } from "../venues/types";
 import { HlApiKeeper, IntentNonces, type KeeperBackend } from "../venues/keeper";
+import { PROVIDER_UNSET, redact, sanitize, type EnabledProposer, type Proposer } from "../mandate/proposer";
 import { sha256Hex, utcDay } from "./canon";
 import { childrenFor, decide, seedCommit, sliceSeed, venueLegs, type EngineConfig, type Gates } from "./engine";
 import type { ReplayLog } from "./replay";
@@ -133,6 +134,9 @@ export interface RunnerOpts {
   adapters: AdapterFactory; feeds?: Feeds; network: Network;
   /** Rows 46/48/61: the keeper backend every child goes through. Unset: backend 1, the direct Hyperliquid API (W1). */
   keeper?: KeeperBackend;
+  /** Row 66 (Backend B:17-19): "mandate -> LLM proposes Intent -> policy.dispose()". Its suggestions take the same path
+   *  as template intents (price gate, decide/dispose, slicer). Unset: no model path (tests, tools); the enclave sets it. */
+  proposer?: Proposer | EnabledProposer;
   ioTimeoutMs?: number; childTif?: VenueOrder["tif"]; persist?: boolean;
   /** Called for every log line the runner would print. Never receives key material. */
   logLine?: (s: string) => void;
@@ -155,6 +159,7 @@ export class Runner {
   private rules = new Map<string, Rule[]>();
   private adapters = new Map<string, VenueAdapter>();
   private nonces: IntentNonces | null = null;
+  private llmUnsetSaid = false;
   private seedKey: Uint8Array | null = null;
   private writer!: RecordWriter<Core>;
   private bookWriter!: RecordWriter<Book>;
@@ -588,6 +593,21 @@ export class Runner {
         own: this.ownView(m),
         // r3-r3_runner_policy-02: venues not read this tick; a hedge rule makes no decision from their stale book
         stale: unread };
+      /** One path for template and model intents: closes level-triggered, new risk behind the price gate, then
+       *  decideOne (policy dispose, slicer). Returns whether the intent was accepted. */
+      const routeIntent = async (intent: Intent, rule?: string): Promise<boolean> => {
+        if (intent.reduceOnly) { await this.closeOnce(m, intent, nowMs, cfgHash, seed, g, res, rule); return true; }
+        // RC5 (r1-prices-03): the price gate and the decision run before the rule's state is committed
+        const refused = owed.has(posKey(intent.venue, intent.market)) ? "closing a replaced mandate's position"
+          : (feed.refuseNewRisk?.(intent.venue as AgentVenue, intent.market, prices[intent.market]) ?? null);
+        if (refused) {
+          res.intents++; res.reject++;
+          await this.o.log.append({ nowMs, masterId: m.masterId, kind: "event", inputs: null, decision: null, children: [],
+            venueResults: [{ venue: intent.venue, market: intent.market, side: intent.side, refused: owed.has(posKey(intent.venue, intent.market)) ? refused : `price: ${refused}` }] });
+          return false;
+        }
+        return this.decideOne(m, intent, nowMs, cfgHash, seed, g, res, rule);
+      };
       for (const r of this.ruleSet(m)) {
         const prev = m.ruleState[r.id] ?? r.initial();
         const out = r.evaluate(view, prev);
@@ -597,19 +617,7 @@ export class Runner {
           await this.o.log.append({ nowMs, masterId: m.masterId, kind: "event", inputs: null, decision: null, children: [], venueResults: [{ rule: r.id, holdings: "unknown", venues: out.unknown }] });
         }
         const accepted: boolean[] = [];
-        for (const intent of out.intents) {
-          if (intent.reduceOnly) { accepted.push(true); await this.closeOnce(m, intent, nowMs, cfgHash, seed, g, res, r.id); continue; }
-          // RC5 (r1-prices-03): the price gate and the decision run before the rule's state is committed
-          const refused = owed.has(posKey(intent.venue, intent.market)) ? "closing a replaced mandate's position"
-            : (feed.refuseNewRisk?.(intent.venue as AgentVenue, intent.market, prices[intent.market]) ?? null);
-          if (refused) {
-            res.intents++; res.reject++; accepted.push(false);
-            await this.o.log.append({ nowMs, masterId: m.masterId, kind: "event", inputs: null, decision: null, children: [],
-              venueResults: [{ venue: intent.venue, market: intent.market, side: intent.side, refused: owed.has(posKey(intent.venue, intent.market)) ? refused : `price: ${refused}` }] });
-            continue;
-          }
-          accepted.push(await this.decideOne(m, intent, nowMs, cfgHash, seed, g, res, r.id));
-        }
+        for (const intent of out.intents) accepted.push(await routeIntent(intent, r.id));
         const next = settleRule(r, prev, out, accepted);
         m.ruleState = { ...m.ruleState, [r.id]: next };
         if (next.gaveUp === true && prev.gaveUp !== true) {
@@ -618,9 +626,31 @@ export class Runner {
           await this.o.log.append({ nowMs, masterId: m.masterId, kind: "event", inputs: null, decision: null, children: [], venueResults: [{ rule: r.id, hedge: "gave_up" }] });
         }
       }
+      await this.proposeWithModel(m, view, routeIntent, nowMs);
     }
     // reduce-only now; new risk only after every master's closes (phase 3)
     await this.sendDue(m, nowMs, res, "reduce-only");
+  }
+
+  /** Row 66: the model's suggestions for this master, from the redacted view only, each through routeIntent (the same
+   *  gate as a template's). A model that fails, hangs or answers junk proposes nothing; templates and closes go on. */
+  private async proposeWithModel(m: MasterState, view: MarketView, routeIntent: (i: Intent) => Promise<boolean>, nowMs: number): Promise<void> {
+    const p = this.o.proposer;
+    if (!p || !m.mandate) return;
+    if ((p as EnabledProposer).ready === false) {
+      if (!this.llmUnsetSaid) { this.llmUnsetSaid = true; this.say(`${PROVIDER_UNSET}: the model path is on and proposes nothing until a provider is set`); }
+      return;
+    }
+    const ok: Intent[] = [];
+    let malformed = 0, failed: string | null = null;
+    try {
+      const raw: unknown = await withTimeout(p.propose(redact(m.mandate, view)), this.o.ioTimeoutMs ?? 10_000);
+      if (!Array.isArray(raw)) malformed++;
+      for (const x of Array.isArray(raw) ? raw : []) { const i = sanitize(x); if (i) ok.push(i); else malformed++; }
+    } catch (e) { failed = errCode(e); }
+    await this.o.log.append({ nowMs, masterId: m.masterId, kind: "event", inputs: null, decision: null, children: [],
+      venueResults: [{ llm: p.name, proposed: ok.length, malformed, ...(failed ? { failed } : {}) }] });
+    for (const i of ok) await routeIntent(i);
   }
 
   /** A reduce-only close, level-triggered by its rule: skipped while an earlier close for the same venue and market is

@@ -1,29 +1,58 @@
-// Optional model proposer. "The model inside the enclave can suggest anything; this deterministic gate decides what
-// is sent to a venue." A proposer only ever sees a redacted, rounded view, and its output goes through the same
-// dispose() call as template intents. Off by default; no model SDK is bundled here.
+// The LLM mandate path (Backend B:17-19, row 66): "mandate -> LLM proposes Intent -> policy.dispose() (deterministic)".
+// "The model inside the enclave can suggest anything; this deterministic gate decides what is sent to a venue." A
+// proposer only ever sees a redacted, rounded view, and its output goes through the same dispose() call as template
+// intents (the runner's decideOne). On by default (LLM_PROPOSER unset or "on"; "off" turns it off).
+// Provider-agnostic: a proposer wraps any ModelClient from MODEL_PROVIDERS, picked by LLM_PROVIDER, with its key in
+// LLM_API_KEY. Keys live only in the trading enclave's env (sealed by dstack), are read only here and never logged.
+// No provider is chosen in this build (owner's call): MODEL_PROVIDERS is empty, so with LLM_PROVIDER unset the path is
+// on but proposes nothing, and the runner logs `llm_provider_unset` once.
 import { dispose, type BookState, type Decision, type Intent, type PolicyConfig, type Side, type VenueId } from "../../../sdk/src/policy";
 import type { Mandate } from "./parse";
 import type { MarketView } from "./rules";
 
 export interface Proposer { name: string; propose(ctx: { mandate: Mandate; view: MarketView }): Promise<Intent[]> }
-export interface EnabledProposer extends Proposer { spendCapUsd: number }
+export interface EnabledProposer extends Proposer {
+  spendCapUsd: number;
+  /** False while no provider is set: the path runs, asks nothing and proposes nothing. */
+  ready: boolean;
+}
 
-/** Known proposers and the env var holding each one's key. */
-export const PROPOSER_KEYS: Record<string, string> = { anthropic: "ANTHROPIC_API_KEY" };
+/** A model provider, whatever its wire format: given the redacted context as JSON text, returns the model's JSON text
+ *  (an array of Intent-shaped objects). The key is closed over by `make` and never exposed. */
+export interface ModelClient { complete(contextJson: string, signal?: AbortSignal): Promise<string> }
+export interface ModelProvider { make(apiKey: string, model: string | undefined): ModelClient }
+/** Providers compiled into this build. Empty on purpose: the provider is the owner's choice (open question). */
+export const MODEL_PROVIDERS: Readonly<Record<string, ModelProvider>> = Object.freeze({});
 
-export function proposerFromEnv(env: Record<string, string | undefined>): EnabledProposer | null {
-  const v = env.LLM_PROPOSER;
-  if (v === undefined || v === "" || v === "off") return null;
-  if (!Object.prototype.hasOwnProperty.call(PROPOSER_KEYS, v)) throw new Error(`LLM_PROPOSER=${JSON.stringify(v)} is not a known proposer; refusing to start`);
-  const keyVar = PROPOSER_KEYS[v];
-  if (!env[keyVar]) throw new Error(`LLM_PROPOSER=${v} needs ${keyVar}; refusing to start`);
-  const cap = env.LLM_SPEND_CAP_USD;
-  if (cap === undefined || !/^\d+(\.\d+)?$/.test(cap) || !(Number(cap) > 0)) throw new Error("LLM_PROPOSER needs LLM_SPEND_CAP_USD > 0; refusing to start");
+export const PROVIDER_UNSET = "llm_provider_unset";
+
+const unsetProposer = (): EnabledProposer => ({ name: "unset", spendCapUsd: 0, ready: false, async propose() { return []; } });
+
+/** Wraps a client: the redacted context in, sanitized intents out (malformed answers propose nothing). */
+export function modelProposer(name: string, client: ModelClient, spendCapUsd: number): EnabledProposer {
   return {
-    name: v,
-    spendCapUsd: Number(cap),
-    async propose() { throw new Error(`proposer ${v}: no model client is wired in this build`); },
+    name, spendCapUsd, ready: true,
+    async propose(ctx) {
+      const text = await client.complete(JSON.stringify(ctx));
+      let raw: unknown;
+      try { raw = JSON.parse(text); } catch { return []; }
+      return Array.isArray(raw) ? (raw as Intent[]) : [];
+    },
   };
+}
+
+export function proposerFromEnv(env: Record<string, string | undefined>, providers: Readonly<Record<string, ModelProvider>> = MODEL_PROVIDERS): EnabledProposer | null {
+  const v = env.LLM_PROPOSER;
+  if (v === "off") return null;
+  if (v !== undefined && v !== "" && v !== "on") throw new Error(`LLM_PROPOSER=${JSON.stringify(v)} must be on or off; refusing to start`);
+  const prov = env.LLM_PROVIDER;
+  if (prov === undefined || prov === "") return unsetProposer();
+  if (!Object.prototype.hasOwnProperty.call(providers, prov)) throw new Error(`LLM_PROVIDER=${JSON.stringify(prov)} is not a provider in this build; refusing to start`);
+  const key = env.LLM_API_KEY;
+  if (!key) throw new Error(`LLM_PROVIDER=${prov} needs LLM_API_KEY; refusing to start`);
+  const cap = env.LLM_SPEND_CAP_USD;
+  if (cap === undefined || !/^\d+(\.\d+)?$/.test(cap) || !(Number(cap) > 0)) throw new Error("LLM_PROVIDER needs LLM_SPEND_CAP_USD > 0; refusing to start");
+  return modelProposer(prov, providers[prov].make(key, env.LLM_MODEL || undefined), Number(cap));
 }
 
 // ---- redaction: what a proposer may see -------------------------------------------------------------------------
