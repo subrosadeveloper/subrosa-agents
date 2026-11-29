@@ -2,6 +2,7 @@
 # subrosa-deploy: deploy the signed head of main from the release runner's work tree to the Subrosa services.
 #   1. refuses before any change: arguments, no deployment record for CHAIN_ID at that commit, an unsigned commit,
 #      a missing env file for a service it would restart, another deploy running;
+#      git in the runner's repo runs only as the runner; root verifies and unpacks in its own bare repo (see below);
 #   2. unpacks the commit into /opt/subrosa/releases/<sha> (root:subrosa, dirs 0750, files 0640),
 #      bun install --frozen-lockfile --ignore-scripts in sdk/ and app/;
 #   3. switches /opt/subrosa/current atomically, restarts each ENABLED service in SERVICES, waits for active;
@@ -27,14 +28,53 @@ DEPLOYABLE="subrosa-relayer subrosa-statements subrosa-bot subrosa-mcp"
 SERVICES="subrosa-relayer subrosa-statements subrosa-bot"
 KEEP=5
 
-# Git steps, as functions so test_deploy_git.py can source this file (library mode below) and run them as a normal user.
-g() { git -c safe.directory="$REPO" -c gpg.ssh.allowedSignersFile="$SIGNERS" -C "$REPO" "$@"; }
-head_sha() { g rev-parse --verify 'refs/heads/main^{commit}'; }
-git_prepare() { :; }
-git_cleanup() { :; }
-has_record() { g cat-file -e "$1:app/deployments/$CHAIN_ID.json" 2>/dev/null; }
-signed() { g verify-commit "$1" >/dev/null 2>&1; }
-export_to() { g archive --format=tar "$1" | tar -x -C "$2"; }
+# Git steps (DR3-1). The release user owns REPO, its .git/config and .git/info/attributes, so root never runs git
+# there: a planted gpg.ssh.program or smudge filter would run as root and could fake the signature check.
+#   - as_runner: the only git calls in REPO run as the release user (runuser), so its config runs as itself;
+#   - head_sha: the runner's main sha, kept only if it is exactly 40 hex;
+#   - git_prepare: the runner packs that commit and its tree (no history) to a pipe; root reads the pack with
+#     index-pack --fsck-objects into a fresh root-owned bare repo under STATE (no template, no hooks, no alternates),
+#     so every object id is recomputed from its bytes and only objects that hash right exist for root;
+#   - rg: every root git call: empty env (env -i), HOME an empty root dir, no system or global config, no system
+#     attributes, no replace refs, and the bare repo's own config: gpg.format ssh, gpg.ssh.program pinned to
+#     SSH_KEYGEN, the allowed signers file, no filter drivers (a tree's .gitattributes can name a filter, but with no
+#     filter.<x> in this config nothing runs).
+RUNNER=subrosa-release
+STATE=/var/lib/subrosa-deploy
+SSH_KEYGEN=/usr/bin/ssh-keygen
+SHA_RE='^[0-9a-f]{40}$'
+WORK=
+as_runner() { runuser -u "$RUNNER" -- "$@"; }
+rg() {
+  env -i PATH="$PATH" HOME="$WORK/home" XDG_CONFIG_HOME="$WORK/home" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+    GIT_ATTR_NOSYSTEM=1 GIT_NO_REPLACE_OBJECTS=1 GIT_TERMINAL_PROMPT=0 \
+    git --git-dir="$WORK/verify.git" -c core.attributesFile=/dev/null "$@"
+}
+head_sha() {
+  local s
+  s="$(as_runner git -C "$REPO" rev-parse --verify --end-of-options 'refs/heads/main^{commit}' 2>/dev/null)" || return 1
+  [[ "$s" =~ $SHA_RE ]] || return 1
+  printf '%s\n' "$s"
+}
+git_prepare() {
+  [[ "$1" =~ $SHA_RE ]] || return 1
+  [ -d "$STATE" ] || install -d -m 0700 "$STATE"
+  [ -d "$STATE" ] && [ ! -L "$STATE" ] && [ -O "$STATE" ] || return 1
+  chmod 0700 "$STATE"
+  WORK="$(mktemp -d "$STATE/run.XXXXXX")" || return 1
+  mkdir -m 0700 "$WORK/home" || return 1
+  rg init -q --bare --template= "$WORK/verify.git" >/dev/null || return 1
+  rg config gpg.format ssh && rg config gpg.ssh.program "$SSH_KEYGEN" && rg config gpg.ssh.allowedSignersFile "$SIGNERS" \
+    || return 1
+  as_runner git -C "$REPO" rev-list --objects --no-walk "$1" \
+    | as_runner git -C "$REPO" pack-objects --stdout -q \
+    | rg index-pack --stdin --fsck-objects >/dev/null 2>&1 || return 1
+  rg cat-file -e "$1^{commit}" 2>/dev/null
+}
+git_cleanup() { [ -z "$WORK" ] || rm -rf "$WORK"; WORK=; }
+has_record() { rg cat-file -e "$1:app/deployments/$CHAIN_ID.json" 2>/dev/null; }
+signed() { rg verify-commit "$1" >/dev/null 2>&1; }
+export_to() { rg archive --format=tar "$1" | tar -x -C "$2"; }
 
 # Sourced (only test_deploy_git.py does this): define the functions above and stop. Executed (sudo): run the deploy.
 if [ "${BASH_SOURCE[0]}" != "$0" ]; then return 0; fi

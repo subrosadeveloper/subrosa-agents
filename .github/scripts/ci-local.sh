@@ -59,6 +59,8 @@ step sync-test      .         python3 -I .github/scripts/sync/test_sync_public.p
 step token-ca-test  .         python3 -I app/scripts/token-ca/test/test_token_ca.py
 # one name per service: sudoers, subrosa-deploy and subrosa-restart name only unit files in the repo
 step service-names  .         python3 -I app/hosting/test_service_names.py
+# DR3-1: subrosa-deploy (root) never runs the runner's git config: planted gpg.ssh.program and smudge filter stay inert
+step deploy-git     .         python3 -I app/hosting/test_deploy_git.py
 # the release runner's rules and its GitHub Release root wrapper (posters: plain PNG files only, never a link)
 step release-test   .         python3 -I app/scripts/release/test_release.py
 step release-wrap   .         python3 -I app/scripts/release/test_wrappers.py
