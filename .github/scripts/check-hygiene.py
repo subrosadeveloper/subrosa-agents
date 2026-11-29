@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Repository hygiene gate (CI). Fails with one line per problem:
 
-  - dependencies: a committed bun.lock and a minimumReleaseAge guard in app/, sdk/ and web/; viem at an exact version
-    everywhere; postinstall installs are frozen (site/ is npm and has its own gate, check-site-deps.sh);
+  - dependencies: a committed bun.lock and a minimumReleaseAge guard in app/, sdk/ and web/; every dependency at an
+    exact version (DEPS-1: no ^ or ~ range, in site/ too); postinstall installs are frozen (site/ is npm and has its own gate, check-site-deps.sh);
   - Solidity: deployable contracts in contracts/src use a fixed pragma (`pragma solidity 0.8.x;`); interfaces
     and shared libraries may keep a range;
   - CI: every `uses:` in .github/workflows is pinned to a full commit SHA, and every workflow sets `permissions:`.
@@ -22,8 +22,8 @@ def bad(msg):
 
 
 # ---- dependencies
-# strict=True would require every dependency at an exact version; the lockfiles pin the resolved versions today.
-for pkg_dir, strict in (("app", False), ("sdk", False), ("web", False)):
+# DEPS-1: every dependency at an exact version (the version in the lockfile), never a ^ or ~ range.
+for pkg_dir, strict in (("app", True), ("sdk", True), ("web", True)):
     d = ROOT / pkg_dir
     pkg = json.loads((d / "package.json").read_text())
     for section in ("dependencies", "devDependencies", "optionalDependencies"):
@@ -38,6 +38,12 @@ for pkg_dir, strict in (("app", False), ("sdk", False), ("web", False)):
     bunfig = d / "bunfig.toml"
     if not bunfig.exists() or not re.search(r"^\s*minimumReleaseAge\s*=\s*[1-9]\d*", bunfig.read_text(), re.M):
         bad(f"{pkg_dir}/bunfig.toml: set [install] minimumReleaseAge")
+# site/ is npm (its lockfile and install flags are gated by check-site-deps.sh); its package.json carries no range either
+site = json.loads((ROOT / "site" / "package.json").read_text())
+for section in ("dependencies", "devDependencies", "optionalDependencies"):
+    for name, spec in site.get(section, {}).items():
+        if not EXACT.match(spec):
+            bad(f"site/package.json: {name} is '{spec}', pin an exact version")
 
 # ---- fixed pragmas on deployable contracts
 # Interfaces and libraries are compiled into other contracts.
