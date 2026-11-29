@@ -7,6 +7,8 @@ import {Asset} from "../src/libraries/AgentTypes.sol";
 import {MockPriceSource} from "../src/mocks/MockPriceSource.sol";
 import {IPriceSource} from "../src/interfaces/IPriceSource.sol";
 import {DecToken} from "./utils/DecToken.sol";
+import {HyperCorePriceSource} from "../src/prices/HyperCorePriceSource.sol";
+import {MockBboPrecompile} from "../src/mocks/MockBboPrecompile.sol";
 
 /// @dev A source that answers zero instead of reverting: the registry must still refuse it.
 contract ZeroSource is IPriceSource {
@@ -260,8 +262,14 @@ contract AgentRegistryTest is AgentFixture {
     function testFuzz_split_never_undercounts(uint256 a, uint256 b) public view {
         a = bound(a, 1, 1e24);
         b = bound(b, 1, 1e24);
-        assertTrue(registry.valueUsd6(address(nvda), a) + registry.valueUsd6(address(nvda), b) >= registry.valueUsd6(address(nvda), a + b));
-        assertTrue(registry.valueUsd6(address(usdc), a) + registry.valueUsd6(address(usdc), b) >= registry.valueUsd6(address(usdc), a + b));
+        assertTrue(
+            registry.valueUsd6(address(nvda), a) + registry.valueUsd6(address(nvda), b)
+                >= registry.valueUsd6(address(nvda), a + b)
+        );
+        assertTrue(
+            registry.valueUsd6(address(usdc), a) + registry.valueUsd6(address(usdc), b)
+                >= registry.valueUsd6(address(usdc), a + b)
+        );
     }
 
     function testFuzz_value_roundtrip_fixed(uint256 usd) public view {
@@ -283,5 +291,100 @@ contract AgentRegistryTest is AgentFixture {
             vm.expectRevert();
             registry.valueUsd6(t, 1e18);
         }
+    }
+
+    // ───────────────────────────── venues (B:86-87) ─────────────────────────────
+
+    function test_venue_addition_waits_and_removal_is_instant() public {
+        address v = address(0xF00D);
+        vm.prank(attacker);
+        vm.expectRevert();
+        registry.queueVenue(v);
+        vm.prank(safe);
+        registry.queueVenue(v);
+        vm.expectRevert(AgentRegistry.TooEarly.selector);
+        registry.applyVenue(v);
+        vm.warp(block.timestamp + 1 days);
+        registry.applyVenue(v);
+        assertTrue(registry.isVenue(v), "listed after delay");
+        vm.prank(safe);
+        registry.queueVenue(v); // a queued re-listing ...
+        vm.prank(safe);
+        registry.removeVenue(v); // ... dies with an instant removal
+        assertFalse(registry.isVenue(v), "removed at once");
+        assertEq(registry.pendingVenue(v), 0, "pending cancelled");
+        vm.warp(block.timestamp + 1 days);
+        vm.expectRevert(AgentRegistry.NotQueued.selector);
+        registry.applyVenue(v);
+    }
+
+    function test_cancel_queued_venue() public {
+        address v = address(0xF00D);
+        vm.prank(safe);
+        registry.queueVenue(v);
+        vm.prank(safe);
+        registry.cancelQueuedVenue(v);
+        vm.warp(block.timestamp + 1 days);
+        vm.expectRevert(AgentRegistry.NotQueued.selector);
+        registry.applyVenue(v);
+    }
+
+    // ───────────────────────────── HyperCore precompile vs Pyth fallback (B:88-91) ─────────────────────────────
+
+    function _hcSource(MockBboPrecompile bbo, MockPriceSource pyth) internal returns (HyperCorePriceSource) {
+        address[] memory toks = new address[](1);
+        toks[0] = address(nvda);
+        HyperCorePriceSource.Book[] memory books = new HyperCorePriceSource.Book[](1);
+        books[0] = HyperCorePriceSource.Book(true, 7, 6, 50); // 0.5% spread guard, 6-decimal prices
+        return new HyperCorePriceSource(address(bbo), pyth, toks, books);
+    }
+
+    function test_precompile_preferred_and_pyth_fallback_selected_per_asset() public {
+        MockBboPrecompile bbo = new MockBboPrecompile();
+        bbo.set(7, 199_900000, 200_100000); // mid $200
+        MockPriceSource pyth = new MockPriceSource("TSLA / USD (Pyth)", 26 hours);
+        pyth.pushNow(400e8);
+        HyperCorePriceSource src = _hcSource(bbo, pyth);
+        assertTrue(src.usesPrecompile(address(nvda)), "nvda on its HyperCore book");
+        assertFalse(src.usesPrecompile(address(tsla)), "tsla falls back to Pyth");
+        assertEq(src.priceUsd18(address(nvda)), 200e18, "BBO mid");
+        assertEq(src.priceUsd18(address(tsla)), 400e18, "Pyth");
+
+        vm.startPrank(safe);
+        registry.queueAsset(address(nvda), Asset(true, false, 18, address(src)));
+        registry.queueAsset(address(tsla), Asset(true, false, 18, address(src)));
+        vm.stopPrank();
+        vm.warp(block.timestamp + 1 days);
+        registry.applyAsset(address(nvda));
+        registry.applyAsset(address(tsla));
+        pyth.pushNow(400e8);
+        assertEq(registry.priceUsd18(address(nvda)), 200e18, "registry reads the precompile");
+        assertEq(registry.priceUsd18(address(tsla)), 400e18, "registry reads Pyth");
+
+        // a stale Pyth price is refused; it never borrows the precompile, and vice versa
+        vm.warp(block.timestamp + 26 hours + 1);
+        vm.expectRevert(MockPriceSource.Stale.selector);
+        registry.priceUsd18(address(tsla));
+        assertEq(registry.priceUsd18(address(nvda)), 200e18, "precompile path unaffected");
+    }
+
+    function test_precompile_spread_guard_and_bad_reads_fail_closed() public {
+        MockBboPrecompile bbo = new MockBboPrecompile();
+        HyperCorePriceSource src = _hcSource(bbo, MockPriceSource(address(0)));
+        vm.expectRevert(HyperCorePriceSource.BadPrice.selector); // empty book
+        src.priceUsd18(address(nvda));
+        bbo.set(7, 200_000000, 199_000000); // crossed
+        vm.expectRevert(HyperCorePriceSource.BadPrice.selector);
+        src.priceUsd18(address(nvda));
+        bbo.set(7, 199_500000, 200_500000); // spread exactly 0.5% of mid: allowed
+        assertEq(src.priceUsd18(address(nvda)), 200e18);
+        bbo.set(7, 199_499999, 200_500000); // a hair wider: refused
+        vm.expectRevert(HyperCorePriceSource.WideSpread.selector);
+        src.priceUsd18(address(nvda));
+        vm.expectRevert(HyperCorePriceSource.UnknownToken.selector); // no fallback wired
+        src.priceUsd18(address(tsla));
+        HyperCorePriceSource dead = _hcSource(MockBboPrecompile(address(0xdead)), MockPriceSource(address(0)));
+        vm.expectRevert(HyperCorePriceSource.BadRead.selector); // precompile not live: no code, empty return
+        dead.priceUsd18(address(nvda));
     }
 }

@@ -53,6 +53,12 @@
       "offset": 0,
       "slot": "10",
       "type": "t_address"
+    },
+    {
+      "label": "venueAccount",
+      "offset": 0,
+      "slot": "11",
+      "type": "t_mapping(t_address,t_bytes32)"
     }
   ],
   "types": {
@@ -67,10 +73,22 @@
       "label": "uint64[9]",
       "numberOfBytes": "96"
     },
+    "t_bytes32": {
+      "encoding": "inplace",
+      "label": "bytes32",
+      "numberOfBytes": "32"
+    },
     "t_contract(AgentRegistry)": {
       "encoding": "inplace",
       "label": "contract AgentRegistry",
       "numberOfBytes": "20"
+    },
+    "t_mapping(t_address,t_bytes32)": {
+      "encoding": "mapping",
+      "key": "t_address",
+      "label": "mapping(address => bytes32)",
+      "numberOfBytes": "32",
+      "value": "t_bytes32"
     },
     "t_struct(Policy)_storage": {
       "encoding": "inplace",

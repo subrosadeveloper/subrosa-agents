@@ -7,7 +7,7 @@ import {IPriceSource} from "./interfaces/IPriceSource.sol";
 
 /// @title  AgentRegistry
 /// @notice The curated list every vault reads: which assets can be traded and how they are priced and which swap
-///         adapters an agent may route through. Owner = brand Safe.
+///         adapters and venue gateways an agent may route through. Owner = brand Safe.
 ///         Rule: adding power waits out a timelock; removing power is instant. A compromised owner can stop
 ///         trading at once but cannot slip in a new adapter or price source without a public delay, and nothing
 ///         here can touch vault balances or block an owner's withdrawal.
@@ -31,6 +31,8 @@ contract AgentRegistry is Owned2Step {
     mapping(address => uint64) public pendingAdapter; // eta
     uint64 public pendingDelay;
     uint64 public pendingDelayEta;
+    mapping(address => bool) public isVenue;
+    mapping(address => uint64) public pendingVenue; // eta
 
     error BadDelay();
     error NotQueued();
@@ -51,6 +53,9 @@ contract AgentRegistry is Owned2Step {
     event DelayCancelled(uint64 delay);
     event AssetQueueCancelled(address indexed token);
     event AdapterQueueCancelled(address indexed adapter);
+    event VenueQueued(address indexed venue, uint64 eta);
+    event VenueSet(address indexed venue, bool on);
+    event VenueQueueCancelled(address indexed venue);
 
     constructor(address safe, uint64 delay_) Owned2Step(safe) {
         if (delay_ < MIN_DELAY || delay_ > MAX_DELAY) revert BadDelay();
@@ -94,6 +99,22 @@ contract AgentRegistry is Owned2Step {
         emit AdapterSet(adapter, true);
     }
 
+    /// @notice List a venue gateway (B:86): a contract that deposits margin into the account the vault owner set.
+    function queueVenue(address venue) external onlyOwner {
+        if (venue == address(0)) revert BadAsset();
+        uint64 eta = uint64(block.timestamp) + delay;
+        pendingVenue[venue] = eta;
+        emit VenueQueued(venue, eta);
+    }
+
+    function applyVenue(address venue) external {
+        uint64 eta = pendingVenue[venue];
+        _due(eta);
+        isVenue[venue] = true;
+        delete pendingVenue[venue];
+        emit VenueSet(venue, true);
+    }
+
     /// @notice Changing the delay itself waits out the current delay, in both directions.
     function queueDelay(uint64 d) external onlyOwner {
         if (d < MIN_DELAY || d > MAX_DELAY) revert BadDelay();
@@ -124,6 +145,13 @@ contract AgentRegistry is Owned2Step {
         emit AdapterSet(adapter, false);
     }
 
+    /// @notice Instant (B:87): the gateway stops at once and any queued re-listing of it is dropped.
+    function removeVenue(address venue) external onlyOwner {
+        isVenue[venue] = false;
+        delete pendingVenue[venue];
+        emit VenueSet(venue, false);
+    }
+
     /// @notice Drop a queued listing or re-config and leave the live asset exactly as it is.
     function cancelQueuedAsset(address token) external onlyOwner {
         if (pendingAsset[token].eta == 0) revert NotQueued();
@@ -135,6 +163,12 @@ contract AgentRegistry is Owned2Step {
         if (pendingAdapter[adapter] == 0) revert NotQueued();
         delete pendingAdapter[adapter];
         emit AdapterQueueCancelled(adapter);
+    }
+
+    function cancelQueuedVenue(address venue) external onlyOwner {
+        if (pendingVenue[venue] == 0) revert NotQueued();
+        delete pendingVenue[venue];
+        emit VenueQueueCancelled(venue);
     }
 
     function cancelQueuedDelay() external onlyOwner {

@@ -179,9 +179,9 @@ if [ "$W1" = "1" ]; then
     item "w1.adapter.$t.listed" "false" "$(call "$REG" "isAdapter(address)(bool)" "$t")"
     item "w1.adapter.$t.pending" "0" "$(call "$REG" "pendingAdapter(address)(uint64)" "$t")"
   done
-  # the registry has no venue list: the old getter must not answer
+  # the venue list (B:86) exists and the getter answers; a gateway is listed only through queueVenue + the delay
   v="$(call "$REG" "isVenue(address)(bool)" "$ZERO")"; [ -n "$v" ] || v=none
-  item "w1.venue.isVenue" "none" "$v"
+  item "w1.venue.isVenue" "false" "$v"
   LST="$LISTINGS_DIR/$CHAIN.json"
   if [ -f "$LST" ]; then
     item "w1.listings.venues" "absent" "$("$JQ" -r 'if has("venues") then "present" else "absent" end' "$LST")"

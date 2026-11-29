@@ -34,7 +34,7 @@ expect_fail() {
 }
 
 expect_pass "fresh deploy, nothing listed"
-grep -q '^w1.venue.isVenue none$' "$OUT_DIR/31337/manifest-observed.txt" || fail "the venue getter answered"
+grep -q '^w1.venue.isVenue false$' "$OUT_DIR/31337/manifest-observed.txt" || fail "the venue getter did not answer false"
 ok "the registry has no venue getter"
 
 send_as "$SAFE" "$REG" 'queueAsset(address,(bool,bool,uint8,address))' "$USDC" "(true,true,6,$ZERO)" || fail "queue USDC"

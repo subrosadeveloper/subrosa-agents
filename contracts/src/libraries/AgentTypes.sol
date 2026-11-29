@@ -27,3 +27,10 @@ interface IAgentAdapter {
         external
         returns (uint256 amountOut);
 }
+
+/// @notice Venue gateway (B:67, B:277): deposits margin, or makes a bridge deposit, into the venue account the vault
+///         owner set. It must credit `account` and nothing else; the vault passes the owner-set account, so the agent
+///         can never pick the destination, and re-measures what the gateway pulled.
+interface IVenueGateway {
+    function deposit(address token, uint256 amount, bytes32 account) external;
+}

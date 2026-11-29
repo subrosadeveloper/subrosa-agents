@@ -11,6 +11,7 @@ import {MockUSDC} from "../../src/mocks/MockUSDC.sol";
 import {MockERC20} from "../../src/mocks/MockERC20.sol";
 import {MockPriceSource} from "../../src/mocks/MockPriceSource.sol";
 import {MockSwapAdapter} from "../../src/mocks/MockSwapAdapter.sol";
+import {MockVenueGateway} from "../../src/mocks/MockVenueGateway.sol";
 
 abstract contract AgentFixture is TestBase {
     uint256 internal constant T0 = 1_794_236_400; // Mon 2026-11-09 15:00 UTC (10:00 ET)
@@ -30,6 +31,7 @@ abstract contract AgentFixture is TestBase {
     MockPriceSource internal nvdaFeed; // its price source, 26 hours staleness bound
     MockPriceSource internal tslaFeed;
     MockSwapAdapter internal adapter;
+    MockVenueGateway internal venue;
     AgentVault internal vault;
 
     bytes32 internal constant SALT = keccak256("strategy-1");
@@ -46,6 +48,7 @@ abstract contract AgentFixture is TestBase {
         nvdaFeed.pushNow(200e8);
         tslaFeed.pushNow(400e8);
         adapter = new MockSwapAdapter();
+        venue = new MockVenueGateway();
 
         registry = new AgentRegistry(safe, 1 days);
         vm.startPrank(safe);
@@ -53,12 +56,14 @@ abstract contract AgentFixture is TestBase {
         registry.queueAsset(address(nvda), Asset(true, false, 18, address(nvdaFeed)));
         registry.queueAsset(address(tsla), Asset(true, false, 18, address(tslaFeed)));
         registry.queueAdapter(address(adapter));
+        registry.queueVenue(address(venue));
         vm.stopPrank();
         vm.warp(T0 + 1 days);
         registry.applyAsset(address(usdc));
         registry.applyAsset(address(nvda));
         registry.applyAsset(address(tsla));
         registry.applyAdapter(address(adapter));
+        registry.applyVenue(address(venue));
         nvdaFeed.pushNow(200e8);
         tslaFeed.pushNow(400e8);
 

@@ -193,57 +193,6 @@ contract AgentVaultTest is AgentFixture {
         vault.swap(address(adapter), address(usdc), address(nvda), 1e6, "");
     }
 
-    // ───────────────────────────── no margin route (D48) ─────────────────────────────
-
-    /// @dev W1 routes no margin: the owner funds their HyperCore account directly. The old venue path (fundVenue,
-    ///      setVenueAccount, the signed form and the registry's venue list) is gone from the bytecode, so neither the
-    ///      agent nor the owner nor the Safe can reach it, and the agent's only call that moves funds is swap.
-    function test_no_venue_route_in_bytecode() public {
-        bytes[4] memory vaultCalls = [
-            abi.encodeWithSignature("fundVenue(address,address,uint256)", address(0x7E9), address(usdc), 1e6),
-            abi.encodeWithSignature("setVenueAccount(address,bytes32)", address(0x7E9), ACCT),
-            abi.encodeWithSignature("venueAccount(address)", address(0x7E9)),
-            abi.encodeWithSignature("deposit(address,uint256,bytes32)", address(usdc), 1e6, ACCT)
-        ];
-        address[3] memory callers = [agent, owner, safe];
-        for (uint256 i; i < vaultCalls.length; i++) {
-            for (uint256 k; k < callers.length; k++) {
-                vm.prank(callers[k]);
-                (bool ok,) = address(vault).call(vaultCalls[i]);
-                assertFalse(ok, "vault still answers a venue call");
-            }
-        }
-        bytes[6] memory regCalls = [
-            abi.encodeWithSignature("queueVenue(address)", address(0x7E9)),
-            abi.encodeWithSignature("applyVenue(address)", address(0x7E9)),
-            abi.encodeWithSignature("removeVenue(address)", address(0x7E9)),
-            abi.encodeWithSignature("cancelQueuedVenue(address)", address(0x7E9)),
-            abi.encodeWithSignature("isVenue(address)", address(0x7E9)),
-            abi.encodeWithSignature("pendingVenue(address)", address(0x7E9))
-        ];
-        for (uint256 i; i < regCalls.length; i++) {
-            vm.prank(safe);
-            (bool ok,) = address(registry).call(regCalls[i]);
-            assertFalse(ok, "registry still answers a venue call");
-        }
-        bytes[2] memory facCalls = [
-            abi.encodeWithSignature(
-                "setVenueAccountBySig(address,address,bytes32,uint256,bytes)",
-                address(vault),
-                address(0x7E9),
-                ACCT,
-                block.timestamp,
-                hex""
-            ),
-            abi.encodeWithSignature("VENUE_TYPEHASH()")
-        ];
-        for (uint256 i; i < facCalls.length; i++) {
-            (bool ok,) = address(factory).call(facCalls[i]);
-            assertFalse(ok, "factory still answers a venue call");
-        }
-        assertEq(usdc.balanceOf(address(vault)), 20_000e6, "nothing moved");
-    }
-
     // ───────────────────────────── exit is never gated ─────────────────────────────
 
     function test_owner_withdraws_anytime_agent_never() public {
@@ -499,6 +448,129 @@ contract AgentVaultTest is AgentFixture {
         vm.prank(owner);
         v2.withdraw(address(usdc), owner, type(uint256).max);
         assertEq(usdc.balanceOf(address(v2)), 0, "owner withdraws everything");
+    }
+
+    // ───────────────────────────── venue funding (B:67, B:71, B:80, Backend §11) ─────────────────────────────
+
+    function test_venue_funding_only_to_owner_account() public {
+        vm.prank(agent);
+        vm.expectRevert(AgentVault.NoVenueAccount.selector);
+        vault.fundVenue(address(venue), address(usdc), 1_000e6);
+        vm.prank(agent); // the agent cannot pick the destination
+        vm.expectRevert(AgentVault.NotOwner.selector);
+        vault.setVenueAccount(address(venue), bytes32(uint256(0xBAD)));
+        vm.prank(attacker);
+        vm.expectRevert(AgentVault.NotOwner.selector);
+        vault.setVenueAccount(address(venue), bytes32(uint256(0xBAD)));
+        vm.prank(owner);
+        vault.setVenueAccount(address(venue), ACCT);
+        assertEq(vault.venueAccount(address(venue)), ACCT, "owner-set account");
+        vm.prank(agent);
+        vault.fundVenue(address(venue), address(usdc), 1_000e6);
+        assertEq(venue.credited(ACCT, address(usdc)), 1_000e6, "credited to owner account");
+        assertEq(usdc.balanceOf(address(vault)), 19_000e6, "left the vault");
+        assertEq(vault.headroomUsd6(), 9_000e6, "counts toward day cap");
+    }
+
+    function test_venue_funding_respects_trade_and_day_caps() public {
+        vm.prank(owner);
+        vault.setVenueAccount(address(venue), ACCT);
+        vm.prank(agent);
+        vm.expectRevert(AgentVault.TradeTooLarge.selector);
+        vault.fundVenue(address(venue), address(usdc), 5_001e6);
+        vm.startPrank(agent);
+        vault.fundVenue(address(venue), address(usdc), 5_000e6);
+        vault.fundVenue(address(venue), address(usdc), 5_000e6);
+        vm.expectRevert(AgentVault.DayCapHit.selector);
+        vault.fundVenue(address(venue), address(usdc), 1e6);
+        vm.stopPrank();
+    }
+
+    function test_venue_funding_needs_live_agent() public {
+        vm.prank(owner);
+        vault.setVenueAccount(address(venue), ACCT);
+        vm.prank(attacker);
+        vm.expectRevert(AgentVault.NotAgent.selector);
+        vault.fundVenue(address(venue), address(usdc), 1e6);
+        vm.prank(owner);
+        vault.revoke();
+        vm.prank(agent);
+        vm.expectRevert(AgentVault.NotAgent.selector);
+        vault.fundVenue(address(venue), address(usdc), 1e6);
+    }
+
+    function test_venue_greedy_gateway_reverts() public {
+        vm.prank(owner);
+        vault.setVenueAccount(address(venue), ACCT);
+        venue.setGreedy(true);
+        vm.prank(agent);
+        vm.expectRevert(); // the exact approval stops the extra pull; OverPull backs it up
+        vault.fundVenue(address(venue), address(usdc), 1_000e6);
+    }
+
+    function test_unlisted_venue() public {
+        vm.prank(owner);
+        vault.setVenueAccount(address(0x1234), ACCT);
+        vm.prank(agent);
+        vm.expectRevert(AgentVault.NotVenue.selector);
+        vault.fundVenue(address(0x1234), address(usdc), 1e6);
+    }
+
+    function test_removed_venue_stops_at_once_and_exit_stays_open() public {
+        vm.prank(owner);
+        vault.setVenueAccount(address(venue), ACCT);
+        vm.prank(safe);
+        registry.removeVenue(address(venue));
+        vm.prank(agent);
+        vm.expectRevert(AgentVault.NotVenue.selector);
+        vault.fundVenue(address(venue), address(usdc), 1e6);
+        vm.prank(owner);
+        vault.withdraw(address(usdc), owner, type(uint256).max);
+        assertEq(usdc.balanceOf(owner), 20_000e6, "full exit");
+    }
+
+    function test_setVenueAccountBySig_replay_redirect_expiry() public {
+        uint256 deadline = block.timestamp + 1 hours;
+        bytes32 sh = keccak256(
+            abi.encode(
+                factory.SET_VENUE_ACCOUNT_TYPEHASH(),
+                address(vault),
+                address(venue),
+                ACCT,
+                factory.nonces(owner),
+                deadline
+            )
+        );
+        bytes memory sig = _sig(ownerPk, factory.digest(sh));
+        vm.prank(relayer); // a relayer cannot redirect margin to its own account
+        vm.expectRevert(AgentVaultFactory.BadSigner.selector);
+        factory.setVenueAccountBySig(address(vault), address(venue), bytes32(uint256(0xBAD)), deadline, sig);
+        vm.prank(relayer); // nor to another venue
+        vm.expectRevert(AgentVaultFactory.BadSigner.selector);
+        factory.setVenueAccountBySig(address(vault), address(0x1234), ACCT, deadline, sig);
+        vm.prank(relayer);
+        factory.setVenueAccountBySig(address(vault), address(venue), ACCT, deadline, sig);
+        assertEq(vault.venueAccount(address(venue)), ACCT, "set by signature");
+        vm.prank(relayer);
+        vm.expectRevert(AgentVaultFactory.BadSigner.selector); // nonce used
+        factory.setVenueAccountBySig(address(vault), address(venue), ACCT, deadline, sig);
+
+        uint256 late = block.timestamp + 1 hours;
+        bytes32 sh2 = keccak256(
+            abi.encode(
+                factory.SET_VENUE_ACCOUNT_TYPEHASH(),
+                address(vault),
+                address(venue),
+                bytes32(0),
+                factory.nonces(owner),
+                late
+            )
+        );
+        bytes memory sig2 = _sig(ownerPk, factory.digest(sh2));
+        vm.warp(late + 1);
+        vm.prank(relayer);
+        vm.expectRevert(AgentVaultFactory.Expired.selector);
+        factory.setVenueAccountBySig(address(vault), address(venue), bytes32(0), late, sig2);
     }
 }
 

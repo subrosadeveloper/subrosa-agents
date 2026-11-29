@@ -29,6 +29,8 @@ contract AgentVaultFactory is EIP712 {
     bytes32 public constant REVOKE_TYPEHASH = keccak256("Revoke(address vault,uint256 nonce,uint256 deadline)");
     bytes32 public constant BIND_TYPEHASH =
         keccak256("BindHyperCore(address vault,address hlAccount,address registrar,uint256 nonce,uint256 deadline)");
+    bytes32 public constant SET_VENUE_ACCOUNT_TYPEHASH =
+        keccak256("SetVenueAccount(address vault,address venue,bytes32 account,uint256 nonce,uint256 deadline)");
 
     bytes32 public constant SET_POLICY_TYPEHASH = keccak256(
         "SetPolicy(address vault,Policy policy,uint256 nonce,uint256 deadline)Policy(address agent,uint64 agentUntil,uint64 dayCapUsd6,uint64 maxTradeUsd6,uint16 maxSlippageBps)"
@@ -114,6 +116,21 @@ contract AgentVaultFactory is EIP712 {
         bytes32 ph = policyHash(p);
         _check(owner, keccak256(abi.encode(SET_POLICY_TYPEHASH, vault, ph, nonces[owner]++, deadline)), deadline, sig);
         AgentVault(vault).setPolicy(p);
+    }
+
+    /// @notice Owner-signed venue account any relayer can submit (B:80). Same power as AgentVault.setVenueAccount,
+    ///         nothing more; venue and account are both bound by the signature, so a relayer cannot redirect margin.
+    function setVenueAccountBySig(address vault, address venue, bytes32 account, uint256 deadline, bytes calldata sig)
+        external
+    {
+        address owner = _ownerOf(vault);
+        _check(
+            owner,
+            keccak256(abi.encode(SET_VENUE_ACCOUNT_TYPEHASH, vault, venue, account, nonces[owner]++, deadline)),
+            deadline,
+            sig
+        );
+        AgentVault(vault).setVenueAccount(venue, account);
     }
 
     /// @notice Owner-signed HyperCore binding any relayer can submit (D47). Same power as
