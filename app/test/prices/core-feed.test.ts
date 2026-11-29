@@ -43,7 +43,7 @@ describe("core-perp price feed (row 67)", () => {
     const snap = await priceFeeds(f.book, "mainnet", [...SYMBOLS, ...core]).snapshot("0xabc", T);
     expect(snap.refuseNewRisk!("hl-core", "core:BTC")).toBeNull();
     expect(snap.refuseNewRisk!("hl-core", "XAU")).toBeNull();
-    expect(snap.pricesByVenue!["hl-core"]["core:BTC"]).toBeGreaterThan(0);
+    expect(snap.pricesByVenue!["hl-core"]!["core:BTC"]).toBeGreaterThan(0);
     expect(snap.refuseNewRisk!("hl-tradexyz", "core:BTC")).toBe("no_venue_quote core:BTC hl-tradexyz");
     expect(snap.refuseNewRisk!("hl-core", "NVDA")).toBe("no_venue_quote NVDA hl-core");
     expect(snap.refuseNewRisk!("hl-core", "core:BTC", 1)).toBe("price_not_venue_quote core:BTC hl-core");

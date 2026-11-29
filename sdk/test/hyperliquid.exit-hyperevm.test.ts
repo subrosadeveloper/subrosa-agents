@@ -17,7 +17,7 @@ describe("HyperCore -> master's HyperEVM address", () => {
       expect(action).toMatchObject({ type: "sendAsset", destination: HL_USDC_SYSTEM_ADDRESS, sourceDex, destinationDex: "spot",
         token: "USDC:0x6d1e7cde53ba9467b783cb7c530ce054", amount: "12.5", fromSubAccount: "", nonce: 1764460000000, hyperliquidChain: "Mainnet" });
       const sig = await MASTER.signTypedData(typedData as never);
-      expect(await recoverTypedDataAddress({ ...(typedData as never), signature: sig })).toBe(MASTER.address);
+      expect(await recoverTypedDataAddress({ ...(typedData as any), signature: sig })).toBe(MASTER.address);
     }
     expect(hyperCoreToEvmTypedData({ sourceDex: "", amountUsd: "1", nonce: 1, mainnet: false }).action.token).toBe("USDC:0xeb62eee3685fc4c43992febcd9e75443");
   });
