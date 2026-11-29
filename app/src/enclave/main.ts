@@ -14,8 +14,8 @@ import { OldLayoutError } from "./seats";
 import { enclaveFeeds } from "../prices";
 
 export function engineConfig(): EngineConfig {
-  const { venues: _v, ...slice } = brand.exec as typeof brand.exec & { venues?: unknown };
-  return { policy: brand.policy, slice: slice as EngineConfig["slice"] };
+  const { venues, ...slice } = brand.exec;
+  return { policy: brand.policy, slice: slice as EngineConfig["slice"], venues };
 }
 
 async function makeSealer(c: EnclaveConfig): Promise<Sealer> {

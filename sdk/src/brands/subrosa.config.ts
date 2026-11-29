@@ -42,7 +42,10 @@ export const subrosa: BrandConfig = {
     drawdownKillPct: 0.2,
     maxOpenPositions: 6,
   },
-  exec: { slices: [1, 4], sizeJitter: 0.3, gapSec: [20, 240], venues: [{ id: "hl-tradexyz", weight: 1, maxUsd: 25_000 }], minChildUsd: 10 },
+  exec: { slices: [1, 4], sizeJitter: 0.3, gapSec: [20, 240], minChildUsd: 10,
+    // Backend §6: weighted draw across the HyperCore and HIP-3 venues that list the market (hl-kinetiq joins once it
+    // lists one); maxUsd is each venue's capacity per parent (the gross cap, so a child never splits below minChildUsd).
+    venues: [{ id: "hl-tradexyz", weight: 0.6, maxUsd: 25_000 }, { id: "hl-core", weight: 0.4, maxUsd: 25_000 }, { id: "hl-kinetiq", weight: 0.2, maxUsd: 25_000 }] },
   receipts: { epochHours: 24, publicPerformanceDelayDays: 30, aggregateOnly: true },
   fees: { model: "subscription", builderCode: false, settle: "USDC on Elysium" },
   agentKeyDays: { hyperliquid: 30 },

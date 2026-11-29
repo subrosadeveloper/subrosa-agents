@@ -7,11 +7,12 @@ import { join } from "node:path";
 import type { BookState, Decision, Intent } from "../../../sdk/src/policy";
 import type { Child } from "../../../sdk/src/exec";
 import { canon, sha256Hex, utcDay } from "./canon";
+import type { VenueLeg } from "../../../sdk/src/exec";
 import { childrenFor, configHash, decide, seedCommit, sliceSeed, type EngineConfig, type Gates } from "./engine";
 import { aeadOpen, aeadSeal, fromUtf8, utf8, type Sealer } from "./sealer";
 
 export type EntryKind = "decide" | "send" | "cancel" | "event";
-export interface DecideInputs { intent: Intent; book: BookState; configHash: `0x${string}`; sliceSeedCommit: `0x${string}`; gates: Gates }
+export interface DecideInputs { intent: Intent; book: BookState; configHash: `0x${string}`; sliceSeedCommit: `0x${string}`; gates: Gates; legs?: VenueLeg[] }
 export interface ReplayEntry {
   seq: number; prevHash: `0x${string}`; nowMs: number; masterId: string; kind: EntryKind;
   inputs: DecideInputs | null; decision: Decision | null; children: Child[]; venueResults: unknown[];
@@ -141,7 +142,7 @@ export async function replayDay(log: ReplayLog, seedKey: Uint8Array, day: string
     const seed = sliceSeed(seedKey, e.masterId, e.nowMs);
     if (seedCommit(seed) !== e.inputs.sliceSeedCommit) { mismatches++; continue; }
     const d = decide(e.inputs.intent, e.inputs.book, cfg, e.nowMs, e.inputs.gates);
-    const ch = childrenFor(d, e.inputs.intent, cfg, seed, e.masterId, e.nowMs);
+    const ch = childrenFor(d, e.inputs.intent, cfg, seed, e.masterId, e.nowMs, e.inputs.legs);
     if (canon(d) !== canon(e.decision) || canon(ch) !== canon(e.children)) mismatches++;
   }
   return { entries: entries.length, decisions, mismatches, tampered: null };

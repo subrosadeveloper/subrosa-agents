@@ -10,7 +10,7 @@ import { VENUE_MARKETS, heldStockExposure, routeOf, venueMarketId, type Network,
 import { weekOf } from "../mandate/time";
 import type { VenueAdapter, VenueOrder } from "../venues/types";
 import { sha256Hex, utcDay } from "./canon";
-import { childrenFor, decide, seedCommit, sliceSeed, type EngineConfig, type Gates } from "./engine";
+import { childrenFor, decide, seedCommit, sliceSeed, venueLegs, type EngineConfig, type Gates } from "./engine";
 import type { ReplayLog } from "./replay";
 import { BOOK_RECORD_MAX_BYTES, recordWriter, RUNNER_RECORD_MAX_BYTES, type RecordWriter } from "./records";
 import { fromUtf8, type Sealer } from "./sealer";
@@ -647,12 +647,16 @@ export class Runner {
     const book: BookState = { equityUsd: m.lastEquityUsd, peakEquityUsd: m.peakEquityUsd, dayUsedUsd: this.dayUsed(m, nowMs), positions: this.bookPositions(m),
       equityKnown: m.equityKnown === true };
     const d = decide(intent, book, this.o.config, nowMs, gates);
-    const children = childrenFor(d, intent, this.o.config, seed, m.masterId, nowMs);
-    const e = await this.o.log.append({ nowMs, masterId: m.masterId, kind: "decide", inputs: { intent, book, configHash: cfgHash, sliceSeedCommit: seedCommit(seed), gates },
+    const legs = venueLegs(d, intent, this.o.config, m.network, (x) => {
+      const xv = x as AgentVenue;
+      return this.keyState(m, xv, nowMs) === "ok" && !g.readFailed[xv] && !g.expired[xv] && !g.skew(xv);
+    });
+    const children = childrenFor(d, intent, this.o.config, seed, m.masterId, nowMs, legs);
+    const e = await this.o.log.append({ nowMs, masterId: m.masterId, kind: "decide", inputs: { intent, book, configHash: cfgHash, sliceSeedCommit: seedCommit(seed), gates, ...(legs ? { legs } : {}) },
       decision: d, children, venueResults: [] });
     res[d.action]++;
     children.forEach((c, i) => {
-      const p: Pending = { id: `${e.hash}:${i}`, masterId: m.masterId, venue: v, market: intent.market, side: intent.side, reduceOnly: intent.reduceOnly,
+      const p: Pending = { id: `${e.hash}:${i}`, masterId: m.masterId, venue: c.venue as AgentVenue, market: intent.market, side: intent.side, reduceOnly: intent.reduceOnly,
         leverage: d.leverage, usd: c.usd, atMs: c.atMs, clientId: `0x${sha256Hex(`${e.hash}|${i}`).slice(2, 34)}` };
       if (rule !== undefined) p.rule = rule;
       if (!intent.reduceOnly) {
