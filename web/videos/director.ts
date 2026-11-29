@@ -38,8 +38,10 @@ const INIT = String.raw`
     });
   }
   const hexText = (h) => { try { return new TextDecoder().decode(new Uint8Array(h.slice(2).match(/../g).map((x) => parseInt(x, 16)))); } catch { return h; } };
+  // the test wallet exists only on the local recording build; on the public domain no wallet is injected at all
+  const local = location.hostname === "127.0.0.1" || location.hostname === "localhost";
   let granted = false;
-  window.ethereum = {
+  const wallet = {
     isDemoWallet: true,
     async request({ method, params }) {
       let ok = true;
@@ -53,8 +55,17 @@ const INIT = String.raw`
       if (method === "eth_requestAccounts") granted = true;
       return r.result;
     },
-    on() { return window.ethereum; }, removeListener() { return window.ethereum; },
+    on() { return wallet; }, removeListener() { return wallet; },
   };
+  if (local) {
+    // announced over EIP-6963 as "Web Wallet" (never another wallet's name), so the picker lists it as Installed
+    window.ethereum = wallet;
+    const icon = "data:image/svg+xml," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#1d1a1f"/><path d="M8 11h16v11H8z" fill="none" stroke="#fff" stroke-width="2"/><circle cx="20" cy="16.5" r="1.6" fill="#fff"/></svg>');
+    const info = Object.freeze({ uuid: "6b1e5c1e-0d7a-4c55-9a3e-0de5a0000001", name: "Web Wallet", icon, rdns: "local.demo.webwallet" });
+    const announce = () => dispatchEvent(new CustomEvent("eip6963:announceProvider", { detail: Object.freeze({ info, provider: wallet }) }));
+    addEventListener("eip6963:requestProvider", announce);
+    announce();
+  }
   window.__videoCaption = (text) => {
     let c = document.getElementById("vw-cap");
     if (!text) { if (c) c.classList.add("vw-hide"); return; }
@@ -96,7 +107,7 @@ const INIT = String.raw`
   const boot = () => {
     document.head.appendChild(css);
     document.documentElement.classList.add(mobile ? "vw-m" : "vw-d");
-    const t = document.createElement("div"); t.id = "vw-tag"; t.textContent = "Demo: local copy of Elysium, test wallet, no real funds"; root().appendChild(t);
+    const t = document.createElement("div"); t.id = "vw-tag"; t.textContent = local ? "Demo: local copy of Elysium, test wallet, no real funds" : "app.subrosa-agents.com, pre-launch build: no wallet connected, nothing signed"; root().appendChild(t);
     if (!mobile) {
       const c = document.createElement("div"); c.id = "vw-cursor";
       c.innerHTML = '<svg viewBox="0 0 24 24" width="26" height="26"><path d="M3 2l7 19 2.6-7.4L20 11z" fill="#1d1a1f" stroke="#fff" stroke-width="1.6" stroke-linejoin="round"/></svg>';

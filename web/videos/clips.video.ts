@@ -17,7 +17,8 @@ const short = (a: string) => `${a.slice(0, 6)}…${a.slice(-4)}`;
 async function quickConnect(c: Clip) {
   await c.offCamera(async () => {
     await c.goto("/connect");
-    await c.page.getByRole("button", { name: "Use browser wallet" }).click();
+    await c.page.getByRole("button", { name: "Connect wallet" }).click();
+    await c.page.getByRole("button", { name: /^Web Wallet/ }).click();
     await c.page.locator("#vw-sheet:not(.vw-out) .vw-ok").click();
     await c.page.getByRole("button", { name: "Sign the message" }).click();
     await c.page.locator("#vw-sheet:not(.vw-out) .vw-ok").click();
@@ -32,14 +33,32 @@ async function waitFor(c: Clip, f: (p: Page) => Promise<boolean>, what: string) 
 
 test.beforeAll(async () => { await fundUser(user.address, 5_000_000_000n); });
 
+/** The public pre-launch build: clip 01 opens its real WalletConnect (Reown) modal there; no wallet connects, nothing is signed. */
+const PUBLIC = process.env.VIDEO_PUBLIC_URL ?? "https://app.subrosa-agents.com";
+
 test("01-connect", async ({ browser }) => {
-  const c = new Clip("01-connect", kind(), user, "Connect a wallet and sign once", "The test wallet connects, the exact sign-in text is shown, one free signature derives the private accounts.");
+  const c = new Clip("01-connect", kind(), user, "Connect a wallet and sign once", "On app.subrosa-agents.com (pre-launch build, no wallet connected) the Connect wallet picker opens the real WalletConnect modal; then on the local copy the test wallet is listed as Installed, connects with no QR, the exact sign-in text is shown and one free signature derives the private accounts.");
   await c.open(browser);
-  await c.begin("/");
+  await c.begin(`${PUBLIC}/`);
   await c.caption("Subrosa Agents: a private agent for tokenized stocks and RWA perps", 2600);
   await c.click(nav(c, "Connect"));
-  await c.caption("Connect a wallet. Nothing is sent and nothing costs gas.", 1800);
-  await c.click(c.page.getByRole("button", { name: "Use browser wallet" }), 300);
+  await c.caption("This is app.subrosa-agents.com, a pre-launch build. One Connect wallet button.", 2000);
+  await c.click(c.page.getByRole("button", { name: "Connect wallet" }), 400);
+  await c.caption("Wallets installed in this browser are listed first. None here, so WalletConnect.", 2400);
+  await c.click(c.page.getByRole("button", { name: /^WalletConnect/ }), 200);
+  await c.page.locator("w3m-modal").waitFor({ state: "attached", timeout: 30_000 });
+  if (!c.mobile) await c.page.locator("wui-qr-code").waitFor({ timeout: 30_000 });
+  await sleep(1200);
+  await c.caption(c.mobile ? "On a phone, WalletConnect lists wallet apps to open. Nothing is signed here." : "WalletConnect: scan the code with a phone wallet. Nothing is signed here.", 3800);
+  await c.caption(null);
+  await c.offCamera(async () => {
+    await c.page.keyboard.press("Escape").catch(() => {});
+    await c.goto("/connect");
+  });
+  await c.caption("Now a local copy of Elysium, with a test wallet installed in this browser.", 2200);
+  await c.click(c.page.getByRole("button", { name: "Connect wallet" }), 900);
+  await c.caption("It is listed as Installed and connects directly, no QR.", 1000);
+  await c.click(c.page.getByRole("button", { name: /^Web Wallet/ }), 300);
   await c.confirmWallet();
   await c.caption("Sign one message. The page shows the exact text first.", 600);
   await c.scrollTo(c.page.getByLabel("Message to sign"));
