@@ -114,6 +114,10 @@ S = sched()
 N = len(S["slots"])
 sched_title = {u["slot"]: u["title"] for u in S["slots"]}
 seed_priv, seed_pub = gitc(PRIV, "rev-parse", "main"), gitc(PUB, "rev-parse", "main")
+# the public copy may lag the seed main (private commits not yet published): count private commits from the last
+# synced one, so a lag is neither a "leak" nor an extra public commit
+seed_synced = json.load(open(H + "/sync/public-state.json"))["privateSha"]
+lag = int(gitc(PRIV, "rev-list", "--count", "--first-parent", f"{seed_synced}..{seed_priv}") or 0)
 
 if SC == "clean":
     h0 = file_hash(ST + "/state.json")
@@ -207,7 +211,7 @@ while released() < N and passes < 400:
             order.append(int(k))
     npub = int(gitc(PUB, "rev-list", "--count", f"{seed_pub}..main") or 0)
     npriv = int(gitc(PRIV, "rev-list", "--count", f"{seed_priv}..main") or 0)
-    if npub > npriv:
+    if npub > npriv + lag:
         leak.append(passes)
     if SC == "inject":
         if X and status_of(X) == "held" and "heldX" not in ev:
@@ -265,7 +269,7 @@ pub = gitc(PUB, "rev-list", f"{seed_pub}..main").split()
 authors = set(gitc(PUB, "log", "--format=%an <%ae>|%cn <%ce>", f"{seed_pub}..main").splitlines())
 pbad = [c for c in pub if sh(["git", "-C", PUB, "-c", f"gpg.ssh.allowedSignersFile={H}/.ssh/allowed_signers_public", "verify-commit", c])[0]]
 check("crypto-tech-updates#1 real publish step (sync-public.py, every scan) ran on every released tree; one public identity, all signed",
-      len(pub) == len(subj_main) and len(authors) == 1 and not pbad, f"{len(pub)} public commits, identities {len(authors)}, unsigned {len(pbad)}")
+      len(pub) <= len(subj_main) + lag and len(pub) >= len(subj_main) and len(authors) == 1 and not pbad, f"{len(pub)} public commits ({lag} seed commits not yet public), identities {len(authors)}, unsigned {len(pbad)}")
 check("no code leak: the public copy never ran ahead of private main", not leak, f"passes with public > private: {leak[:5]}")
 mp = {}
 for line in open(H + "/sync/public-state.json.map.jsonl"):
