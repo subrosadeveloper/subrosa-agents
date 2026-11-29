@@ -30,7 +30,8 @@ the same change that names it.
 ## Dependencies installed from registries
 
 Declared in `app/package.json`, `sdk/package.json` and `web/package.json`; resolved versions are in each `bun.lock`.
-`viem`, `hono`, `zod` and `postgres` are pinned to exact versions. Installs use `--frozen-lockfile`, and every `bunfig.toml`
+Every dependency is pinned to the exact version in its lockfile (no `^` or `~` range; `.github/scripts/check-hygiene.py`
+fails on one). Installs use `--frozen-lockfile` (the release gate and the deploy add `--ignore-scripts`), and every `bunfig.toml`
 sets `minimumReleaseAge` to 7 days. There are no git submodules and no vendored npm packages.
 
 `web/` pins `@walletconnect/ethereum-provider` 2.26.0 (which brings `@reown/appkit` 1.8.19 for the QR modal). These are
