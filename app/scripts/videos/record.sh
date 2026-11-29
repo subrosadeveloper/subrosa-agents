@@ -7,6 +7,7 @@
 #     --out DIR      where the mp4s go (default: <Subrosa>/docs/videos, outside the repo)
 #   Ports: VIDEO_RPC_PORT (anvil, default 19090) and VIDEO_PORT_BASE (relayer, enclave, stubs, web from
 #   there up, default 19100); each is the first free port from that number.
+#   VIDEO_WORK: the work dir (saved chain, run logs, raw clips; default ~/.subrosa/videos), one per concurrent recorder.
 # The copy: app/scripts/fork/run.sh forks Elysium 99901 at the latest block (chain id 31337), deploys and lists everything and runs
 # every step; its anvil saves its own accounts (our contracts and actors) on exit. Each recording forks 99901 again at the
 # latest block and loads that saved state on top: a fresh fork, because the public RPC keeps recent state only and an
@@ -17,7 +18,7 @@
 set -eu
 HERE="$(cd "$(dirname "$0")" && pwd -P)"
 ROOT="$(cd "$HERE/../../.." && pwd -P)"
-WORK="$HOME/.subrosa/videos"
+WORK="${VIDEO_WORK:-$HOME/.subrosa/videos}"
 export SUBROSA_FORK_OUT="$WORK/fork"
 . "$ROOT/app/scripts/fork/lib.sh"
 ONLY=""; FRESH=0; OUT="$(cd "$ROOT/.." && pwd -P)/docs/videos"
