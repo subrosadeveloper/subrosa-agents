@@ -1,0 +1,58 @@
+{
+  "31337": {
+    "chainId": 31337,
+    "addresses": {
+      "MockUSDC": "0x5FbDB2315678afecb367f032d93F642f64180aa3",
+      "MockWHYPE": "0xe7f1725E7734CE288F8367e1Bb143E90bb3F0512",
+      "MockWHYPESource": "0x9fE46736679d2D9a65F0992F2272dE9f3c7fa6e0",
+      "AgentRegistry": "0xDc64a140Aa3E981100a9becA4E685f962f0cF6C9",
+      "AgentVaultFactory": "0x5FC8d32690cc91D4c39d9d3abcBD16989F875707",
+      "AgentVaultImplementation": "0x61c36a8d610163660E21a8b7359e1Cac0C9133e1",
+      "ReceiptBoard": "0x0165878A594ca255338adfa4d48449f69242Eb8F",
+      "SubscriptionRouter": "0xa513E6E4b8f2a923D98304ec87F64353C4D5C853",
+      "UniswapV4Adapter": "0x2279B7A0a67DB372996a5FaB50D91eAA73d2eBe6",
+      "UniswapV3Adapter": "0x8A791620dd6260079BF849Dc5567aDC3F2FdC318",
+      "ZeroExAdapter": "0x610178dA211FEF7D417bC0e6FeD39F05609AD788"
+    },
+    "blocks": {
+      "MockUSDC": 1,
+      "MockWHYPE": 2,
+      "MockWHYPESource": 4,
+      "AgentRegistry": 5,
+      "AgentVaultFactory": 6,
+      "AgentVaultImplementation": 6,
+      "ReceiptBoard": 7,
+      "SubscriptionRouter": 8,
+      "UniswapV4Adapter": 9,
+      "UniswapV3Adapter": 10,
+      "ZeroExAdapter": 11
+    },
+    "codehash": {
+      "MockUSDC": "6644d4af88364029b066134a938c71464de436156d9bdb036011110ee14c7747",
+      "MockWHYPE": "29c637c333fa513218a76f4cddb5c92e7b581bd0e720b2cb26f6b31c8ab8573c",
+      "MockWHYPESource": "a20f2871603bbbd6bcf56308415d4894e2cbfe85c053787e302646538e5a3507",
+      "AgentRegistry": "b117b737818ec6621f2fdc0085162442aa97664cee96ee69056983965dbe8e2e",
+      "AgentVaultFactory": "d7af947bc3b5ce74c6abee2d46098627904ea12f8bf7eb22224c9771e3c260d3",
+      "AgentVaultImplementation": "2ae76656e1a4975fe7d1764cf6edaa7b2cf2e70b0aeb2ce6a36cb33ea377ae0a",
+      "ReceiptBoard": "536a139815fb169b948afd880843346cab1d6595e1d0c2c0b31244570256d990",
+      "SubscriptionRouter": "dd6a09385441f9b7dbb3dc5e78d4e8bf9f9aec8f54485a20afcfd53b84d4e975",
+      "UniswapV4Adapter": "5960dcdc803846923bff0d182de1d6a7f7ab2dad6d6dce9dedff7f4f8527ef96",
+      "UniswapV3Adapter": "629acc907c71d32290c285844f152f24d5c5099c7b4eed4f70fb86cad7c34f20",
+      "ZeroExAdapter": "7088f0f4525a410b6b0ffe267f0a9c45cd4fe39c73146506b541a0ccb0775e82"
+    },
+    "initcode": {
+      "MockUSDC": "381798263e43db61a8cce37658acf2d29c0b183f489f3380910948089f050e85",
+      "MockWHYPE": "d55af74244516df98f08a46daceedd2e8c7ed690c1df203bc655e07ef575f876",
+      "MockWHYPESource": "d53cd2aa7194a958ac6d993913ee0b51807e1bb102319769556f83fde85589f0",
+      "AgentRegistry": "6af1dbd995d938bf7a52857ce3eefcf7214c17ebe64f204448f323f5e01cd355",
+      "AgentVaultFactory": "54c4cee180001c2149191e719026cec632646fcf94ae1f3ba19af84f311bd274",
+      "AgentVaultImplementation": "1b9396797d1210fa5634ffbf25526a59e2f8a18c18024c38244b8e391f874102",
+      "ReceiptBoard": "cfedb10b96786ab63951c2bbf6df5e8418fe2b2382e6227a75cd5e67b143cd73",
+      "SubscriptionRouter": "bdd8074cf6805a1fccb92a6e592329a6f8e6c9e41e6703619484cab4e6e7950e",
+      "UniswapV4Adapter": "c343c76180b8cff89cb74221f2f50829a7489f342f03fed770c5a28b0390dea3",
+      "UniswapV3Adapter": "a45c32b7a95270d544efb8cf69362bd422e1b7c46505520ad4a32e633acd3c9e",
+      "ZeroExAdapter": "5c76adcd2d07a409cba04e1ed4af5102fa179d8a622c049516517e2c9d0afa80"
+    },
+    "commit": "135f04c-dirty"
+  }
+}

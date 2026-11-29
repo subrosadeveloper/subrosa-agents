@@ -1,10 +1,25 @@
 import type { NextConfig } from "next";
+import path from "node:path";
+
+// The dashboard wiring reads these by their full static names (the same names the old Vite app used on Vercel).
+// Each one is inlined into the client bundle: service base URLs and public ids only, never a key.
+const PUBLIC_ENV = ["VITE_ENCLAVE_URL", "VITE_RELAYER_URL", "VITE_STATEMENTS_URL", "VITE_RPC_URL", "VITE_HL_API", "VITE_HL_NETWORK", "VITE_WC_PROJECT_ID"] as const;
+const env = Object.fromEntries(PUBLIC_ENV.map((k) => [k, process.env[k] ?? ""]));
+// The sdk sits outside site/ and has no node_modules of its own on Vercel: its viem imports fall back to this package's copy.
+const own = (p: string) => path.resolve(process.cwd(), "node_modules", p);
 
 const nextConfig: NextConfig = {
   output: "export",
   trailingSlash: true,
   // Drop the `X-Powered-By: Next.js` response header.
   poweredByHeader: false,
+  env,
+  experimental: { externalDir: true },
+  webpack: (config) => {
+    // a fallback lookup, not an alias: packages that bring their own nested copies keep them
+    config.resolve.modules = [...(config.resolve.modules ?? ["node_modules"]), own("")];
+    return config;
+  },
 
   compiler: {
     // Strip `console.*` from production bundles, keeping error/warn for

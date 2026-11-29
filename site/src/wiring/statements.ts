@@ -1,0 +1,74 @@
+// R4: statements are decrypted in the browser with the key derived from the root (same derivation as sdk statementKeyPair,
+// done here with WebCrypto and noble because the sdk module uses node:crypto). The proof is checked against the root
+// read from ReceiptBoard on chain, never against the server's word.
+import { x25519 } from "@noble/curves/ed25519.js";
+import { hkdf } from "@noble/hashes/hkdf.js";
+import { sha256 } from "@noble/hashes/sha2.js";
+import { concat, concatHex, hexToBytes, encodeAbiParameters, keccak256, parseAbi, toHex, type Address, type Hex } from "viem";
+import { contractsFor } from "./contracts";
+import { publicClient } from "./factory";
+import { service } from "./env";
+import { receiptSecretFor, withRoot, type Master } from "./session";
+
+export interface Sealed { epk: string; iv: string; ct: string; tag: string }
+export interface Bundle { bookId: Hex; epoch: number; day: string; root: Hex; dataHash: Hex; count: number; items: { tag: Hex; sealed: Sealed; payloadHash: Hex; proof: Hex[] }[] }
+export interface DecryptedStatement { statement: unknown; proofOk: boolean; reason?: string }
+
+const b64 = (s: string): Uint8Array => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+const utf8 = (s: string) => new TextEncoder().encode(s);
+const BOARD_ABI = parseAbi(["function roots(bytes32, uint64) view returns (bytes32 root, bytes32 dataHash, uint64 postedAt, uint32 leaves)"]);
+
+/** Same value as sdk statementScalar: keccak256("statement/v1" || root || uint32 index). */
+export function statementScalar(root: Hex, index: number): Hex {
+  return keccak256(concat([toHex("statement/v1"), root, toHex(index, { size: 4 })]));
+}
+
+export async function openSealed(x: Sealed, scalar: Hex): Promise<unknown> {
+  const epk = b64(x.epk); // SPKI DER: the raw X25519 key is the last 32 bytes
+  const shared = x25519.getSharedSecret(hexToBytes(scalar), epk.slice(-32));
+  const key = hkdf(sha256, shared, epk, utf8("agent-statement/v1"), 32);
+  const k = await crypto.subtle.importKey("raw", key as BufferSource, "AES-GCM", false, ["decrypt"]);
+  const ct = b64(x.ct), tag = b64(x.tag), ctTag = new Uint8Array(ct.length + tag.length);
+  ctTag.set(ct); ctTag.set(tag, ct.length);
+  const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: b64(x.iv) as BufferSource }, k, ctTag as BufferSource);
+  return JSON.parse(new TextDecoder().decode(plain));
+}
+
+// The Merkle rules mirror sdk receipts.ts (keccak leaf, sorted-pair parents); checked against the chain root.
+const sealedBytes = (x: Sealed): Hex => toHex(utf8(`${x.epk}.${x.iv}.${x.ct}.${x.tag}`));
+export const payloadHash = (x: Sealed): Hex => keccak256(sealedBytes(x));
+export function leafOf(bookId: Hex, epoch: number, tag: Hex, ph: Hex): Hex {
+  return keccak256(keccak256(encodeAbiParameters([{ type: "bytes32" }, { type: "uint64" }, { type: "bytes32" }, { type: "bytes32" }], [bookId, BigInt(epoch), tag, ph])));
+}
+export function verifyProof(root: Hex, lf: Hex, proof: Hex[]): boolean {
+  let h = lf;
+  for (const p of proof) h = keccak256(BigInt(h) < BigInt(p) ? concatHex([h, p]) : concatHex([p, h]));
+  return h === root;
+}
+
+export async function fetchBundle(epoch: number): Promise<Bundle> {
+  const r = await fetch(`${service("statements")}/v1/epochs/${epoch}/bundle`, { credentials: "omit", referrerPolicy: "no-referrer" });
+  if (!r.ok) throw new Error("The statements service has no bundle for that day.");
+  return (await r.json()) as Bundle;
+}
+
+export async function chainRoot(chainId: number, bookId: Hex, epoch: number): Promise<Hex | null> {
+  const [root] = (await publicClient().readContract({ address: contractsFor(chainId).board, abi: BOARD_ABI, functionName: "roots", args: [bookId, BigInt(epoch)] })) as [Hex, Hex, bigint, number];
+  return /^0x0+$/.test(root) ? null : root;
+}
+
+export async function loadStatements(m: Master, epoch: number, o: { chainId: number; bundle?: Bundle }): Promise<{ statement: unknown; proofOk: boolean; day: string }> {
+  const b = o.bundle ?? (await fetchBundle(epoch));
+  const secret = receiptSecretFor(m);
+  const tag = keccak256(secret);
+  const item = b.items.find((i) => i.tag === tag);
+  if (!item) throw new Error("This account has no statement on that day.");
+  const root = await chainRoot(o.chainId, b.bookId, epoch);
+  const ph = payloadHash(item.sealed); // recomputed from the sealed bytes, never taken from the bundle
+  const proofOk = root !== null && b.root === root && verifyProof(root, leafOf(b.bookId, epoch, tag, ph), item.proof);
+  if (!proofOk) return { statement: null, proofOk: false, day: b.day }; // never show a statement the chain root does not vouch for
+  const scalar = withRoot((r) => statementScalar(r, m.index));
+  const statement = await openSealed(item.sealed, scalar);
+  return { statement, proofOk, day: b.day };
+}
+export type { Address };
