@@ -1,0 +1,12 @@
+{
+  "_note": "KMS release policy (Backend §4, DEV-TIPS keeper hygiene): the dstack KMS releases this app's keys only to the attested compose hash (app/app-compose.json) on the pinned TDX devices below. allowAnyDevice stays false. deviceIds are filled from the CVM's attestation once the owner books Phala hosting (D2); an empty list releases keys to no device. The KMS owner is a Safe behind a timelock (D5/D6, Safe not created yet).",
+  "allowAnyDevice": false,
+  "deviceIds": [],
+  "composeHashFrom": "app/app-compose.json",
+  "keys": {
+    "trading": { "service": "enclave", "path": "agent-root/v1" },
+    "keeper": { "service": "keeper", "path": "keeper/v1" },
+    "reporter": { "service": "reporter", "path": "reporter/v1" }
+  },
+  "owner": "safe-behind-timelock"
+}

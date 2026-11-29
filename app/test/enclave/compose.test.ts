@@ -59,7 +59,9 @@ describe("R13 compose and image", () => {
     expect(installs[0]).toContain("--ignore-scripts");
     const main = images(readFileSync(join(APP, "compose.yaml"), "utf8"));
     const overlay = images(readFileSync(join(APP, "compose.sim.yaml"), "utf8"));
-    expect(main.length).toBe(1);
+    // three containers (trading, keeper, reporter: three separate keys) run the one pinned image
+    expect(main.length).toBe(3);
+    expect(new Set(main).size).toBe(1);
     expect(overlay.length).toBe(1);
     for (const i of [...main, ...overlay]) { expect(i).toMatch(pinned); expect(i).not.toMatch(/@sha256:0{64}$/); }
   });

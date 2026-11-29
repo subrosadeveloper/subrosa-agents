@@ -56,7 +56,10 @@ test("start(), a tick and every route never touch the keeper key", async () => {
 
 test("no W1 source outside vault.ts reads the keeper key", () => {
   const walk = (d: string): string[] => readdirSync(d).flatMap((f) => { const p = join(d, f); return statSync(p).isDirectory() ? walk(p) : p.endsWith(".ts") ? [p] : []; });
-  const hits = walk(SRC).filter((p) => !p.endsWith(join("enclave", "vault.ts")))
+  // allowed: vault.ts (defines it), keyroles.ts (refuses it to the other containers) and bin/keeper.ts (the keeper
+  // container's own entrypoint, which holds the key apart from the trading and reporter containers)
+  const own = [join("enclave", "vault.ts"), join("enclave", "keyroles.ts"), join("bin", "keeper.ts")];
+  const hits = walk(SRC).filter((p) => !own.some((o) => p.endsWith(o)))
     .filter((p) => /\.keeper\(|keeperSigner\(|KEEPER_PATH|["'`]keeper\/v1["'`]/.test(readFileSync(p, "utf8").split("\n").filter((l) => !/^\s*(\/\/|\*)/.test(l)).join("\n")));
   expect(hits).toEqual([]);
 });

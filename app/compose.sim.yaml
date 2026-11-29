@@ -44,6 +44,35 @@ services:
         source: dstack-sock
         target: /run/dstack
     restart: "no"
+  # the keeper and reporter containers (three separate keys) run against the simulator too; the reporter needs the
+  # statements database and RPC, so it starts only with --profile statements
+  keeper:
+    container_name: subrosa-keeper-sim
+    depends_on: [dstack-sim]
+    environment:
+      DSTACK_SIMULATOR_ENDPOINT: /run/dstack/dstack.sock
+    volumes: !override
+      - type: volume
+        source: keeper-data
+        target: /data
+      - type: volume
+        source: dstack-sock
+        target: /run/dstack
+    restart: "no"
+  reporter:
+    container_name: subrosa-reporter-sim
+    profiles: [statements]
+    depends_on: [dstack-sim]
+    environment:
+      DSTACK_SIMULATOR_ENDPOINT: /run/dstack/dstack.sock
+    volumes: !override
+      - type: volume
+        source: reporter-data
+        target: /data
+      - type: volume
+        source: dstack-sock
+        target: /run/dstack
+    restart: "no"
 networks:
   default:
     ipam:

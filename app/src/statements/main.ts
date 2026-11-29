@@ -1,5 +1,6 @@
 // Statements service: `bun run statements` (HTTP + daily job at 00:15 UTC) or `bun run statements --once`.
 // Refuses to start when the reporter is not the book's reporter on chain (R8).
+import { bindKeyRole, keyRole } from "../enclave/keyroles";
 import { loadDeployments } from "../../../sdk/src/deployments";
 import { processEnv } from "../config";
 import { ReplayLog } from "../enclave/replay";
@@ -29,7 +30,8 @@ const sealedNav = (s: Sealer): NavMemory => {
 
 export async function start(env: Record<string, string | undefined> = processEnv(), argv: string[] = process.argv.slice(2)) {
   const c = loadStatementsConfig(env);
-  const sealer = await makeSealer(c);
+  // the reporter container: it may derive the reporter key, never the agent root or the keeper key (keyroles.ts)
+  const sealer = bindKeyRole(await makeSealer(c), keyRole(env.ENCLAVE_KEY_ROLE, "reporter"));
   const reporter = await reporterSigner(sealer);
   const board = new Board(loadDeployments(c.STATEMENTS_CHAIN_ID, c.STATEMENTS_DEPLOYMENTS_DIR).ReceiptBoard, c.STATEMENTS_RPC_URL);
   const chainId = await board.client.getChainId();

@@ -1,4 +1,5 @@
 // Enclave service entry point: `bun run enclave`. Config is validated before anything else (R11, R12).
+import { bindKeyRole, keyRole } from "./keyroles";
 import { brand } from "../../../sdk/src/brands/active";
 import { processEnv } from "../config";
 import { HyperliquidAdapter } from "../venues/hyperliquid";
@@ -29,7 +30,8 @@ async function makeSealer(c: EnclaveConfig): Promise<Sealer> {
 export async function start(env: Record<string, string | undefined> = processEnv(), clock: () => number = () => Date.now()) {
   const c = loadConfig(env);
   const net = c.NET;
-  const sealer = await makeSealer(c);
+  // the trading container: it may derive the agent root, never the keeper or reporter key (keyroles.ts)
+  const sealer = bindKeyRole(await makeSealer(c), keyRole(env.ENCLAVE_KEY_ROLE, "trading"));
   await sealTokenHashes(sealer, { operator: c.ENCLAVE_OPERATOR_TOKEN_SHA256, bot: c.ENCLAVE_BOT_TOKEN_SHA256 });
   // refuses to start on the sealed layout of the build before seats (no migration): the error names what it found
   const vault = await KeyVault.open(sealer, { nowMs: clock(), nMax: c.ENCLAVE_SEATS_MAX, logLine: (s) => console.log(s) });

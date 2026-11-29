@@ -2,13 +2,17 @@
 # owner's spend decision). dstack measures this file: it is embedded byte for byte in app/app-compose.json
 # (app/scripts/enclave/app-compose.sh), and the compose hash is the sha256 of that file; /v1/health reports it.
 # Any edit here changes the compose hash: re-run app/scripts/enclave/app-compose.sh and commit both files.
+# DEV-TIPS keeper hygiene (Backend §4): three separate keys in three separate containers. ENCLAVE_KEY_ROLE is a literal
+# per service (never from the host env) and each container's sealer refuses the other roles' signing roots
+# (app/src/enclave/keyroles.ts): enclave = trading key (agent root), keeper = keeper intent signer, reporter =
+# ReceiptBoard reporter. Each has its own sealed volume. The KMS release policy is app/kms.json (pinned devices).
 name: subrosa-enclave
 services:
   enclave:
     # FS-2: the image is named by digest, never by tag. app/scripts/enclave/build.sh rebuilds it from this repo (the build
     # is reproducible), `--check` refuses a digest that differs from this line and `--pin` rewrites it. The name has no
     # registry yet: a real host needs <registry>/subrosa-enclave@sha256:... of the linux/amd64 build (README).
-    image: subrosa-enclave@sha256:aebb4cf45eeebaf347a9fe8fec5435279671b7c1dca764df5001f3f20aceffaa
+    image: subrosa-enclave@sha256:03b89d2c4c47dcf75558efc62e2d9f235ee4c3d638b9920cbad196f634da92dc
     read_only: true
     user: "1000:1000"
     cap_drop: [ALL]
@@ -18,6 +22,7 @@ services:
       ENCLAVE_PORT: "8787"
       ENCLAVE_VENUES: ${ENCLAVE_VENUES:-hl-tradexyz,hl-kinetiq}
       ENCLAVE_JOBS: api,runner
+      ENCLAVE_KEY_ROLE: trading
       ENCLAVE_OPERATOR_TOKEN_SHA256: ${ENCLAVE_OPERATOR_TOKEN_SHA256:-}
       ENCLAVE_BOT_TOKEN_SHA256: ${ENCLAVE_BOT_TOKEN_SHA256:-}
     ports:
@@ -30,5 +35,51 @@ services:
         source: /var/run/dstack.sock
         target: /var/run/dstack.sock
     restart: unless-stopped
+  keeper:
+    # W1.5 intent signer (D47): holds the keeper key only; W1 derives it and submits nothing
+    image: subrosa-enclave@sha256:03b89d2c4c47dcf75558efc62e2d9f235ee4c3d638b9920cbad196f634da92dc
+    read_only: true
+    user: "1000:1000"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    entrypoint: ["bun", "src/bin/keeper.ts"]
+    environment:
+      ENCLAVE_KEY_ROLE: keeper
+    volumes:
+      - type: volume
+        source: keeper-data
+        target: /data
+      - type: bind
+        source: /var/run/dstack.sock
+        target: /var/run/dstack.sock
+    restart: unless-stopped
+  reporter:
+    # ReceiptBoard reporter (the statements job): holds the reporter key only
+    image: subrosa-enclave@sha256:03b89d2c4c47dcf75558efc62e2d9f235ee4c3d638b9920cbad196f634da92dc
+    read_only: true
+    user: "1000:1000"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    entrypoint: ["bun", "src/bin/statements.ts"]
+    environment:
+      ENCLAVE_KEY_ROLE: reporter
+      STATEMENTS_SEALER: dstack
+      STATEMENTS_DATA_DIR: /data
+      STATEMENTS_NET: ${NET:-testnet}
+      STATEMENTS_RPC_URL: ${STATEMENTS_RPC_URL:-}
+      STATEMENTS_CHAIN_ID: ${STATEMENTS_CHAIN_ID:-}
+      STATEMENTS_BOOK_ID: ${STATEMENTS_BOOK_ID:-}
+      STATEMENTS_BOOK_OPENED: ${STATEMENTS_BOOK_OPENED:-}
+      STATEMENTS_DATABASE_URL: ${STATEMENTS_DATABASE_URL:-}
+    volumes:
+      - type: volume
+        source: reporter-data
+        target: /data
+      - type: bind
+        source: /var/run/dstack.sock
+        target: /var/run/dstack.sock
+    restart: unless-stopped
 volumes:
   sealed-data: {}
+  keeper-data: {}
+  reporter-data: {}
