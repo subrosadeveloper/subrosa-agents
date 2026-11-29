@@ -36,6 +36,12 @@ Environment (no values are ever committed; the key file is passed to git and nev
   SYNC_BRANCH                           private branch to copy (default: main)
   SYNC_PUBLIC_URL                       shown in the final push command (default: a placeholder)
   SYNC_MANIFEST                         manifest path (default: public-manifest.json next to this script)
+  SYNC_CHANGELOG                        optional JSON list of released updates, written by the release runner:
+                                        [{"slot": N, "title": "...", "private": "<landed sha>", "date": "YYYY-MM-DD",
+                                        "notes": "..."}]. Each entry adds "## Update N: <title>" (the GitHub Release
+                                        title) to the public CHANGELOG.md, newest first, IN the public commit that
+                                        copies its private sha, and in every later public tree. Entries whose sha is
+                                        not on the branch yet are ignored. The text goes through every scan above.
 """
 import fnmatch
 import json
@@ -78,6 +84,44 @@ def words_re(words):
 def read_lines(path):
     with open(path) as f:
         return [l.strip() for l in f if l.strip() and not l.lstrip().startswith("#")]
+
+
+CHANGELOG_FILE = "CHANGELOG.md"
+
+
+def load_changelog(path):
+    """The runner's released-update list, one entry per slot (the first wins), in release order."""
+    if not path:
+        return []
+    path = os.path.expanduser(path)
+    if not os.path.isfile(path):
+        return []
+    out, seen = [], set()
+    for e in json.load(open(path)):
+        if int(e["slot"]) in seen:
+            continue
+        seen.add(int(e["slot"]))
+        out.append(e)
+    return out
+
+
+def render_changelog(base, entries):
+    """The private CHANGELOG.md with one "## Update N: <title>" section per entry, newest first, put before the
+    first "## " heading (after the title and intro). The GitHub Release title and the site's /roadmap parser use the
+    same heading."""
+    if not entries:
+        return base
+    block = ""
+    for e in reversed(entries):
+        notes = (e.get("notes") or "").strip()
+        block += "## Update %d: %s\n\nReleased %s.\n\n%s" % (int(e["slot"]), e["title"].strip(), e.get("date", ""),
+                                                               (notes + "\n\n") if notes else "")
+    if not base.strip():
+        return "# Changelog\n\n" + block
+    m = re.search(r"^## ", base, re.M)
+    if not m:
+        return base.rstrip("\n") + "\n\n" + block
+    return base[:m.start()] + block + base[m.start():]
 
 
 def match_glob(path, globs):
@@ -224,6 +268,13 @@ def main():
                 % (base[:12], branch))
     rng = (base + ".." + private_tip) if base else private_tip
     new = git("rev-list", "--reverse", "--first-parent", rng).split()
+    changelog = load_changelog(env_.get("SYNC_CHANGELOG", ""))
+    new_set = set(new)
+    active = []  # entries already in the public tree before this run: their sha is on the branch and synced
+    for e in changelog:
+        if e["private"] not in new_set and subprocess.run(
+                ["git", "merge-base", "--is-ancestor", e["private"], private_tip], capture_output=True).returncode == 0:
+            active.append(e)
     if not new:
         print("nothing to sync: mirror %s = %s (private %s)" % (branch, (state.get("publicSha") or "")[:12],
                                                                 (base or "")[:12]))
@@ -284,6 +335,24 @@ def main():
                     entries.append((mode, typ, None, path, res[1]))
                     continue
             entries.append((mode, typ, sha, path, None))
+        active += [e for e in changelog if e["private"] == c]
+        if active:
+            i = next((k for k, x in enumerate(entries) if x[3] == CHANGELOG_FILE), None)
+            mode, base_text = "100644", ""
+            if i is not None:
+                mode, _, bsha, _, btext = entries[i]
+                base_text = btext if btext is not None else blobs.read(bsha).decode("utf-8", "replace")
+            text = render_changelog(base_text, active)
+            if hits_in(text, CHANGELOG_FILE):
+                text = do_scrub(text)
+                left = hits_in(text, CHANGELOG_FILE)
+                if left:
+                    problems.append("%s changelog entries: %s" % (c[:12], ", ".join(left)))
+            entry = (mode, "blob", None, CHANGELOG_FILE, text)
+            if i is None:
+                entries.append(entry)
+            else:
+                entries[i] = entry
         plans.append({"c": c, "adate": adate, "msg": pub_msg, "entries": entries, "excluded": excluded,
                       "scrubbed": scrubbed})
     blobs.close()

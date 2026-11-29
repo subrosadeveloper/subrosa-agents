@@ -92,6 +92,59 @@ class T(unittest.TestCase):
         R.notify(st, "c", key="public-copy")
         self.assertEqual([m["text"] for m in st["outbox"]], ["a", "c"])
 
+    def write_note(self, uid, body):
+        nd = os.path.join(self.d, "notes")
+        os.makedirs(nd, exist_ok=True)
+        with open(os.path.join(nd, R.note_name(uid)), "w") as f:
+            f.write(body)
+        R.CFG["NOTES_DIR"] = nd
+
+    def test_note_headings_any_case(self):
+        for i, (pub, tg) in enumerate((("## Public notes", "## Telegram"), ("## PUBLIC NOTES", "## TELEGRAM"),
+                                       ("## public Notes", "## telegram"))):
+            uid = f"U{i + 1:02d}"
+            self.write_note(uid, f"# TU{i + 1:02d}. Faster exits (S)\n\nQueue: slot {i + 1}, commit abcdef1\n\n"
+                                 f"{pub}\nExits are faster.\n\n{tg}\nShort post.\n\n## Evidence\nlogs\n")
+            n = R.read_notes(uid)
+            self.assertEqual((n["title"], n["public"], n["telegram"], n["slot"]),
+                             ("Faster exits", "Exits are faster.", "Short post.", i + 1), pub)
+        self.write_note("U09", "# TU09. X\n\n## Public notes extra\nnot this\n")
+        self.assertEqual(R.read_notes("U09")["public"], "")
+
+    def changelog_case(self):
+        self.write_note("U01", "# TU01. One (S)\n\n## PUBLIC NOTES\nPlain one.\n")
+        self.write_note("U02", "# TU02. Two (S)\n\n## Public notes\nPlain two.\n")
+        s = {"slots": [{"slot": 1, "id": "U01", "title": "One", "needs": []},
+                       {"slot": 2, "id": "U02", "title": "Two", "needs": []}]}
+        return s
+
+    def test_changelog_entry_once_and_idempotent(self):
+        s = self.changelog_case()
+        t = {"status": "released", "landedSha": "a" * 40, "releasedAt": "2026-12-01T15:01:00Z", "public": "pending"}
+        self.assertTrue(R.changelog_add(s["slots"][0], t))
+        self.assertFalse(R.changelog_add(s["slots"][0], t))  # a retried public copy writes nothing new
+        t2 = dict(t, landedSha="b" * 40)
+        self.assertFalse(R.changelog_add(s["slots"][0], t2))  # keyed by slot, the first landed sha stays
+        log = R.load("changelog.json", [])
+        self.assertEqual(log, [{"slot": 1, "id": "U01", "title": "One", "private": "a" * 40, "date": "2026-12-01",
+                                "notes": "Plain one."}])
+
+    def test_changelog_nothing_for_held_or_failed(self):
+        s = self.changelog_case()
+        for st in ("held", "pending", "in_progress", "rolled_back", "rollback_failed"):
+            self.assertFalse(R.changelog_add(s["slots"][1], {"status": st, "landedSha": "c" * 40}), st)
+        self.assertFalse(R.changelog_add(s["slots"][1], {"status": "released"}))
+        self.assertEqual(R.load("changelog.json", []), [])
+
+    def test_release_title_equals_changelog_heading(self):
+        # sync-public renders "## Update N: <title>" from the entry; release_tick titles the Release the same way
+        s = self.changelog_case()
+        R.changelog_add(s["slots"][1], {"status": "released", "landedSha": "d" * 40, "releasedAt": "2026-12-01T16:00:00Z"})
+        e = R.load("changelog.json", [])[0]
+        self.assertEqual(f"Update {e['slot']}: {e['title']}", f"Update {s['slots'][1]['slot']}: {s['slots'][1]['title']}")
+        import inspect
+        self.assertIn('"title": f"Update {u[\'slot\']}: {u[\'title\']}"', inspect.getsource(R.release_tick))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=1)

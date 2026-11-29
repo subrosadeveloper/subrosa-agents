@@ -73,6 +73,7 @@ DEFAULTS = {
     "TRANSIENT_ALERT_AFTER": "3",
     "POST_CHECK": "",
     "SANDBOX": "0",
+    "SYNC_SCRIPT": ".github/scripts/sync/sync-public.py",  # relative to REPO (private main); the sandbox points it at the worktree
 }
 PKGS = ("sdk", "app", "web")
 
@@ -282,7 +283,8 @@ def read_notes(uid, notes_dir=None):
     title = re.sub(r"\s*\((XS|S|M|L|XL)\)\s*$", "", re.sub(r"^#\s*TU[A-Z]?\d+\.\s*", "", head)).strip()
 
     def section(name):
-        m = re.search(r"^## " + re.escape(name) + r"\s*\n(.*?)(?=^## |\Z)", text, re.S | re.M)
+        # headings match in any case: most queue notes say "## PUBLIC NOTES"
+        m = re.search(r"^## " + re.escape(name) + r"[ \t]*\n(.*?)(?=^## |\Z)", text, re.S | re.M | re.I)
         return m.group(1).strip() if m else ""
 
     q = re.search(r"Queue: slot (\d+), commit ([0-9a-f]{7,40})", text)
@@ -641,13 +643,33 @@ def sync_env():
     return env
 
 
+def changelog_add(u, t):
+    """One public CHANGELOG.md entry per released update, keyed by slot: written once, never again on a retry, and only
+    for an update that is out (status released with a landed sha). sync-public.py puts it in the public commit that
+    copies the landed sha, heading "## Update N: <title>", the GitHub Release title."""
+    if t.get("status") != "released" or not t.get("landedSha"):
+        return False
+    log = load("changelog.json", [])
+    if any(int(e["slot"]) == int(u["slot"]) for e in log):
+        return False
+    n = read_notes(u["id"])
+    log.append({"slot": u["slot"], "id": u["id"], "title": u["title"], "private": t["landedSha"],
+                "date": (t.get("releasedAt") or iso(now()))[:10], "notes": n["public"]})
+    save("changelog.json", log)
+    return True
+
+
 def public_tick(st, s):
     pend = [u for u in s["slots"] if st["slots"][str(u["slot"])].get("public") == "pending"]
     if not pend:
         return
+    for u in pend:
+        changelog_add(u, st["slots"][str(u["slot"])])
     git("checkout", "-q", "-f", "-B", "main", "origin/main")
     env = sync_env()
-    code, out = run([sys.executable, ".github/scripts/sync/sync-public.py"], cwd=CFG["REPO"], env=env, timeout=1800)
+    env["SYNC_CHANGELOG"] = path("changelog.json")
+    script = CFG["SYNC_SCRIPT"] if sandbox() else DEFAULTS["SYNC_SCRIPT"]  # the box always runs private main's copy
+    code, out = run([sys.executable, script], cwd=CFG["REPO"], env=env, timeout=1800)
     with open(path("log/sync.log"), "a") as f:
         f.write(f"--- {iso(now())}\n{out}\nexit {code}\n")
     if code == 0 and inject("public_push", pend[0]["slot"]):

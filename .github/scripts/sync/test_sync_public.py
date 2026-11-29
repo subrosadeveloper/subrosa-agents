@@ -273,6 +273,69 @@ class SyncPublicTest(unittest.TestCase):
         self.assertIn("file src/k.ts: personal word", r.stderr)
         self.assertEqual(self.snapshot(), before)
 
+    # public CHANGELOG.md entries from the release runner
+    def write_changelog(self, entries):
+        path = os.path.join(self.side, "changelog.json")
+        with open(path, "w") as f:
+            json.dump(entries, f)
+        return {"SYNC_CHANGELOG": path}
+
+    def public_file(self, rev, path="CHANGELOG.md"):
+        return run(["git", "show", "%s:%s" % (rev, path)], cwd=self.mirror, env=self.base_env, check=False).stdout
+
+    def test_changelog_entry_lands_in_the_updates_own_public_commit(self):
+        self.commit({"CHANGELOG.md": "# Changelog\n\nIntro line.\n\n## Unreleased\n\n- older work\n"}, "changelog")
+        self.assertEqual(self.sync().returncode, 0)
+        u1 = self.commit({"src/u1.ts": "1\n"}, "feat: update one")
+        u2 = self.commit({"docs/only.md": "x\n"}, "docs: private only update")
+        later = self.commit({"src/later.ts": "1\n"}, "later work")
+        ex = self.write_changelog([
+            {"slot": 1, "title": "First thing", "private": u1, "date": "2026-12-01", "notes": "Plain notes one."},
+            {"slot": 2, "title": "Second thing", "private": u2, "date": "2026-12-01", "notes": "Plain notes two."},
+            {"slot": 1, "title": "dup", "private": u1, "date": "2026-12-02", "notes": "dup"},
+            {"slot": 3, "title": "Not landed", "private": "0" * 40, "date": "2026-12-01", "notes": ""}])
+        r = self.sync(extra=ex)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        mp = {}
+        for line in open(self.state + ".map.jsonl"):
+            x = json.loads(line)
+            mp[x["private"]] = x["public"]
+        one = self.public_file(mp[u1])
+        self.assertIn("## Update 1: First thing\n\nReleased 2026-12-01.\n\nPlain notes one.", one)
+        self.assertNotIn("Update 2", one)
+        self.assertLess(one.index("Intro line."), one.index("## Update 1:"))
+        self.assertLess(one.index("## Update 1:"), one.index("## Unreleased"))
+        # a private-only update still gets a public commit: its changelog entry is a public change
+        two = self.public_file(mp[u2])
+        self.assertLess(two.index("## Update 2: Second thing"), two.index("## Update 1: First thing"))
+        tip = self.public_file("main")
+        self.assertEqual(tip.count("## Update 1:"), 1)
+        self.assertEqual(tip.count("## Update 2:"), 1)
+        self.assertNotIn("Not landed", tip)
+        self.assertNotIn("dup", tip)
+        self.assertEqual(mp[later], self.mirror_git("rev-parse", "main").strip())
+        # retry with the same list: nothing new, nothing written twice; a later commit keeps both entries once
+        r2 = self.sync(extra=ex)
+        self.assertIn("nothing to sync", r2.stdout)
+        self.commit({"src/more.ts": "1\n"}, "more work")
+        self.assertEqual(self.sync(extra=ex).returncode, 0)
+        tip = self.public_file("main")
+        self.assertEqual((tip.count("## Update 1:"), tip.count("## Update 2:")), (1, 1))
+        # the private CHANGELOG.md is unchanged
+        self.assertNotIn("Update 1", run(["git", "show", "main:CHANGELOG.md"], cwd=self.priv, env=self.base_env).stdout)
+
+    def test_changelog_without_entries_is_the_private_file(self):
+        self.commit({"CHANGELOG.md": "# Changelog\n\n## Unreleased\n"}, "changelog")
+        r = self.sync(extra=self.write_changelog([]))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.public_file("main"), "# Changelog\n\n## Unreleased\n")
+
+    def test_forbidden_word_in_changelog_entry_refused(self):
+        u = self.commit({"src/u.ts": "1\n"}, "feat: u")
+        r = self.sync(extra=self.write_changelog(
+            [{"slot": 1, "title": "Thanks zorblax", "private": u, "date": "2026-12-01", "notes": ""}]))
+        self.assert_refused(r, "changelog entries: personal word")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=1)

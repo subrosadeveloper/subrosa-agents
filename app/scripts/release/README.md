@@ -25,6 +25,11 @@ side channels: sync-public.py into the mirror + push public; GitHub Release `upd
   alerts, and leaves the slot `rollback_failed` (fix by hand, `subrosa-release-resolve N released|rolled_back`, then
   `subrosa-release-resume`).
 - A held update holds only the updates that need it; status prints `waits on slot N`. `subrosa-release-resume N` puts it back.
+- Public CHANGELOG.md: before each public copy the runner adds one entry per released update to
+  `STATE_DIR/changelog.json` (keyed by slot, written once, never for a held, failed or rolled-back update);
+  sync-public.py (`SYNC_CHANGELOG`) puts `## Update N: <title>` (the GitHub Release title) with the date and the
+  public notes into the public CHANGELOG.md, newest first, in the same signed public commit that copies the update.
+  Note headings match in any case (`## PUBLIC NOTES` or `## Public notes`).
 - Public copy, Release and Telegram failures never block the next update; they retry each pass, alerts keyed by cause, hourly.
 - Times are UTC only (`Z`); `subrosa-release-move-launch <ISO Z>` is refused once an update is out.
 

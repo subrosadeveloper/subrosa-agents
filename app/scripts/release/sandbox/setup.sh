@@ -79,6 +79,8 @@ sed -e "s|^PRIVATE_REMOTE=.*|PRIVATE_REMOTE=$PRIV|" -e "s|^PUBLIC_REMOTE=.*|PUBL
     -e "s|^GH_API=.*|GH_API=http://127.0.0.1:$PORT|" -e "s|^GH_UPLOADS=.*|GH_UPLOADS=http://127.0.0.1:$PORT|" \
     -e "s|^TG_API=.*|TG_API=http://127.0.0.1:$PORT|" -e "s|^GH_REPO=.*|GH_REPO=sandbox/subrosa|" \
     -e "s|^SANDBOX=.*|SANDBOX=1|" -e "s|^PG_BIN=.*|PG_BIN=$(ls -d /usr/lib/postgresql/*/bin | tail -1)|" $R/paths.conf.example > /etc/subrosa-release/paths.conf
+# the publish step runs this worktree's sync-public.py (the seed's private main may not have it yet; sandbox only)
+echo "SYNC_SCRIPT=/src/.github/scripts/sync/sync-public.py" >> /etc/subrosa-release/paths.conf
 printf 'GH_TOKEN=sandbox-gh-token\nTG_TOKEN=sandbox-tg-token\nTG_CHAT=-1000000000001\n' > /etc/subrosa-release/env
 chmod 0600 /etc/subrosa-release/env
 nohup python3 $R/sandbox/fake-endpoints.py $PORT sandbox-gh-token sandbox-tg-token >/var/log/fake-endpoints.log 2>&1 &

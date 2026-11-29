@@ -112,6 +112,7 @@ code, out = sh(["env", f"SUBROSA_RELEASE_CONF=/etc/subrosa-release/paths.conf", 
 check("init builds the 72-slot schedule from the order, the notes and the queue", code == 0 and "72 slots" in out, out.strip()[-160:])
 S = sched()
 N = len(S["slots"])
+sched_title = {u["slot"]: u["title"] for u in S["slots"]}
 seed_priv, seed_pub = gitc(PRIV, "rev-parse", "main"), gitc(PUB, "rev-parse", "main")
 
 if SC == "clean":
@@ -270,6 +271,15 @@ mp = {}
 for line in open(H + "/sync/public-state.json.map.jsonl"):
     r = json.loads(line); mp[r["private"]] = r["public"]
 check("public map covers every landed update", all(s in mp for s in landed), f"{sum(s in mp for s in landed)}/{len(REL)} released")
+cl_tip = sh(["git", "-C", PUB, "show", "main:CHANGELOG.md"])[1]
+heads = [int(m) for m in re.findall(r"^## Update (\d+): ", cl_tip, re.M)]
+own = [s for s in REL if (lambda pc: pc and f"## Update {s}: " in sh(["git", "-C", PUB, "show", f"{pc}:CHANGELOG.md"])[1]
+                          and f"## Update {s}: " not in sh(["git", "-C", PUB, "show", f"{pc}~1:CHANGELOG.md"])[1])(mp.get(st["slots"][str(s)]["landedSha"]))]
+cl_log = json.load(open(ST + "/changelog.json")) if os.path.exists(ST + "/changelog.json") else []
+check("crypto-tech-updates#1 public CHANGELOG.md: one '## Update N: <title>' per released update, newest first, added in the update's own signed public commit",
+      sorted(heads) == REL and len(heads) == len(set(heads)) and len(own) == len(REL) and len(cl_log) == len(REL)
+      and heads == [int(e["slot"]) for e in reversed(cl_log)] and all(f"## Update {s}: {sched_title[s]}" in cl_tip for s in REL),
+      f"{len(heads)} headings ({len(set(heads))} distinct), {len(own)}/{len(REL)} in their own commit, {len(cl_log)} runner entries")
 rels = {r["tag_name"]: r for r in dump["releases"]}
 good = [t for t in (f"update-{s:02d}" for s in REL) if t in rels and len(rels[t]["assets"]) == 2
         and all(a["png"] for a in rels[t]["assets"]) and rels[t]["body"].startswith("![")
