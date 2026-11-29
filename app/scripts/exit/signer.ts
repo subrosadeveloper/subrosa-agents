@@ -5,7 +5,7 @@
 // Derivation and typed data come from the sdk itself, so this cannot drift from what the website signs.
 import { rootFromSignature, deriveMaster, DERIVE_MESSAGE } from "../../../sdk/src/derive";
 import { withdrawTypedData, revokeTypedData } from "../../../sdk/src/vault";
-import { withdraw3TypedData } from "../../../sdk/src/venues/hyperliquid";
+import { hyperCoreToEvmTypedData, withdraw3TypedData } from "../../../sdk/src/venues/hyperliquid";
 import { sendAssetTypedData, usdClassTransferTypedData } from "../../../web/src/wiring/exit-hl";
 import { brand } from "../../../sdk/src/brands/active";
 import { privateKeyToAccount } from "../../../sdk/node_modules/viem/accounts/index";
@@ -79,6 +79,18 @@ async function main() {
       const a = account(req.index, req.expect);
       let built: ReturnType<typeof sendAssetTypedData>;
       try { built = sendAssetTypedData({ master: a.address, sourceDex: p.sourceDex, destinationDex: p.destinationDex, amountUsd: p.amount, time: Number(big(p.time, "time")), mainnet: p.mainnet === true }); }
+      catch { return fail("bad_args"); }
+      const s = splitSig(await a.signTypedData(built.typedData as any));
+      return out({ signer: a.address, body: { action: built.action, nonce: built.action.nonce, signature: { r: s.r, s: s.s, v: parseInt(s.v, 16) } } });
+    }
+    case "hlevm": {
+      // Row 79 (Backend B:220): HyperCore -> the master's own HyperEVM address. A sendAsset of USDC to the USDC system
+      // address, credited on HyperEVM to the sender (the master). No destination field: it can only pay the master.
+      const p = req.params ?? {};
+      if (typeof p.sourceDex !== "string" || typeof p.amount !== "string") fail("bad_args");
+      const a = account(req.index, req.expect);
+      let built: ReturnType<typeof hyperCoreToEvmTypedData>;
+      try { built = hyperCoreToEvmTypedData({ sourceDex: p.sourceDex, amountUsd: p.amount, nonce: Number(big(p.time, "time")), mainnet: p.mainnet === true }); }
       catch { return fail("bad_args"); }
       const s = splitSig(await a.signTypedData(built.typedData as any));
       return out({ signer: a.address, body: { action: built.action, nonce: built.action.nonce, signature: { r: s.r, s: s.s, v: parseInt(s.v, 16) } } });

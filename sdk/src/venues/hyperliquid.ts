@@ -96,3 +96,36 @@ export function withdraw3TypedData(a: { destination: Address; amountUsd: string;
   };
   return { action, typedData };
 }
+
+/** USDC on HyperCore (spotMeta token 0, read live 2026-11-29): its tokenId per network, and its HyperEVM link
+ *  (evmContract mainnet 0x6b9e773128f453f5c2c60935ee2de2cbc5390a24, testnet 0x0b80659a4076e9e93c7dbe0f10675a16a3e5c206). */
+export const HL_USDC_TOKEN = { mainnet: "USDC:0x6d1e7cde53ba9467b783cb7c530ce054", testnet: "USDC:0xeb62eee3685fc4c43992febcd9e75443" } as const;
+/** HyperCore system address of token index 0 (USDC): first byte 0x20, then the index big-endian (Hyperliquid docs,
+ *  "HyperCore <> HyperEVM transfers"). A sendAsset to it is credited on HyperEVM to the SENDER of the action. */
+export const HL_USDC_SYSTEM_ADDRESS = "0x2000000000000000000000000000000000000000" as const;
+
+/** Row 79 (Backend B:220): "HyperCore withdrawal back to the master's HyperEVM address". A `sendAsset` of USDC from one
+ *  of the master's dexes ("" = main, "xyz" = trade.xyz, ...) to the USDC system address, destinationDex "spot": HyperCore
+ *  credits the same USDC to the master's own address on HyperEVM. Signed by the MASTER only (sendAsset is user-only on
+ *  Hyperliquid and in HL_REFUSED_ACTIONS for our agent signer). Pure: no fetch, no Subrosa service, never gated (no
+ *  pause, delay or allow-list here). Typed data follows hyperliquid-python-sdk SEND_ASSET_SIGN_TYPES. */
+export function hyperCoreToEvmTypedData(a: { sourceDex: string; amountUsd: string; nonce: number; mainnet: boolean }) {
+  if (!/^\d+(\.\d+)?$/.test(a.amountUsd) || Number(a.amountUsd) <= 0) throw new Error("amountUsd must be a positive plain decimal string");
+  if (typeof a.sourceDex !== "string" || a.sourceDex === "spot" || !/^[A-Za-z0-9<>_-]{0,16}$/.test(a.sourceDex)) throw new Error("sourceDex must be a perp dex name (\"\" = main)");
+  if (!Number.isSafeInteger(a.nonce) || a.nonce <= 0) throw new Error("nonce must be a ms timestamp");
+  const hyperliquidChain = a.mainnet ? "Mainnet" : "Testnet";
+  const token = a.mainnet ? HL_USDC_TOKEN.mainnet : HL_USDC_TOKEN.testnet;
+  const message = { hyperliquidChain, destination: HL_USDC_SYSTEM_ADDRESS, sourceDex: a.sourceDex, destinationDex: "spot", token, amount: a.amountUsd, fromSubAccount: "", nonce: a.nonce };
+  const action = { type: "sendAsset", signatureChainId: HL_SIGNATURE_CHAIN_ID, ...message };
+  const typedData = {
+    domain: { name: "HyperliquidSignTransaction", version: "1", chainId: Number(HL_SIGNATURE_CHAIN_ID), verifyingContract: "0x0000000000000000000000000000000000000000" as Address },
+    types: { "HyperliquidTransaction:SendAsset": [
+      { name: "hyperliquidChain", type: "string" }, { name: "destination", type: "string" },
+      { name: "sourceDex", type: "string" }, { name: "destinationDex", type: "string" },
+      { name: "token", type: "string" }, { name: "amount", type: "string" },
+      { name: "fromSubAccount", type: "string" }, { name: "nonce", type: "uint64" }] },
+    primaryType: "HyperliquidTransaction:SendAsset" as const,
+    message: { ...message, nonce: BigInt(a.nonce) },
+  };
+  return { action, typedData };
+}
