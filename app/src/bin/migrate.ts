@@ -3,10 +3,11 @@
 //   SUBROSA_DATABASE_URL='postgres://subrosa@/subrosa?host=/var/run/postgresql&port=5434' bun src/bin/migrate.ts
 // Password: PGPASSWORD (app/hosting/subrosa-run sets it from the db.password file).
 import postgres from "postgres";
+import { processEnv } from "../config";
 import { SCHEMA } from "../statements/store";
 import { BOT_SCHEMA } from "../bot/store";
 
-const url = process.env.SUBROSA_DATABASE_URL;
+const url = processEnv().SUBROSA_DATABASE_URL;
 if (!url || !/^postgres(ql)?:\/\//.test(url)) {
   console.error("migrate: set SUBROSA_DATABASE_URL to a postgres:// url (no password in it)");
   process.exit(2);

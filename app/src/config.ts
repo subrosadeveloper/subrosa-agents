@@ -7,6 +7,7 @@
 //   mcp         src/mcp/config.ts         loadConfig            MCP_* (refuses any key, keystore or password variable)
 //   usage       src/usage/main.ts         main                  USAGE_* (an operator report, run by app/scripts/usage)
 //   sealers     this file                 sealerEnv             DSTACK_SIMULATOR_ENDPOINT, NODE_ENV
+//   migrate     src/bin/migrate.ts        (top level)           SUBROSA_DATABASE_URL (an operator one-shot)
 // safeConfigSummary() turns a parsed config into one log line with every secret reduced to "set".
 import { z } from "zod";
 // This module imports nothing from the services (the sealers import it, and the services import the sealers).
