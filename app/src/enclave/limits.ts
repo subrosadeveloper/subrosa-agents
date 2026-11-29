@@ -59,7 +59,7 @@
 //   Two single files still grow with use and are rewritten whole. Neither is reachable from a master's route:
 //   links/index (one entry per Telegram link, written by the bot's routes under the bot token) and config/kill
 //   (one entry per master the operator braked, written by the operator's route).
-import { inRange } from "../region";
+import { inRange } from "../net";
 
 export interface ApiLimits {
   bodyMaxBytes: number; //         any /v1/masters body, checked before it is read

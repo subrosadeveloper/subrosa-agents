@@ -13,33 +13,9 @@ export interface CountryOpts {
   lookup?: (ip: string) => string | undefined; // db mode: ip -> ISO2 (in memory)
 }
 
-export function ipv4ToInt(ip: string): number | undefined {
-  const p = ip.split(".");
-  if (p.length !== 4) return undefined;
-  let n = 0;
-  for (const s of p) {
-    if (!/^\d{1,3}$/.test(s) || Number(s) > 255) return undefined;
-    n = n * 256 + Number(s);
-  }
-  return n;
-}
-
-export function inRange(ip: string | undefined, ranges: string[] | undefined): boolean {
-  if (!ip || !ranges?.length) return false;
-  const clean = ip.replace(/^::ffff:/i, "");
-  for (const r of ranges) {
-    const [base, bitsS] = r.trim().split("/");
-    if (bitsS === undefined) {
-      if (clean.toLowerCase() === base.toLowerCase()) return true;
-      continue;
-    }
-    const a = ipv4ToInt(clean), b = ipv4ToInt(base), bits = Number(bitsS);
-    if (a === undefined || b === undefined || !Number.isInteger(bits) || bits < 0 || bits > 32) continue;
-    const mask = bits === 0 ? 0 : (0xffffffff << (32 - bits)) >>> 0;
-    if (((a & mask) >>> 0) === ((b & mask) >>> 0)) return true;
-  }
-  return false;
-}
+// IP helpers live in ../net (IPv4 and IPv6 ranges, 119ef4f); one copy for every caller.
+export { ipv4ToInt, inRange } from "../net";
+import { inRange } from "../net";
 
 export function countryFrom(req: Request, mode: Mode, opts: CountryOpts = {}): string | undefined {
   try {
