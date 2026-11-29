@@ -6,7 +6,7 @@ import { nyTime } from "../../../sdk/src/calendar";
 import { heldOn, posKey, type BookState, type Intent } from "../../../sdk/src/policy";
 import { compile, settleRule, type Obligation, type Rule, type RuleState } from "../mandate/rules";
 import type { Mandate } from "../mandate/parse";
-import { VENUE_MARKETS, heldStockExposure, venueMarketId, type Network, type PerpVenue } from "../mandate/markets";
+import { VENUE_MARKETS, heldStockExposure, routeOf, venueMarketId, type Network, type PerpVenue } from "../mandate/markets";
 import { weekOf } from "../mandate/time";
 import type { VenueAdapter, VenueOrder } from "../venues/types";
 import { sha256Hex, utcDay } from "./canon";
@@ -636,6 +636,11 @@ export class Runner {
   private async decideOne(m: MasterState, intent: Intent, nowMs: number, cfgHash: `0x${string}`, seed: string,
     g: { killed: boolean; readFailed: Partial<Record<AgentVenue, boolean>>; expired: Partial<Record<AgentVenue, boolean>>; skew: (v: AgentVenue) => boolean }, res: TickResult, rule?: string): Promise<boolean> {
     res.intents++;
+    // Backend §5.2: the gate checks the ids the order signs (core asset id, HIP-3 deployer), resolved from the listings
+    if (intent.route === undefined) {
+      const route = routeOf(m.network, intent.venue as PerpVenue, intent.market);
+      if (route) intent = { ...intent, route };
+    }
     const v = intent.venue as AgentVenue;
     const hasKey = this.keyState(m, v, nowMs) === "ok";
     const gates: Gates = { kill: g.killed, keyExpired: !hasKey, readFailed: !!g.readFailed[v], clockSkew: g.skew(v) };

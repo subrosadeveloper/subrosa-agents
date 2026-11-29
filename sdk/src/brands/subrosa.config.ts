@@ -1,6 +1,13 @@
 // SUBROSA AGENTS: your private agent. One agent per person, plain-language mandates, stock, index and
 // commodity perps on Hyperliquid HIP-3, nobody can see it's you or copy what it does.
 import type { BrandConfig } from "../brand";
+import { CORE_ASSETS, HIP3_DEXES, type HlNetwork } from "./hl-listings";
+
+// Backend §5.2: HyperCore markets by asset id (every live core perp on the fetch date), HIP-3 by deployer id.
+const allowFor = (n: HlNetwork) => ({
+  coreAssetIds: Object.values(CORE_ASSETS[n]).sort((a, b) => a - b),
+  hip3Deployers: [...new Set(Object.values(HIP3_DEXES[n]).map((d) => d.deployer))],
+});
 
 export const subrosa: BrandConfig = {
   name: "Subrosa Agents",
@@ -25,6 +32,7 @@ export const subrosa: BrandConfig = {
     },
     venues: ["hl-tradexyz", "hl-kinetiq", "hl-core"],
     markets: ["SPX", "NDX", "NVDA", "TSLA", "AAPL", "MSFT", "AMZN", "META", "GOOGL", "XAU", "XAG", "CL"],
+    allow: { mainnet: allowFor("mainnet"), testnet: allowFor("testnet") },
     minOrderUsd: 10,
     maxOrderUsd: 2_500,
     maxGrossUsd: 25_000,

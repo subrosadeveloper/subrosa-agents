@@ -5,13 +5,13 @@ import { brand } from "../../../../sdk/src/brands/active";
 import { accountTag } from "../../../../sdk/src/receipts";
 import { rng } from "../../../../sdk/src/rng";
 import { keccak256, keccakUtf8 } from "../keccak";
-import { KIND, VENUE_MARKETS, firstVenueListing } from "../markets";
+import { KIND, VENUE_MARKETS, firstVenueListing, isAllowedMarket } from "../markets";
 import { parseMandate } from "../parse";
 
 describe("R9 markets", () => {
   test("every mapped market is on the brand allow-list", () => {
     for (const net of Object.values(VENUE_MARKETS)) for (const venue of Object.values(net)) for (const sym of Object.keys(venue)) {
-      expect(brand.policy.markets).toContain(sym);
+      expect(isAllowedMarket(sym)).toBe(true);
       expect(KIND[sym]).toBeDefined();
     }
   });
@@ -31,9 +31,8 @@ describe("R9 markets", () => {
   test("index mapping: SPX/NDX on trade.xyz on mainnet; testnet hl-tradexyz has NDX only", () => {
     expect(VENUE_MARKETS.mainnet["hl-tradexyz"].SPX).toBe("xyz:SP500");
     expect(VENUE_MARKETS.mainnet["hl-tradexyz"].NDX).toBe("xyz:XYZ100");
-    // Kinetiq (dex mkts: BVIV only, 2026-11-27) and core perps (crypto) list no policy market yet
+    // Kinetiq (dex mkts: BVIV only, 2026-11-27) lists no policy market yet; core perps map as core:<coin> (spec-gaps test)
     expect(Object.keys(VENUE_MARKETS.mainnet["hl-kinetiq"])).toEqual([]);
-    expect(Object.keys(VENUE_MARKETS.mainnet["hl-core"])).toEqual([]);
     expect(VENUE_MARKETS.testnet["hl-tradexyz"].SPX).toBeUndefined();
     expect(firstVenueListing("mainnet", "NVDA")).toBe("hl-tradexyz");
   });

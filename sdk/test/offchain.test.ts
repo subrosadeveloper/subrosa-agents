@@ -34,6 +34,7 @@ const POLICY: PolicyConfig = {
     weekend: { maxLeverage: 2, sizeMult: 0.25, allowNewRisk: true }, holiday: { maxLeverage: 2, sizeMult: 0.25, allowNewRisk: false },
   },
   venues: ["hl-tradexyz", "hl-kinetiq", "hl-core"], markets: ["NVDA", "SPX"],
+  allow: { mainnet: { coreAssetIds: [0, 1], hip3Deployers: ["0x88806a71d74ad0a510b350545c9ae490912f0888"] }, testnet: { coreAssetIds: [], hip3Deployers: [] } },
   minOrderUsd: 10, maxOrderUsd: 2_500, maxGrossUsd: 25_000, maxMarketUsd: 10_000, dayCapUsd: 10_000,
   minLiqBufferPct: 0.25, drawdownKillPct: 0.2, maxOpenPositions: 6,
 };

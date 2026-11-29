@@ -14,12 +14,20 @@ export const HL_VENUE_DEX: Readonly<Record<HlVenue, string>> = { "hl-core": "", 
 /** W2 venues: parsed and named, refused until enabled (D46). */
 export const W2_VENUES: readonly VenueId[] = ["elysium-spot"];
 
+/** Where an intent trades, resolved from the listings before the gate: the network, the Hyperliquid asset id the order
+ *  signs, and for a HIP-3 market the dex deployer. The allow-list speaks these ids (Backend §5.2: HyperCore markets by
+ *  asset id, HIP-3 deployers by their on-chain deployer id). */
+export type HlNetwork = "mainnet" | "testnet";
+export interface Route { network: HlNetwork; assetId: number; deployer?: string }
+export interface AllowList { coreAssetIds: number[]; hip3Deployers: string[] }
+
 export interface RegimeLimits { maxLeverage: number; sizeMult: number; allowNewRisk: boolean }
 
 export interface PolicyConfig {
   regimes: Record<Regime, RegimeLimits>;
   venues: VenueId[];
-  markets: string[]; //            allow-list, e.g. "NVDA", "SPX", "XAU"
+  markets: string[]; //            HIP-3 canonical symbols, e.g. "NVDA", "SPX", "XAU"
+  allow: Record<HlNetwork, AllowList>; // HyperCore asset ids and HIP-3 deployer ids, per network
   minOrderUsd: number;
   maxOrderUsd: number;
   maxGrossUsd: number; //          sum |notional| across the book
@@ -38,6 +46,8 @@ export interface Intent {
   leverage: number;
   reduceOnly: boolean;
   maintMarginFrac: number; //      venue maintenance margin fraction for this market
+  /** Required on hl-core (no asset id, no trade); on a HIP-3 venue it adds the deployer check. */
+  route?: Route;
 }
 
 export interface BookState {
@@ -58,6 +68,25 @@ export const heldOn = (p: Record<string, number>, venue: string, market: string)
 /** |notional| on `market` summed over every venue (never netted across venues). */
 export const marketGross = (p: Record<string, number>, market: string): number =>
   Object.entries(p).reduce((a, [k, u]) => a + (k === market || k.endsWith(`|${market}`) ? Math.abs(u) : 0), 0);
+
+const HIP3_BASE = 100_000;
+/** Allow-list check by id: null = allowed, else the reject reason. hl-core: the route's asset id must be a core id on the
+ *  allow-list. HIP-3: the canonical symbol must be allowed, and a given route must carry an allowed deployer and a HIP-3
+ *  asset id. Fails closed on a missing or malformed route. */
+export function listingRejection(c: PolicyConfig, venue: VenueId, market: string, route?: Route): string | null {
+  const allow = route ? c.allow?.[route.network] : undefined;
+  if (route && !allow) return "market_not_allowed";
+  if (venue === "hl-core") {
+    if (!route || !allow || !Number.isInteger(route.assetId) || route.assetId < 0 || route.assetId >= HIP3_BASE || route.deployer !== undefined) return "market_not_allowed";
+    return allow.coreAssetIds.includes(route.assetId) ? null : "market_not_allowed";
+  }
+  if (!c.markets.includes(market)) return "market_not_allowed";
+  if (route) {
+    if (!Number.isInteger(route.assetId) || route.assetId < HIP3_BASE) return "market_not_allowed";
+    if (!route.deployer || !allow!.hip3Deployers.includes(route.deployer.toLowerCase())) return "deployer_not_allowed";
+  }
+  return null;
+}
 
 export interface Decision {
   action: "allow" | "clip" | "reject";
@@ -80,7 +109,8 @@ export function dispose(i: Intent, s: BookState, c: PolicyConfig, nowMs: number)
   const reject = (why: string): Decision => ({ action: "reject", notionalUsd: 0, leverage: 0, regime: reg, reasons: [...reasons, why] });
 
   if (!c.venues.includes(i.venue)) return reject("venue_not_allowed");
-  if (!c.markets.includes(i.market)) return reject("market_not_allowed");
+  const listing = listingRejection(c, i.venue, i.market, i.route);
+  if (listing) return reject(listing);
   if (!(i.notionalUsd > 0) || !(i.leverage >= 1)) return reject("bad_intent");
 
   // Exits are never gated: reduce-only orders pass in every regime, even with the kill switch on,
