@@ -5,6 +5,7 @@ import { Reveal } from "@/components/ui/reveal";
 import type { newsletter as newsletterData } from "@/data/mocks/home";
 
 import { NewsletterEnvelope } from "./newsletter-envelope";
+import { SocialLinks } from "./social-links";
 
 export interface NewsletterSectionProps {
   content: typeof newsletterData;
@@ -23,6 +24,10 @@ export const NewsletterSection = ({ content }: NewsletterSectionProps) => (
           {/* Figma 5628:8819 / 5934:8799 / 5975:1992: Monthly note is an H3 (482px wide at 1440). */}
           <h2 className="w-120.5 pt-5 text-h3 text-ink to-laptop:w-full to-laptop:text-h3-md">{content.title}</h2>
           <p className="w-110 pt-4 text-body-m text-muted to-laptop:w-full">{content.text}</p>
+        </div>
+        <div className="updates-social">
+          <SocialLinks only={["X", "Telegram"]} />
+          <p className="pt-4 text-body-s text-muted">Our social channels are coming soon.</p>
         </div>
       </div>
 

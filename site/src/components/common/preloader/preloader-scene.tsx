@@ -91,7 +91,7 @@ export const PreloaderScene = ({ balance, balanceLabel, onReveal, onDone }: Prel
             color: f.ink ? fly.p.to([0, 1], f.ink) : "var(--on-dark)",
           }}
         >
-          <animated.img src="/brand/subrosa-eye.webp" alt="" className="size-full rounded-full object-cover" style={{ opacity: build.bar.v, clipPath: build.bar.v.to((v) => `inset(${(1-v)*100}% 0 0)` ) }} />
+          <animated.img src="/brand/subrosa-eye.png" alt="" className="size-full rounded-full object-cover" style={{ opacity: build.bar.v, clipPath: build.bar.v.to((v) => `inset(${(1-v)*100}% 0 0)` ) }} />
         </animated.div>
         <SweepCounter build={build} label={balanceLabel} style={{ opacity: fly.p.to((p) => 1 - Math.min(1, p * 3)), transform: fly.p.to((p) => `translateY(${p * 12}px)`) }} />
       </div>

@@ -1,7 +1,6 @@
 'use client';
 
 import Link from 'next/link';
-import { usePathname } from 'next/navigation';
 import { createPortal } from 'react-dom';
 import { AnimatePresence, animate, motion, useMotionValue, useReducedMotion } from 'motion/react';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
@@ -22,16 +21,10 @@ const menus: { key: Menu; label: string; short: string; eyebrow: string; intro: 
   { key: 'more', label: 'More', short: 'More', eyebrow: 'STAY IN THE KNOW', intro: 'More from Subrosa.', links: [
     { label: 'Pricing', detail: 'Simple monthly plans', href: '#pricing' },
     { label: 'Updates', detail: 'Follow along', href: '#updates' },
-    { label: 'Roadmap', detail: 'What comes next', href: '/roadmap/' },
-    { label: 'Changelog', detail: 'Every change so far', href: '/changelog/' },
   ] },
 ];
 
-/** Section anchors point at the home page when the navbar is on another page. */
-const resolveHref = (href: string, home: boolean) => (home || !href.startsWith('#') ? href : href === '#top' ? '/' : `/${href}`);
-
 export function MorphNavbar() {
-  const home = usePathname() === '/';
   const reduce = useReducedMotion();
   const [mounted, setMounted] = useState(false);
   useEffect(() => { setMounted(true); }, []);
@@ -90,7 +83,7 @@ export function MorphNavbar() {
     onPointerLeave={e => { if(e.pointerType === 'mouse' && open) timer.current = setTimeout(() => go(null), 200); }}
     onBlur={e => { if(e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) go(null); }}>
     <div className="morph-row-holder"><div ref={row} className="morph-row">
-      <Link href="/" aria-label="Subrosa home" className="morph-brand" onClick={() => go(null)}><span data-logo-mark=""><img src="/brand/subrosa-eye.webp" alt="" /></span><span className="morph-brand-name">SUBROSA</span></Link>
+      <Link href="/" aria-label="Subrosa home" className="morph-brand" onClick={() => go(null)}><span data-logo-mark=""><img src="/brand/subrosa-eye.png" alt="" /></span><span className="morph-brand-name">SUBROSA</span></Link>
       {menus.map((menu, i) => <button key={menu.key} ref={el => { triggers.current[i] = el; }} type="button" className={`morph-trigger ${open === menu.key ? 'is-open' : ''}`} aria-expanded={open === menu.key} aria-controls="morph-panel"
         onPointerDown={e => { pointerType.current = e.pointerType; }}
         onPointerEnter={e => { if(e.pointerType === 'mouse') go(menu.key); }}
@@ -105,8 +98,8 @@ export function MorphNavbar() {
       <AnimatePresence initial={false} custom={direction} mode="popLayout">
         {selected && <motion.div key={selected.key} custom={direction} initial={{ opacity:0, filter:reduce?'none':'blur(10px)', x:reduce?0:direction*22 }} animate={{ opacity:1, filter:'blur(0px)', x:0 }} exit={{ opacity:0, filter:reduce?'none':'blur(10px)', x:reduce?0:-direction*22 }} transition={{ duration:reduce?0:.24, ease:[.22,1,.36,1] }} className="morph-panel-outer">
           <div ref={panel} className="morph-panel">
-            <div className="morph-links">{selected.links.map((link, i) => <a key={link.href} href={resolveHref(link.href, home)} onClick={() => go(null)}><span className="morph-number">0{i+1}</span><span><strong>{link.label}</strong><small>{link.detail}</small></span><span className="morph-arrow">↗</span></a>)}</div>
-            <div className="morph-feature"><span>{selected.eyebrow}</span><p>{selected.intro}</p><div className="morph-feature-mark"><img src="/brand/subrosa-eye.webp" alt="" /></div><small>SUBROSA / AGENTS</small></div>
+            <div className="morph-links">{selected.links.map((link, i) => <a key={link.href} href={link.href} onClick={() => go(null)}><span className="morph-number">0{i+1}</span><span><strong>{link.label}</strong><small>{link.detail}</small></span><span className="morph-arrow">↗</span></a>)}</div>
+            <div className="morph-feature"><span>{selected.eyebrow}</span><p>{selected.intro}</p><div className="morph-feature-mark"><img src="/brand/subrosa-eye.png" alt="" /></div><small>SUBROSA / AGENTS</small></div>
           </div>
         </motion.div>}
       </AnimatePresence>

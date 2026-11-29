@@ -18,7 +18,7 @@ export interface SecurityPricingSectionProps {
  *  no cube, pricing stacked; 768 frame 5934:16071 — 506px row, 32px padding; 390 frame
  *  5934:23379 — one column, cards size to their content. */
 export const SecurityPricingSection = ({ security, pricing }: SecurityPricingSectionProps) => (
-  <section className="grid grid-cols-2 grid-rows-[minmax(28.75rem,auto)] gap-5 px-page pt-27.5 to-laptop:grid-rows-[minmax(31.0625rem,auto)] to-laptop:px-5 to-laptop:pt-20 to-tablet:grid-rows-[minmax(31.625rem,auto)] to-phone:grid-cols-1 to-phone:grid-rows-none to-phone:pt-14">
+  <section className="grid grid-cols-2 grid-rows-[28.75rem] gap-5 px-page pt-27.5 to-laptop:grid-rows-[31.0625rem] to-laptop:px-5 to-laptop:pt-20 to-tablet:grid-rows-[31.625rem] to-phone:grid-cols-1 to-phone:grid-rows-none to-phone:pt-14">
     {/* The security and pricing cards tilt back and flatten together, as one row. */}
     <OpenUp />
     <Reveal

@@ -1,10 +1,8 @@
 /**
- * Home page copy. Started from the owner's design bundle; every claim here
- * follows the project's copy rules and live-checked facts. App links go to
- * the Subrosa web app (`NEXT_PUBLIC_APP_URL`, default "/app").
+ * Home page copy — character-for-character from Figma
+ * (WINXFW2nTM7zYwd5dGgm1T, frame 5628:5219 "Kelder — Home").
+ * Placeholder data until a CMS exists.
  */
-
-import { APP_URL } from "@/lib/app-url";
 
 export interface NavLink {
   label: string;
@@ -43,13 +41,13 @@ export const hero = {
 };
 
 export const dashboard = {
-  balanceLabel: "Example portfolio (not real funds)",
+  balanceLabel: "Portfolio preview",
   balance: "$24,680",
   earned: "Your agent, working within your limits",
   /** 390 frame (5934:18667) shortens the month. */
   earnedShort: "Your agent, within your limits",
   rows: [
-    { label: "Shown", value: "Example only" },
+    { label: "Agent status", value: "Active" },
     { label: "Strategy", value: "Quiet dip-buying" },
     { label: "Risk policy", value: "Your limits" },
   ] satisfies KeyValue[],
@@ -96,7 +94,7 @@ export const controls = {
     text: "Trade-only access",
     value: "30",
     unit: "days",
-    note: "Subrosa sets each HyperCore agent approval to expire after 30 days, and you can revoke it at any time. Agent keys cannot withdraw or send funds out of your account.",
+    note: "HyperCore agent approvals expire after 30 days and can be revoked at any time. HyperCore itself blocks withdraw and transfer calls from agent keys.",
   },
   recall: {
     value: "1",
@@ -118,7 +116,7 @@ export const instruments = {
   label: "Markets",
   title: "Markets that move beyond the closing bell.",
   // "[t]": the 1024 frame breaks this line by hand.
-  lead: "Trade Hyperliquid perps and HIP-3 RWA markets through an agent guided by the mandate and limits you choose. Elysium spot comes in a later release.",
+  lead: "Trade Hyperliquid perps, HIP-3 RWA markets and Elysium spot through an agent guided by the mandate and limits you choose.",
   items: [
     {
       name: "HIP-3 RWA perps",
@@ -136,18 +134,18 @@ export const instruments = {
       note: "Native HyperCore orderbooks",
       gradient: "funds",
       rows: [
-        { label: "Market", value: "HyperCore orderbooks" },
-        { label: "Access", value: "Trade-only agent on HyperCore" },
+        { label: "Market", value: "~70 ms matching" },
+        { label: "Access", value: "ElysiumCoreWriter" },
       ],
     },
     {
       name: "Elysium spot",
       share: "Spot",
-      note: "Planned for a later release",
+      note: "Listed tokens via AgentVault",
       gradient: "overnight",
       rows: [
-        { label: "Market", value: "Elysium AMMs" },
-        { label: "Access", value: "Off until a price feed is on Elysium" },
+        { label: "Market", value: "Elysium AMMs & routers" },
+        { label: "Access", value: "On-chain caps and oracle floor" },
       ],
     },
   ] as const,
@@ -240,30 +238,38 @@ export const situations = {
 export const security = {
   label: "Security",
   title: "Your wallet. [p]Your control.",
-  text: "Agent keys trade but cannot withdraw or send funds out. Your exit is never gated; leaving Elysium for HyperEVM takes about 24 hours. Fills on HyperCore are public, so privacy is not absolute. Not deployed yet and not audited.",
-  cta: { label: "Open the app", href: APP_URL } satisfies NavLink,
+  text: "HyperCore itself blocks withdraw and transfer from agent keys. Positions and fills on HyperCore remain public; identity privacy is not absolute.",
+  cta: { label: "Explore your dashboard", href: "/dashboard" } satisfies NavLink,
 };
 
 export const pricing = {
   label: "Pricing",
-  fee: "19",
-  text: "USDC per month for Solo, paid on Elysium. [m]Plus is 49 USDC per month. [m]No per-trade or P&L fees.",
+  fee: "$19",
+  text: "per month for Solo, paid in USDC on Elysium. [m]Plus is $49 per month. [m]No per-trade or P&L fees.",
   example: "Simple plans, paid monthly",
-  split: { kept: 19, fee: 49 },
-  kept: { value: "19 USDC", label: "Solo / month" },
-  feeLabel: { label: "Plus / month", value: "49 USDC" },
-  cta: { label: "Open the app", href: APP_URL } satisfies NavLink,
+  split: { kept: 555.5, fee: 50.5 },
+  kept: { value: "$19", label: "Solo / month" },
+  feeLabel: { label: "Plus / month", value: "$49" },
+  cta: { label: "Open dashboard", href: "/dashboard" } satisfies NavLink,
 };
 
 export const newsletter = {
   label: "Stay informed",
   title: "Your markets. Your private agent.",
-  text: "Product news will be posted here once Subrosa opens its public channels. There is no mailing list yet.",
+  text: "Follow Subrosa on X and Telegram for updates, product news and information.",
+  placeholder: "Email address",
+  submit: "Get updates",
+  note: "Updates from Subrosa.",
   envelope: "Private by design → yours to control",
 };
 
 export const footer = {
   tagline: "Private agents for public markets",
+  social: [
+    { label: "GitHub", href: "#social" },
+    { label: "X", href: "#social" },
+    { label: "Telegram", href: "#social" },
+  ] satisfies NavLink[],
   columns: [
     {
       title: "Product",
@@ -277,10 +283,8 @@ export const footer = {
       title: "Company",
       links: [
         { label: "Security", href: "/#security" },
-        { label: "Roadmap", href: "/roadmap/" },
-        { label: "Changelog", href: "/changelog/" },
-        { label: "Contracts", href: "/contracts/" },
-        { label: "Open the app", href: APP_URL },
+        { label: "Dashboard", href: "/dashboard" },
+        { label: "Community", href: "#footer" },
       ],
     },
     {
@@ -288,11 +292,12 @@ export const footer = {
       links: [
         { label: "Markets", href: "/#instruments" },
         { label: "Risk", href: "/#security" },
+        { label: "Support", href: "/#footer" },
       ],
     },
   ] satisfies { title: string; links: NavLink[] }[],
   disclaimer:
-    "Trading involves risk. Subrosa is not deployed yet and has not been audited. Exits from Elysium back to HyperEVM take about 24 hours. Positions and fills are public; identity privacy is not absolute.",
+    "Trading involves risk. Positions and fills are public; identity privacy is not absolute. Not offered in the US, Canada, UK, Switzerland, UAE, Singapore or sanctioned regions.",
   legal: "Subrosa Agents · Private by design",
   // "Footer / 768" splits the legal line into a badge and the copyright row.
   badge: "Your strategy. Your control.",

@@ -2,8 +2,8 @@ import { ButtonLink } from "@/components/ui/button-link";
 import { NavLink } from "@/components/ui/nav-link";
 
 import { WordmarkRise } from "./wordmark-rise";
+import { SocialLinks } from "./social-links";
 import type { footer as footerData } from "@/data/mocks/home";
-import { tokenAddress } from "@/data/token";
 
 export interface SiteFooterProps {
   content: typeof footerData;
@@ -25,9 +25,7 @@ export const SiteFooter = ({ content }: SiteFooterProps) => {
         <div className="grid grid-cols-[41.875rem_13.125rem_13.125rem_13.125rem] gap-5 pt-10 pb-14 to-phone:pt-8 to-laptop:grid-cols-[19.6875rem_1fr_1fr_1fr] to-tablet:grid-cols-3 to-tablet:gap-y-10 to-phone:grid-cols-2 to-phone:gap-y-8">
           <div className="to-tablet:col-span-3 to-phone:col-span-2">
             <p className="w-85 text-title-l to-laptop:text-title-l-md">{content.tagline}</p>
-            {tokenAddress ? (
-              <p className="pt-4 text-body-s break-all text-on-dark-soft">Token contract on Elysium: {tokenAddress}</p>
-            ) : null}
+            <SocialLinks />
           </div>
           {content.columns.map((column, i) => (
             <nav

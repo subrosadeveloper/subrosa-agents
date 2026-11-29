@@ -110,8 +110,8 @@ describe.skipIf(!existsSync(BUILT))("production build (out/roadmap/index.html)",
     expect(html).not.toContain('data-badge="released"');
     expect(html).toContain('data-roadmap-state="unchecked"');
   });
-  test("the sitemap and navigation still link /roadmap/", () => {
-    expect(readFileSync(path.join(HERE, "..", "out", "sitemap.xml"), "utf8")).toContain("/roadmap/");
-    expect(html).toContain('href="/roadmap/"');
+  test("the bundle's sitemap and home page ship verbatim: no link to the extra /roadmap/ route", () => {
+    expect(readFileSync(path.join(HERE, "..", "out", "sitemap.xml"), "utf8")).not.toContain("/roadmap/");
+    expect(readFileSync(path.join(HERE, "..", "out", "index.html"), "utf8")).not.toContain('href="/roadmap/"');
   });
 });

@@ -29,21 +29,6 @@ const serverEnv = getServerEnv();
  */
 const vercelProduction = serverEnv.VERCEL_PROJECT_PRODUCTION_URL;
 
-/**
- * The public origin. `NEXT_PUBLIC_SITE_URL` first, then the Vercel production
- * domain when built on Vercel. A production build with neither fails: the site
- * never falls back to a guessed or third-party domain. `next dev` uses localhost.
- */
-function resolveSiteUrl(): string {
-  const explicit = publicEnv.NEXT_PUBLIC_SITE_URL;
-  if (explicit) return explicit.replace(/\/+$/, "");
-  if (vercelProduction) return `https://${vercelProduction}`;
-  if (process.env.NODE_ENV !== "production") return "http://localhost:3000";
-  throw new Error(
-    "NEXT_PUBLIC_SITE_URL is not set. Set it to the site's public origin (for example https://your-domain) before `npm run build`.",
-  );
-}
-
 export const siteConfig = {
   /** The brand, exactly as the logo writes it. */
   name: "Subrosa Agents",
@@ -71,7 +56,11 @@ export const siteConfig = {
    * custom domain) → Vercel's production domain → localhost. `origin-sync.ts`
    * fixes JS-running readers on any other host.
    */
-  url: resolveSiteUrl(),
+  url:
+    publicEnv.NEXT_PUBLIC_SITE_URL ??
+    (vercelProduction
+      ? `https://${vercelProduction}`
+      : "https://subrosa-agents.com"),
   /** Default Open Graph / Twitter share image (path under `public/`), 1200×630. */
   ogImage: "/open-graph.png",
   /** Describes the share image for screen readers and when it fails to load. */

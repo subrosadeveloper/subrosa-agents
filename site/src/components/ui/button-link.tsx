@@ -1,8 +1,6 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
 
-import { isSiteHref } from "@/lib/app-url";
-
 import { ButtonHoverFill } from "./button-hover-fill";
 
 export type ButtonVariant = "primary" | "outline-soft" | "outline" | "outline-ink" | "dark" | "light";
@@ -33,18 +31,13 @@ export const ButtonLink = ({
   variant = "dark",
   size = "m",
   className = "",
-}: ButtonLinkProps) => {
-  const classes = `inline-flex shrink-0 items-center gap-3 rounded-control text-ui whitespace-nowrap ${
-    size === "l" ? "h-14" : "h-12"
-  } ${variants[variant]} ${className}`;
-  const body = <ButtonHoverFill variant={variant}>{children}</ButtonHoverFill>;
-  return isSiteHref(href) ? (
-    <Link href={href} className={classes}>
-      {body}
-    </Link>
-  ) : (
-    <a href={href} className={classes}>
-      {body}
-    </a>
-  );
-};
+}: ButtonLinkProps) => (
+  <Link
+    href={href}
+    className={`inline-flex shrink-0 items-center gap-3 rounded-control text-ui whitespace-nowrap ${
+      size === "l" ? "h-14" : "h-12"
+    } ${variants[variant]} ${className}`}
+  >
+    <ButtonHoverFill variant={variant}>{children}</ButtonHoverFill>
+  </Link>
+);

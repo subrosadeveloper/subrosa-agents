@@ -18,7 +18,6 @@ import { usePathname } from "next/navigation";
 import { useRef, useState } from "react";
 
 import { useHoverFocus } from "@/hooks/use-hover-focus";
-import { isSiteHref } from "@/lib/app-url";
 import { useMotionOffMarkup } from "@/hooks/use-motion-off";
 import { SPRING } from "@/lib/springs/presets";
 
@@ -60,9 +59,8 @@ export const NavLink = ({
 
   if (!href) return <span className={`relative ${className}`}>{label}</span>;
 
-  const Anchor = isSiteHref(href) ? Link : "a";
   return (
-    <Anchor
+    <Link
       ref={ref}
       href={href}
       aria-current={current ? "page" : undefined}
@@ -85,7 +83,7 @@ export const NavLink = ({
           )}
         </>
       )}
-    </Anchor>
+    </Link>
   );
 };
 

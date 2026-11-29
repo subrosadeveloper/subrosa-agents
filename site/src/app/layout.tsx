@@ -7,6 +7,8 @@ import {
 } from "@/utils/seo/generate-page-metadata";
 import { getSiteStructuredData } from "@/utils/seo/structured-data";
 
+import { LazyCookie } from "@/components/common/Cookie";
+import { CONSENT_FLAG_SCRIPT } from "@/components/common/Cookie/consent-flag";
 import { originSyncScript } from "@/components/common/origin-sync";
 import { ReducedMotion } from "@/components/common/reduced-motion";
 import { Preloader, PreloaderCover } from "@/components/common/preloader/preloader";
@@ -32,10 +34,8 @@ export const viewport: Viewport = generateViewport();
 
 /**
  * The root layout. Keep it static: nothing here (or in any page) may read
- * `headers()` / `cookies()` — that renders every route per request.
- *
- * No cookie banner: the site sets no cookies, stores nothing in the browser
- * and loads no analytics or third-party scripts.
+ * `headers()` / `cookies()` — that renders every route per request. Robots are
+ * told apart in `src/proxy.ts` instead (obsidian/frontend/robot-form.md).
  *
  * There is deliberately no `app/loading.tsx`: even one that returns `null`
  * wraps the page in a Suspense boundary, and the server then streams the whole
@@ -49,8 +49,12 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
+    // `data-consent` is set on <html> by CONSENT_FLAG_SCRIPT before hydration.
     <html lang={siteConfig.locale.split("_")[0]} suppressHydrationWarning>
       <body className={`${funnelDisplay.variable} font-sans antialiased`}>
+        {/* Before anything is parsed: marks a returning visitor's choice so the
+            server-rendered consent banner is hidden before its first paint. */}
+        <script dangerouslySetInnerHTML={{ __html: CONSENT_FLAG_SCRIPT }} />
         {/* First visit of the session: shows the preloader cover before the first paint. */}
         <script dangerouslySetInnerHTML={{ __html: PRELOADER_FLAG_SCRIPT }} />
         <PreloaderCover />
@@ -66,6 +70,7 @@ export default function RootLayout({
         />
         <ScrollLayout>
           <ReducedMotion />
+          <LazyCookie />
           {children}
           <Preloader balance={dashboard.balance} balanceLabel={dashboard.balanceLabel} />
         </ScrollLayout>

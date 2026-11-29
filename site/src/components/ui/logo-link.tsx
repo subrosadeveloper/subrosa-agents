@@ -45,7 +45,7 @@ export const LogoLink = ({ brand, ink = false, className = "" }: LogoLinkProps) 
   const fill = ink ? "fill-ink" : "fill-on-dark";
   return (
     <Link ref={ref} href="/" className={`flex min-h-11 items-center gap-3 text-logo font-medium ${className}`}>
-      <span data-logo-mark="" className="inline-block size-10 shrink-0 overflow-hidden rounded-full"><img src="/brand/subrosa-eye.webp" alt="" className="h-full w-full object-cover" /></span>
+      <span data-logo-mark="" className="inline-block size-10 shrink-0 overflow-hidden rounded-full"><img src="/brand/subrosa-eye.png" alt="" className="h-full w-full object-cover" /></span>
       {brand}
     </Link>
   );
