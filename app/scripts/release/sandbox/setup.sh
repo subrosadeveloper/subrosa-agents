@@ -9,8 +9,9 @@ R=/src/app/scripts/release
 H=/var/lib/subrosa-release
 PORT=${PORT:-48810}
 # the path's owner segment becomes a derived forbidden word in sync-public, so this file never spells it whole
-# (the private tree carries this file, and the sandbox's own publish step scans it)
-PRIV=/srv/$(printf 'zz%s' privowner)/subrosa-backend.git
+# (the private tree carries this file, and the sandbox's own publish step scans it); older trees spell the earlier
+# segment whole, so it changed too
+PRIV=/srv/$(printf 'zz%s' sbxowner)/subrosa-backend.git
 PUB=/srv/zzpubowner/subrosa.git
 git config --global safe.directory '*'      # root only, for the read-only seeds owned by the host user
 
