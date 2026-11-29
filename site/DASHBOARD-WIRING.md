@@ -1,0 +1,57 @@
+# Dashboard wiring: zip element -> spec flow -> data source
+
+The zip's `/dashboard` (src/app/dashboard/screen.tsx) is the app. Its markup, classes and copy stay. This file maps
+every element to the spec flow it serves and the wiring that feeds it once a wallet is connected. With no wallet the
+dashboard renders the zip's own preview unchanged (the mock holdings in `src/lib/markets/hyperliquid.ts`, the
+default limits, the localStorage activity).
+
+Spec: Overview sections 2-5 and 8 (W1), Backend sections 4, 5, 7, 8, DEV-TIPS. Wiring: `src/wiring/*` (ported
+from backend/web/src/wiring, unchanged logic), sdk imports through `src/sdk.ts` (browser-safe modules only).
+
+## Rail pages
+
+| Zip element | Spec flow | Connected data source |
+|---|---|---|
+| Overview / Portfolio: chart, quote line, Markets 24h list | Market data (zip, Hyperliquid info API) | `useMarketData` in `src/lib/markets/hyperliquid.ts`, unchanged |
+| Portfolio: asset cards and rows (position value, allocation) | Positions per fresh account (Overview 5: public on HyperCore) | `live.tsx` state `positions` (empty today: the keeper view of HyperCore positions is not wired in backend/web either) -> empty state "No positions yet." |
+| Balance: total, Positions, Available | Account balances (vault on Elysium) | `factory.ts vaultBalances` via `live.tsx` `accounts[].balances` (USDC summed); positions value from `positions` |
+| Balance: Agent Active / Paused | Agent key state | `live.tsx` `keys` (active key = Active; kill switch = Paused; no key = "No key") |
+| Balance: "Manage agent" | Limits | opens settings modal |
+| Activity: rows | Agent and account updates | real wallet: actions taken in this session (derive, approve, mandate, open, exit, statements) plus statement epochs from `live.tsx statements`; no stored mock rows |
+| Activity: Export (CSV) | Same rows | unchanged CSV builder over the rows shown |
+| Markets: rows | Market data | unchanged |
+| Agent: mandate title, status pill | Mandate (Overview 2), agent key | `live.tsx mandate` (enclave `/status` mandateHash) and `keys` |
+| Agent: setting grid (daily, per trade, leverage, drawdown, liquidation buffer, gross cap, per-market cap, max positions) | Limits (Overview 2, Backend 5) | user's saved limits (`saveLimits`, go into the vault policy on open); caps from `brand.policy` (sdk subrosa.config) |
+| Agent: Edit limits | Limits | settings modal |
+| Agent: Change mandate | 3 templates + plain-language mandate | mandate modal -> `approvals.ts setMandate` |
+| Agent: Pause / Resume toggle | (no spec flow; agent pause is not in the enclave API) | connected: replaced by "Approve agent key" / "Revoke and withdraw" entry points; the pause toggle stays preview-only |
+| Agent: session risk table | Policy gate session table (Overview 3) | static, unchanged |
+
+## Modals
+
+| Zip modal | Spec flow | Connected data source |
+|---|---|---|
+| mandate | 3 templates + plain-language mandate | `setMandate(m, template, params)`; plain-language text sent as `{ text }` param of the chosen template |
+| settings | Limits: day, per trade, leverage, liquidation buffer, drawdown stop | `actions.saveLimits`; checked against `brand.policy` caps |
+| profile | Account | disconnected: header button reads Connect and opens the connect modal; connected: wallet address, derived accounts, Lock |
+| notifications | Service state | relayer up/down, service state (`SERVICE_COPY`), key expiry warnings |
+| info | About | unchanged copy |
+
+## Header buttons
+
+| Element | Connected source |
+|---|---|
+| Search | filters the rows shown (real positions when connected) |
+| Bell | notifications modal |
+| Avatar | Connect when disconnected (opens the connect modal); account menu when connected |
+
+## Spec flows with no home in the zip, and where they go
+
+| Spec flow | Home | Wiring |
+|---|---|---|
+| Connect wallet (EIP-6963 + WalletConnect) and the one derive signature | new `connect` modal, zip classes (`db-modal`, `mandates`, `primary-agent`) | `eip6963.ts discoverWallets`, `actions.connect`, `actions.connectWalletConnect`, `session.ts derive` |
+| Approve trade-only HyperCore agent (30 days, fresh address) | Agent page button + `keys` modal | `approvals.ts approveHl` |
+| Fund: private route guide first, direct deposit second ("less private") | new `fund` modal, opened from Balance | `funding.ts suggestAmounts`, account address from `live.tsx accounts`; `actions.openVault` |
+| Statements: list, decrypt in browser, proof check | new `statements` modal, opened from Activity | `statements.ts loadStatements` via `actions.decrypt` |
+| Revoke and withdraw (exit never gated, ~24 h Elysium to HyperEVM) | new `exit` modal, opened from Agent and Balance; always enabled when a wallet is connected | `exit.ts exitAll` via `actions.runExit` (withdrawBySig, revoke, Hyperliquid leg) |
+| Agent keys list (expiry) | `keys` modal | `live.tsx keys` |
