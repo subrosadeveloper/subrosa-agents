@@ -1,0 +1,23 @@
+#!/bin/bash
+# Start one Subrosa backend service from the deployed release (/opt/subrosa/current/app), as its own user.
+#   bash /opt/subrosa/current/app/hosting/subrosa-run <relayer|statements|bot|migrate>
+# The Postgres password comes from the systemd credential db.password (LoadCredential=, never in an env file); by hand,
+# SUBROSA_DB_PASSWORD_FILE names the file instead. postgres.js reads it from PGPASSWORD. Nothing is printed.
+set -euo pipefail
+umask 027
+case "${1:-}" in
+  relayer|statements|bot|migrate) svc="$1" ;;
+  *) echo "subrosa-run: usage: subrosa-run <relayer|statements|bot|migrate>" >&2; exit 2 ;;
+esac
+pw_file=""
+if [ -n "${CREDENTIALS_DIRECTORY:-}" ] && [ -r "$CREDENTIALS_DIRECTORY/db.password" ]; then
+  pw_file="$CREDENTIALS_DIRECTORY/db.password"
+elif [ -n "${SUBROSA_DB_PASSWORD_FILE:-}" ]; then
+  pw_file="$SUBROSA_DB_PASSWORD_FILE"
+fi
+if [ -n "$pw_file" ]; then
+  PGPASSWORD="$(cat "$pw_file")"
+  export PGPASSWORD
+fi
+cd "$(dirname "$0")/.."
+exec "${SUBROSA_BUN:-/opt/subrosa/bin/bun}" "src/bin/$svc.ts"

@@ -2,6 +2,9 @@
 Description=Subrosa launch day: listen in the team group for the token address (unprivileged, read-only checks)
 After=network-online.target
 Wants=network-online.target
+# without the two-line Telegram credential or the settings the listener does not start (install.sh writes both)
+ConditionPathExists=/etc/subrosa/token-listen.env
+ConditionPathExists=/etc/subrosa/token-ca.json
 
 [Service]
 Type=simple

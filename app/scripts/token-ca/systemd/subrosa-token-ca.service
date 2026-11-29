@@ -2,6 +2,9 @@
 Description=Subrosa launch day: re-check the spooled token address and run the launch steps once (root)
 After=network-online.target
 Wants=network-online.target
+# without the launch secrets or the settings nothing runs (a spooled request waits)
+ConditionPathExists=/etc/subrosa/release.env
+ConditionPathExists=/etc/subrosa/token-ca.json
 
 [Service]
 Type=oneshot
