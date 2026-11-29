@@ -13,6 +13,7 @@ import { SERVICE_COPY } from '@/wiring/live-map';
 import { suggestAmounts } from '@/funding';
 import { checkLimit, MAX_GROSS_USD, MAX_ORDER_USD, MIN_ORDER_USD } from '@/limits';
 import { isoDate, timeLeft } from '@/format';
+import { hasSavedPasskey, passkeySupported } from '@/wiring/passkey';
 
 export type Note = (message: string) => void;
 const NONE: InstalledWallet[] = [];
@@ -43,13 +44,14 @@ export function ConnectFlow({ live, note }: { live: AppState; note: Note }) {
       <p aria-label="Message to sign">{DERIVE_MESSAGE(brand.name)}</p>
       <p>If the text in your wallet differs from the text above, do not sign.</p>
       <button className="primary-agent" onClick={act ? run(() => act.derive(), 'Accounts derived') : undefined}>Sign the message</button>
+      {hasSavedPasskey() && <button className="outline-agent" onClick={act ? run(async () => { const r = await act.unlockPasskey(); if (r !== 'unlocked') throw new Error(NO_PRF); }, 'Accounts derived') : undefined}>Unlock with your passkey</button>}
     </>}
     {err && <p className="form-error" role="alert">{err}</p>}
   </>;
 }
 
 /** The connected account menu: wallet, derived accounts, lock. */
-export function ProfileFlow({ live, masters, open }: { live: AppState; masters: number; open: (m: 'connect' | 'keys' | 'exit') => void }) {
+export function ProfileFlow({ live, masters, open }: { live: AppState; masters: number; open: (m: 'connect' | 'keys' | 'exit' | 'plan') => void }) {
   const act = useActions();
   return <>
     <p className="modal-kicker">YOUR ACCOUNT</p>
@@ -57,13 +59,55 @@ export function ProfileFlow({ live, masters, open }: { live: AppState; masters: 
     <div className="modal-stat"><span>Wallet</span><b>{short(live.wallet.address)}</b></div>
     {live.accounts.map((a) => <div className="modal-stat" key={a.index}><span>{a.label}{a.opened === false ? ' (vault not open yet)' : ''}</span><b>{short(a.master)}</b></div>)}
     {masters === 0 && <p>Sign the message once to derive your fresh strategy accounts.</p>}
+    {masters > 0 && <PasskeySave/>}
     <div className="secondary-actions">
       {masters === 0 ? <button className="primary-agent" onClick={() => open('connect')}>Sign the message</button> : <button className="outline-agent" onClick={() => act?.lock()}>Lock</button>}
       <button className="outline-agent" onClick={() => open('keys')}>Agent keys</button>
+      <button className="outline-agent" onClick={() => open(masters ? 'plan' : 'connect')}>Plan</button>
       <button className="outline-agent" onClick={() => open('exit')}>Revoke and withdraw</button>
     </div>
   </>;
 }
+
+const NO_PRF = 'This browser cannot keep your key with a passkey. Sign the message with your wallet: the same wallet re-derives everything on any device; nothing is stored server-side.';
+
+/** Web app with passkeys (Overview W1): the derived root stays on this device, sealed under the passkey. */
+function PasskeySave() {
+  const act = useActions();
+  const [msg, setMsg] = useState('');
+  const [saved, setSaved] = useState(() => hasSavedPasskey());
+  if (!passkeySupported()) return null;
+  if (saved) return <p className="policy-note">A passkey on this device unlocks your accounts. Nothing is stored server-side.</p>;
+  return <>
+    <button className="outline-agent" onClick={() => { setMsg(''); act?.savePasskey().then((r) => { if (r === 'saved') setSaved(true); else setMsg(NO_PRF); }, (e) => setMsg(errorText(e))); }}>Save with a passkey</button>
+    {msg && <p className="form-error" role="alert">{msg}</p>}
+  </>;
+}
+
+/** Pricing (Overview §7): a flat monthly subscription in USDC on Elysium, from a separate account (Backend §9). */
+export function PlanFlow({ live, note }: { live: AppState; note: Note }) {
+  const act = useActions();
+  const [err, setErr] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [until, setUntil] = useState<number | null>(null);
+  useEffect(() => { act?.paidUntil().then(setUntil, () => setUntil(null)); }, [act, busy]);
+  const pay = (id: number) => { if (!act) return; setErr(''); setBusy(true); act.payPlan(id, 1).then(() => note('Plan paid'), (e) => setErr(errorText(e))).finally(() => setBusy(false)); };
+  return <>
+    <p className="modal-kicker">PRICING</p><h2>Your plan</h2>
+    <p>A flat monthly subscription, settled in USDC on Elysium from a separate account than any strategy master.</p>
+    <div className="modal-stat"><span>Paying from</span><b>{short(live.wallet.address)}</b></div>
+    {until !== null && <div className="modal-stat"><span>Paid until</span><b>{until > 0 ? isoDate(until * 1000) : 'Not paid yet'}</b></div>}
+    <div className="mandates" role="group" aria-label="Choose a plan">
+      {brand.plans.map((p) => <button key={p.id} disabled={busy} onClick={() => pay(p.id)}>{p.name} · {p.priceUsd6 / 1e6} / month<span>{PLAN_INCLUDES[p.name]}</span></button>)}
+    </div>
+    <ul className="policy-note"><li>Never a percentage of P&amp;L.</li><li>Never a fee on each trade.</li></ul>
+    {err && <p className="form-error" role="alert">{err}</p>}
+  </>;
+}
+const PLAN_INCLUDES: Record<string, string> = {
+  Solo: '1 agent, 1 strategy account, all templates, daily statements',
+  Plus: 'Up to 3 strategy accounts, custom mandates, weekly performance attestation',
+};
 
 /** Trade-only HyperCore agent keys: 30 days, a fresh address every time (approvals.ts refuses a reused one). */
 export function KeysFlow({ live, note }: { live: AppState; note: Note }) {

@@ -11,7 +11,7 @@ import { brand } from '@/sdk';
 import { LiveProvider } from '@/wiring/live';
 import { useActions, errorText } from '@/wiring/actions';
 import { useDerive } from '@/wiring/hooks';
-import { ConnectFlow, ExitFlow, FundFlow, KeysFlow, LimitsFlow, MandateFlow, NotificationsFlow, ProfileFlow, StatementsFlow, type RealLimits } from './flows';
+import { ConnectFlow, ExitFlow, FundFlow, KeysFlow, LimitsFlow, MandateFlow, NotificationsFlow, PlanFlow, ProfileFlow, StatementsFlow, type RealLimits } from './flows';
 
 type IconName = 'grid'|'pulse'|'bars'|'globe'|'user'|'info'|'search'|'bell'|'settings'|'close'|'arrow'|'pause'|'check'|'eye'|'download';
 const paths: Record<IconName, React.ReactNode> = {
@@ -35,7 +35,7 @@ const nav=[{id:'Overview',icon:'grid'},{id:'Portfolio',icon:'pulse'},{id:'Activi
 // Data rule: with no wallet connected the zip's preview renders exactly as shipped. Once a wallet is connected every
 // number comes from the wiring (src/wiring, ported from backend/web) or is an empty state; no preview value is shown.
 export function DashboardApp(){return <LiveProvider render={s=><DashboardView live={s}/>}/>}
-type Modal='settings'|'notifications'|'profile'|'info'|'mandate'|'connect'|'fund'|'statements'|'exit'|'keys';
+type Modal='settings'|'notifications'|'profile'|'info'|'mandate'|'connect'|'fund'|'statements'|'exit'|'keys'|'plan';
 const usd=(a:{token:string;amount:string}[])=>a.filter(b=>/usdc/i.test(b.token)).reduce((n,b)=>n+(Number(b.amount)||0),0);
 export function DashboardView({live}:{live:AppState}){
  const real=live.wallet.connected;
@@ -111,6 +111,7 @@ export function DashboardView({live}:{live:AppState}){
  {modal==='statements'&&<StatementsFlow live={live}/>}
  {modal==='exit'&&<ExitFlow live={live}/>}
  {modal==='keys'&&<KeysFlow live={live} note={note}/>}
+ {real&&modal==='plan'&&<PlanFlow live={live} note={m=>{note(m);setModal(null)}}/>}
  {modal==='info'&&<><p className="modal-kicker">SUBROSA AGENTS</p><h2>Your strategy. Your control.</h2><p>Private AI agents for Hyperliquid perps and HIP-3 RWA markets, native to Elysium. Positions, fills and liquidation levels remain public on HyperCore. Timing and amount patterns can reveal links between accounts. HyperCore itself blocks withdraw and transfer calls from agent keys, which expire after 30 days and can be revoked at any time.</p><button className="primary-agent" onClick={()=>{setModal(null);setPage('Agent')}}>View your agent</button></>}
  </div></div>}
  </div>

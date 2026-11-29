@@ -14,6 +14,8 @@ import { vaultBalances, vaultsOf } from "./factory";
 import { clear, currentMasters, derive, sessionVersion, subscribeSession } from "./session";
 import { keysFromStatus, serviceStateOf, SERVICE_COPY, statementRows, type CheckedStatement, type StatusKey } from "./live-map";
 import { loadStatements } from "./statements";
+import { savePasskey, unlockPasskey } from "./passkey";
+import { paidUntil, payPlan } from "./subscription";
 import { shouldAskStatus } from "./seats";
 import { ACCOUNT_SALT, openPolicy, openVault, predictedVault } from "./vault";
 import { getWallet, injectedWallet, setWallet, subscribeWallet } from "./wallet";
@@ -103,6 +105,14 @@ export function LiveProvider({ children, render }: { children?: ReactNode; rende
       setWallet(await walletConnectWallet(wcProjectId()));
     },
     async derive() { await derive(); },
+    savePasskey: () => savePasskey(),
+    unlockPasskey: () => unlockPasskey(),
+    async payPlan(planId, periods) { await payPlan(planId, periods); setTick((n) => n + 1); },
+    async paidUntil() {
+      const w = getWallet();
+      if (!w) throw new Error("connect a wallet before this");
+      return paidUntil(await w.chainId());
+    },
     lock() { clear(); },
     async approve(venue, i) {
       const m = currentMasters()[i];
