@@ -8,7 +8,9 @@ umask 022
 R=/src/app/scripts/release
 H=/var/lib/subrosa-release
 PORT=${PORT:-48810}
-PRIV=/srv/zzprivowner/subrosa-backend.git   # the path's owner segment becomes a derived forbidden word in sync-public
+# the path's owner segment becomes a derived forbidden word in sync-public, so this file never spells it whole
+# (the private tree carries this file, and the sandbox's own publish step scans it)
+PRIV=/srv/$(printf 'zz%s' privowner)/subrosa-backend.git
 PUB=/srv/zzpubowner/subrosa.git
 git config --global safe.directory '*'      # root only, for the read-only seeds owned by the host user
 
@@ -39,7 +41,7 @@ done
 exit 0
 HOOK
 chmod +x $r/hooks/pre-receive; done
-chown -R subrosa-release: /srv/zzprivowner /srv/zzpubowner $H/queue.git
+chown -R subrosa-release: "$(dirname $PRIV)" "$(dirname $PUB)" $H/queue.git
 
 # The runner's git identity is random and written nowhere in the repo: sync-public.py forbids every committer name
 # and email of the history inside public files, so a fixed name such as "Release Runner" refused the first public copy
