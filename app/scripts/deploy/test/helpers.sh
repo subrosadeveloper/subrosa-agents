@@ -115,9 +115,10 @@ jedit() {
   "$JQ" "$2" "$1" > "$1.tmp" && mv "$1.tmp" "$1"
 }
 
-# fill_owner_fields <chainId> <safe>: Safe + payees for a non-local config
+# fill_owner_fields <chainId> <safe>: Safe + payees for a non-local config; the burn payee stays the config's burn
+# escrow Safe (D74)
 fill_owner_fields() {
-  "$JQ" --arg s "$2" '.safe=$s | .payees={ops:"0x00000000000000000000000000000000000a0001",treasury:"0x00000000000000000000000000000000000a0002",perks:"0x00000000000000000000000000000000000a0003",burn:"0x000000000000000000000000000000000000dEaD"}' \
+  "$JQ" --arg s "$2" '.safe=$s | .payees={ops:"0x00000000000000000000000000000000000a0001",treasury:"0x00000000000000000000000000000000000a0002",perks:"0x00000000000000000000000000000000000a0003",burn:.payees.burn}' \
     "$CONFIG_DIR/$1.json" > "$CONFIG_DIR/$1.json.tmp" && mv "$CONFIG_DIR/$1.json.tmp" "$CONFIG_DIR/$1.json"
 }
 

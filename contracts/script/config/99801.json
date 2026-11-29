@@ -6,8 +6,11 @@
     "ops": "0x0000000000000000000000000000000000000000",
     "treasury": "0x0000000000000000000000000000000000000000",
     "perks": "0x0000000000000000000000000000000000000000",
-    "burn": "0x000000000000000000000000000000000000dEaD"
+    "burn": "0xd6db303D4EDA9407353306BE58EB31bd16268f6b"
   },
+  "safeFallbackHandler": "0xfd0732Dc9E303f09fCEf3a7388Ad10A83459Ec99",
+  "burnEscrowSaltNonce": 1,
+  "burnEscrow": "0xd6db303D4EDA9407353306BE58EB31bd16268f6b",
   "registryDelaySecs": 86400,
   "safeSingletonL2": "0x0000000000000000000000000000000000000000",
   "safeProxyFactory": "0x0000000000000000000000000000000000000000",
@@ -16,7 +19,7 @@
   "allowanceHolder": "0x0000000000000000000000000000000000000000",
   "lifiDiamond": "0x0000000000000000000000000000000000000000",
   "lifiSelectors": [],
-  "_note": "Elysium testnet. USDC, Safe 1.4.1 and Uniswap have no code at the mainnet addresses here (checked 2026-11-27, docs/research/elysium-facts.md section 10), so testnetUsdc=true deploys a stand-in MockUSDC (listed as USDC, fixed 1 USD, 6 decimals). safe and payees are owner items: the Safe 1.4.1 singleton factory is not on 99801, so the owner Safe needs Safe 1.4.1 deployed there first (see the facts file).",
+  "_note": "Elysium testnet. USDC, Safe 1.4.1 and Uniswap have no code at the mainnet addresses here (checked 2026-11-27, docs/research/elysium-facts.md section 10), so testnetUsdc=true deploys a stand-in MockUSDC (listed as USDC, fixed 1 USD, 6 decimals). safe and payees are owner items: the Safe 1.4.1 singleton factory is not on 99801, so the owner Safe needs Safe 1.4.1 deployed there first (see the facts file). burnEscrow (D74) is the 99901 escrow Safe address 0xd6db303D4EDA9407353306BE58EB31bd16268f6b; it holds here only once Safe 1.4.1 is at the same addresses and safeOwners are the 99901 signers (Deploy.s.sol refuses otherwise, and marks it n/a while safeProxyFactory has no code).",
   "testnetUsdc": true,
   "plans": [
     {

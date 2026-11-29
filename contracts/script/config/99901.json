@@ -12,8 +12,11 @@
     "ops": "0x628C5070Fa2BCe791f0BFB2778981bf4a72A2F0E",
     "treasury": "0xC698aDA21BF6eD51dCE5db57F029205808Dee7C1",
     "perks": "0x089E4AFB9aBA1FEB0653A1f20FEcf7735fF6eC3F",
-    "burn": "0x000000000000000000000000000000000000dEaD"
+    "burn": "0xd6db303D4EDA9407353306BE58EB31bd16268f6b"
   },
+  "safeFallbackHandler": "0xfd0732Dc9E303f09fCEf3a7388Ad10A83459Ec99",
+  "burnEscrowSaltNonce": 1,
+  "burnEscrow": "0xd6db303D4EDA9407353306BE58EB31bd16268f6b",
   "registryDelaySecs": 172800,
   "safeSingletonL2": "0x29fcB43b46531BcA003ddC8FCB67FFE91900C762",
   "safeProxyFactory": "0x4e1DCf7AD4e460CfD30791CCC4F9c8a4f820ec67",
@@ -22,7 +25,7 @@
   "allowanceHolder": "0x0000000000000000000000000000000000000000",
   "lifiDiamond": "0x0000000000000000000000000000000000000000",
   "lifiSelectors": [],
-  "_note": "Elysium mainnet. Addresses from docs/research/elysium-facts.md (USDC 3.1, Safe 1.4.1 5.1, Uniswap 6.2), code checked 2026-11-27. safeOwners are the three Safe signers (2 of 3) and payees the router's payees. safe stays the zero address until the Safe exists: safe-signer-1 calls ProxyFactory createProxyWithNonce(safeSingletonL2, setup(safeOwners, 2, 0x0, 0x, CompatibilityFallbackHandler 0xfd0732Dc9E303f09fCEf3a7388Ad10A83459Ec99, 0x0, 0, 0x0), saltNonce 0), then safe is set to the ProxyCreation address (the mainnet-fork rehearsal gives 0x3D0c7777B8a7714Ce172955255DaFf2b3f7F445D for that call; check it has code, and deploy.sh checks its threshold and signers against this file). The Uniswap adapters are deployed but not listed (D45: no oracle, vault swaps off); 0x and LI.FI are not confirmed on Elysium, so left unset.",
+  "_note": "Elysium mainnet. Addresses from docs/research/elysium-facts.md (USDC 3.1, Safe 1.4.1 5.1, Uniswap 6.2), code checked 2026-11-27. safeOwners are the three Safe signers (2 of 3) and payees the router's payees. safe stays the zero address until the Safe exists: safe-signer-1 calls ProxyFactory createProxyWithNonce(safeSingletonL2, setup(safeOwners, 2, 0x0, 0x, CompatibilityFallbackHandler 0xfd0732Dc9E303f09fCEf3a7388Ad10A83459Ec99, 0x0, 0, 0x0), saltNonce 0), then safe is set to the ProxyCreation address (the mainnet-fork rehearsal gives 0x3D0c7777B8a7714Ce172955255DaFf2b3f7F445D for that call; check it has code, and deploy.sh checks its threshold and signers against this file). The burn payee (D74) is the burn escrow Safe 0xd6db303D4EDA9407353306BE58EB31bd16268f6b, held until the project token and a pool exist, then used to buy and burn; the same createProxyWithNonce call with saltNonce burnEscrowSaltNonce 1 (mainnet-fork result, 2026-11-29; the address is CREATE2 from the factory, so it does not depend on the sender). Deploy.s.sol creates it before the router when it has no code and refuses unless its address, threshold and signers equal this file; a later payee change goes through the router timelock (queuePayees). The Uniswap adapters are deployed but not listed (D45: no oracle, vault swaps off); 0x and LI.FI are not confirmed on Elysium, so left unset.",
   "plans": [
     {
       "id": 1,

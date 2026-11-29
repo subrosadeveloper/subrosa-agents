@@ -23,6 +23,7 @@ interface DeployVm {
     function keyExistsJson(string calldata json, string calldata key) external view returns (bool);
     function parseJsonAddress(string calldata json, string calldata key) external pure returns (address);
     function parseJsonUint(string calldata json, string calldata key) external pure returns (uint256);
+    function parseJsonAddressArray(string calldata json, string calldata key) external pure returns (address[] memory);
     function parseJsonBool(string calldata json, string calldata key) external pure returns (bool);
     function parseJsonString(string calldata json, string calldata key) external pure returns (string memory);
     function parseJsonBytesArray(string calldata json, string calldata key) external pure returns (bytes[] memory);
@@ -31,6 +32,20 @@ interface DeployVm {
     function toString(bytes32 value) external pure returns (string memory);
     function startBroadcast() external;
     function stopBroadcast() external;
+}
+
+/// @notice The two Safe 1.4.1 calls the burn escrow stage uses (ProxyFactory 1.4.1 and the Safe itself).
+interface ISafeProxyFactoryLike {
+    function proxyCreationCode() external pure returns (bytes memory);
+    function createProxyWithNonce(address singleton, bytes memory initializer, uint256 saltNonce)
+        external
+        returns (address proxy);
+}
+
+interface ISafeLike {
+    function getThreshold() external view returns (uint256);
+    function getOwners() external view returns (address[] memory);
+    function isOwner(address owner) external view returns (bool);
 }
 
 /// @title  Deploy
@@ -205,6 +220,11 @@ contract Deploy is ArmGuard {
         // 3. ReceiptBoard: ownerless; each book's admin is whoever opens it (the Safe, through the queue batch)
         _stage("ReceiptBoard", type(ReceiptBoard).creationCode);
 
+        // 3b. the burn escrow Safe (D74): the router's burn payee is a Safe 1.4.1 L2 with the owner Safe's signers and
+        //     threshold, saltNonce burnEscrowSaltNonce; created here when it has no code yet, refused unless its address,
+        //     threshold and signers are exactly the config's
+        _burnEscrow(_cfgAddr("payees.burn"));
+
         // 4. SubscriptionRouter, owned by the Safe from the constructor
         address router = _stage(
             "SubscriptionRouter",
@@ -247,6 +267,64 @@ contract Deploy is ArmGuard {
         );
         vm.writeFile(outPath, out);
         vm.writeFile(string.concat(outPath, ".stages"), stages);
+    }
+
+    /// @dev D74. The 5% burn share is held in an escrow Safe until the project token and a pool exist. The escrow's address is
+    ///      CREATE2 from the ProxyFactory over (setup initializer, saltNonce), so it does not depend on who sends the
+    ///      creation and equals the address safe-signer-1's own createProxyWithNonce call gives.
+    function _burnEscrow(address burn) internal {
+        if (!vm.keyExistsJson(cfg, ".burnEscrowSaltNonce")) {
+            require(
+                block.chainid != 99901, "config: burnEscrowSaltNonce missing (D74: the burn payee is the escrow Safe)"
+            );
+            _na("BurnEscrowSafe", "not configured");
+            return;
+        }
+        address want = _cfgAddr("burnEscrow");
+        require(want != address(0), "config: burnEscrow missing");
+        require(burn == want, "config: payees.burn is not burnEscrow (D74)");
+        ISafeProxyFactoryLike pf = ISafeProxyFactoryLike(_cfgAddr("safeProxyFactory"));
+        if (address(pf).code.length == 0) {
+            // plain anvil has no Safe contracts; deploy.sh refuses a missing ProxyFactory off a local chain
+            _na("BurnEscrowSafe", "no Safe ProxyFactory on this chain");
+            return;
+        }
+        address singleton = _cfgAddr("safeSingletonL2");
+        require(singleton.code.length != 0, "config: safeSingletonL2 has no code");
+        address[] memory owners = vm.parseJsonAddressArray(cfg, ".safeOwners");
+        uint256 thr = vm.parseJsonUint(cfg, ".safeThreshold");
+        require(
+            thr >= 2 && owners.length >= thr, "config: burn escrow needs safeThreshold >= 2 and that many safeOwners"
+        );
+        bytes memory init = abi.encodeWithSignature(
+            "setup(address[],uint256,address,bytes,address,address,uint256,address)",
+            owners,
+            thr,
+            address(0),
+            bytes(""),
+            _cfgAddr("safeFallbackHandler"),
+            address(0),
+            uint256(0),
+            address(0)
+        );
+        uint256 saltNonce = vm.parseJsonUint(cfg, ".burnEscrowSaltNonce");
+        bytes32 salt = keccak256(abi.encodePacked(keccak256(init), saltNonce));
+        bytes32 codeHash = keccak256(abi.encodePacked(pf.proxyCreationCode(), uint256(uint160(singleton))));
+        address cf = address(uint160(uint256(keccak256(abi.encodePacked(bytes1(0xff), address(pf), salt, codeHash)))));
+        require(cf == want, "burn escrow: burnEscrow is not the Safe these owners, threshold and saltNonce give");
+        if (want.code.length == 0) {
+            require(
+                pf.createProxyWithNonce(singleton, init, saltNonce) == want, "burn escrow: created at another address"
+            );
+            stages = string.concat(stages, "escrow-create BurnEscrowSafe ", vm.toString(want), "\n");
+        } else {
+            stages = string.concat(stages, "escrow-live BurnEscrowSafe ", vm.toString(want), "\n");
+        }
+        require(ISafeLike(want).getThreshold() == thr, "burn escrow: threshold differs from config");
+        require(ISafeLike(want).getOwners().length == owners.length, "burn escrow: signer count differs from config");
+        for (uint256 i = 0; i < owners.length; i++) {
+            require(ISafeLike(want).isOwner(owners[i]), "burn escrow: a config signer is not an owner");
+        }
     }
 
     function _adapter(string memory name, string memory dep) internal {

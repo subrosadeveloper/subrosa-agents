@@ -151,7 +151,7 @@ else
     [ "$("$CAST" codesize "$SAFE" --rpc-url "$RPC")" != 0 ] || fail "no Safe code at $SAFE"
     impersonate "$SAFE"
     "$JQ" --arg s "$SAFE" --arg o "$(new_actor)" --arg t "$(new_actor)" --arg p "$(new_actor)" \
-      '.safe=$s | .payees={ops:$o,treasury:$t,perks:$p,burn:"0x000000000000000000000000000000000000dEaD"}' \
+      '.safe=$s | .payees={ops:$o,treasury:$t,perks:$p,burn:.payees.burn}' \
       "$ROOT/contracts/script/config/99901.json" > "$CONFIG_DIR/99901.json"
     "$JQ" --slurpfile l "$ROOT/contracts/script/listings/31337.json" '.book=$l[0].book' \
       "$ROOT/contracts/script/listings/99901.json" > "$LISTINGS_DIR/99901.json"

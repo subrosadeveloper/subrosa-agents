@@ -7,6 +7,10 @@ Nothing is deployed to mainnet. These steps are what the owner scripts do; run t
    perks, burn), plus the venue addresses; a missing or zero field stops the script. `registryDelaySecs` is 172800 (2 days).
    On 99901 it also needs `safeThreshold` (2 or more) and `safeOwners` (the Safe's signers); the committed file has
    them, and `safe` stays the zero address until the Safe is created (the file's `_note` says how).
+   `payees.burn` is the burn escrow Safe (D74): `burnEscrow` `0xd6db303D4EDA9407353306BE58EB31bd16268f6b` with `burnEscrowSaltNonce` 1, the owner
+   Safe's signers and threshold (the owner Safe uses saltNonce 0). The 5% burn share is held there until the project token and a
+   pool exist, then used to buy and burn. Deploy.s.sol creates it before the router when it has no code yet and stops
+   unless its address, threshold and signers equal the config; deploy.sh refuses a dead or zero burn payee on 99901.
    `contracts/script/listings/<chainId>.json` is the list of assets, adapters and venues to queue.
 2. Dry run. `/bin/bash app/scripts/deploy/deploy.sh <chainId> <rpcUrl>` simulates against the live chain, sends nothing and
    ends with `DRY RUN`. It checks the chain id, the config and that the Safe has code.

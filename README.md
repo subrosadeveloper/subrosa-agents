@@ -38,7 +38,7 @@ linked from SECURITY.md), [THIRD_PARTY.md](security/THIRD_PARTY.md) (provenance 
 | `AgentVault` | One vault per owner and strategy. The agent key can only swap listed assets within caps and fund the owner's own venue account. The owner withdraws anything at any time |
 | `AgentVaultFactory` | Deterministic vaults (EIP-1167 clones of one implementation) and owner-signed actions any relayer can submit |
 | `AgentRegistry` | Listed assets, price sources, adapters and venues. Adding waits out a 2-day timelock; removing is instant |
-| `SubscriptionRouter` | Flat plans paid in USDC, split 80/10/5/5 in the same call, keyed by an opaque account tag |
+| `SubscriptionRouter` | Flat plans paid in USDC, split 80/10/5/5 in the same call (operations, treasury, holder perks, buy and burn), keyed by an opaque account tag. The 5% burn share is held in the burn escrow Safe `0xd6db303D4EDA9407353306BE58EB31bd16268f6b` (2 of 3, the owner Safe's signers) until the project token and a pool exist, then used to buy and burn (D74) |
 | `ReceiptBoard` | One commitment per epoch from the attested reporter key; each holder can check their own statement |
 | `PythPriceSource` | Prices a fixed token set from a Pyth contract; no owner, nothing changes after construction |
 | `UniswapV3Adapter`, `UniswapV4Adapter`, `ZeroExAdapter`, `LifiAdapter` | Swap adapters the vault calls for listed assets |

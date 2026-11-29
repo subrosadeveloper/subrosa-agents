@@ -64,7 +64,8 @@ setup() {
     '[ "$("$CAST" codesize $USDC --rpc-url $RPC)" != 0 ] && [ "$(rd $USDC "decimals()(uint8)")" = 6 ] && [ "$("$CAST" codesize $POOL_MANAGER --rpc-url $RPC)" != 0 ] && [ "$("$CAST" codesize $MULTICALL3 --rpc-url $RPC)" != 0 ] && echo "USDC (6 decimals), PoolManager, Multicall3 have code; pid $(cat $PID_FILE), $RPC"'
 
   SAFE="$(new_actor)"; DEP="$(new_actor)"; REPORTER="$(new_actor)"
-  OPS="$(new_actor)"; TREAS="$(new_actor)"; PERKS="$(new_actor)"; BURN="$(new_actor)"
+  OPS="$(new_actor)"; TREAS="$(new_actor)"; PERKS="$(new_actor)"
+  BURN="$(jget "$CONTRACTS/script/config/99901.json" .payees.burn)" # the burn escrow Safe (D74), created by deploy.sh
   "$JQ" --arg s "$SAFE" --arg o "$OPS" --arg t "$TREAS" --arg p "$PERKS" --arg b "$BURN" \
     '.chainId=31337 | .safe=$s | .payees={ops:$o,treasury:$t,perks:$p,burn:$b}' "$CONTRACTS/script/config/99901.json" > "$CONFIG_DIR/31337.json"
   # the 99901 listing (USDC only), with verifiedBy filled and the receipt book the owner adds before mainnet

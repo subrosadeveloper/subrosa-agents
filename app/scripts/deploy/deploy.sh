@@ -53,6 +53,20 @@ if ! is_local_rpc "$RPC" || [ "$("$CAST" codesize "$SAFE" --rpc-url "$RPC" 2>/de
   assert_safe "$CHAIN" "$SAFE" "$CFG" "$RPC"
 fi
 [ "$(jget "$CFG" .registryDelaySecs)" = "172800" ] || say "note: registryDelaySecs is $(jget "$CFG" .registryDelaySecs), not 172800"
+# D74: the router's burn payee is the burn escrow Safe (owner Safe's signers and threshold, saltNonce
+# burnEscrowSaltNonce), never a dead address. Required on 99901; Deploy.s.sol creates it and checks it.
+BURN="$(jget "$CFG" .payees.burn)"
+ESCROW="$(jget "$CFG" .burnEscrow)"
+if [ "$CHAIN" = "99901" ] && [ -z "$(jget "$CFG" .burnEscrowSaltNonce)" ]; then
+  die "config/$CHAIN.json: burnEscrowSaltNonce is missing (D74: the burn payee is the burn escrow Safe, docs/runbooks/deploy.md)"
+fi
+if [ -n "$(jget "$CFG" .burnEscrowSaltNonce)" ]; then
+  case "$(lower "$BURN")" in "$ZERO"|0x000000000000000000000000000000000000dead) die "config/$CHAIN.json: payees.burn is $BURN; it must be the burn escrow Safe (D74)" ;; esac
+  [ "$(lower "$BURN")" = "$(lower "$ESCROW")" ] || die "config/$CHAIN.json: payees.burn $BURN is not burnEscrow $ESCROW (D74)"
+  if ! is_local_rpc "$RPC" && [ "$("$CAST" codesize "$(jget "$CFG" .safeProxyFactory)" --rpc-url "$RPC")" = "0" ]; then
+    die "config/$CHAIN.json: safeProxyFactory has no code on chain $CHAIN, so the burn escrow Safe cannot be created"
+  fi
+fi
 say "config: ok (safe $SAFE)"
 
 MODE="$(arm_or_dry "$CHAIN")"
@@ -127,6 +141,10 @@ if [ "$MODE" = "broadcast" ]; then
   d="$(cnum "$REG" "delay()(uint64)" --rpc-url "$RPC")"
   [ "$d" = "$(jget "$CFG" .registryDelaySecs)" ] || die "registry delay is $d"
   say "check: registry and router owned by the Safe, delay $d s"
+  if [ -n "$ESCROW" ] && [ "$("$CAST" codesize "$ESCROW" --rpc-url "$RPC" 2>/dev/null || echo 0)" != "0" ]; then
+    ( assert_safe "$CHAIN" "$ESCROW" "$CFG" "$RPC" ) > "$LOG.escrow" 2>&1 || die "burn escrow: $(tail -1 "$LOG.escrow")"
+    say "check: burn escrow $(tail -1 "$LOG.escrow")"
+  fi
   # Final state: every recorded contract, owner, link, immutable and payee read back and compared to the config and
   # the build (check-deploy.sh, read-only). Any mismatch stops the run here.
   if ! /bin/bash "$LIB_DIR/check-deploy.sh" "$CHAIN" "$RPC" > "$LOG.check" 2>&1; then
