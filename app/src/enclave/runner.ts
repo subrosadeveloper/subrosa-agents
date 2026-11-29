@@ -9,6 +9,7 @@ import type { Mandate } from "../mandate/parse";
 import { VENUE_MARKETS, heldStockExposure, routeOf, venueMarketId, type Network, type PerpVenue } from "../mandate/markets";
 import { weekOf } from "../mandate/time";
 import type { VenueAdapter, VenueOrder } from "../venues/types";
+import { HlApiKeeper, IntentNonces, type KeeperBackend } from "../venues/keeper";
 import { sha256Hex, utcDay } from "./canon";
 import { childrenFor, decide, seedCommit, sliceSeed, venueLegs, type EngineConfig, type Gates } from "./engine";
 import type { ReplayLog } from "./replay";
@@ -130,6 +131,8 @@ export type AdapterFactory = (masterId: string, venue: AgentVenue, signer: Venue
 export interface RunnerOpts {
   vault: KeyVault; log: ReplayLog; sealer: Sealer; kill: KillSwitch; config: EngineConfig;
   adapters: AdapterFactory; feeds?: Feeds; network: Network;
+  /** Rows 46/48/61: the keeper backend every child goes through. Unset: backend 1, the direct Hyperliquid API (W1). */
+  keeper?: KeeperBackend;
   ioTimeoutMs?: number; childTif?: VenueOrder["tif"]; persist?: boolean;
   /** Called for every log line the runner would print. Never receives key material. */
   logLine?: (s: string) => void;
@@ -145,10 +148,13 @@ const errCode = (e: unknown): string => {
   return /timeout/i.test(m) ? "timeout" : "adapter_error";
 };
 
+const HL_API_KEEPER = new HlApiKeeper();
+
 export class Runner {
   private masters = new Map<string, MasterState>();
   private rules = new Map<string, Rule[]>();
   private adapters = new Map<string, VenueAdapter>();
+  private nonces: IntentNonces | null = null;
   private seedKey: Uint8Array | null = null;
   private writer!: RecordWriter<Core>;
   private bookWriter!: RecordWriter<Book>;
@@ -717,11 +723,14 @@ export class Runner {
           leverage: p.leverage, reduceOnly: p.reduceOnly, tif: this.o.childTif ?? "Ioc", clientId: p.clientId };
         let attempts = 0, code = "";
         let ok = false, maybeSent = false;
+        // one intent nonce per child, reused by its retries (the callback side dedupes by it)
+        const nonce = (this.nonces ??= IntentNonces.fromClockMs(nowMs)).next();
+        const keeper = this.o.keeper ?? HL_API_KEEPER;
         while (attempts <= MAX_RETRIES && !ok) {
           attempts++;
           try {
             const a = await this.adapter(m, p.venue, nowMs);
-            const r = await withTimeout(a.place({ ...order }), io);
+            const r = await withTimeout(keeper.submit({ nonce, masterId: m.masterId, venue: a.id, order: { ...order } }, a), io);
             if (r.ok) ok = true; else code = r.code;
           } catch (e) { code = errCode(e); maybeSent = true; } // an error or timeout may still have reached the venue
         }

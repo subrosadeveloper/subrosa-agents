@@ -1,5 +1,6 @@
 // Shared fixtures for the enclave tests: mock venues, a wired runner, signed requests. Test key material lives only
 // in memory or under ~/.subrosa/enclave-test/ (mode 700), never inside a repository.
+import type { KeeperBackend } from "../../src/venues/keeper";
 import { mkdirSync, mkdtempSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -84,7 +85,7 @@ export interface Env {
   venues: Map<string, MockVenue>; logLines: string[]; poster: VenueConfirmer & { calls: number; refuse?: string };
 }
 
-export async function makeEnv(o: { nMax?: number; nowMs?: number; sealer?: Sealer; dir?: string | null; persist?: boolean; childTif?: VenueOrder["tif"]; ioTimeoutMs?: number; equity?: number; placeMode?: PlaceMode } = {}): Promise<Env> {
+export async function makeEnv(o: { nMax?: number; nowMs?: number; sealer?: Sealer; dir?: string | null; persist?: boolean; childTif?: VenueOrder["tif"]; ioTimeoutMs?: number; equity?: number; placeMode?: PlaceMode; keeper?: KeeperBackend } = {}): Promise<Env> {
   const sealer = o.sealer ?? new MemorySealer();
   const logLines: string[] = [];
   const vault = await KeyVault.open(sealer, { nMax: o.nMax, nowMs: o.nowMs ?? TEST_T0, logLine: (s) => logLines.push(s) });
@@ -94,7 +95,7 @@ export async function makeEnv(o: { nMax?: number; nowMs?: number; sealer?: Seale
   const venues = new Map<string, MockVenue>();
   const runner = await Runner.open({
     vault, log, sealer, kill, config: engineConfig(), feeds, network: "testnet", persist: o.persist ?? false,
-    childTif: o.childTif, ioTimeoutMs: o.ioTimeoutMs ?? 200, logLine: (s) => logLines.push(s),
+    keeper: o.keeper, childTif: o.childTif, ioTimeoutMs: o.ioTimeoutMs ?? 200, logLine: (s) => logLines.push(s),
     adapters: (masterId, venue) => {
       const k = `${masterId}|${venue}`;
       let v = venues.get(k);
