@@ -5,6 +5,12 @@ Format: a section per milestone, newest first.
 
 ## Unreleased
 
+### Contracts to spec (venues, oracle paths, intent stream)
+- Registry venue list again (`queueVenue`/`applyVenue` timelocked, `removeVenue` instant), vault `setVenueAccount` and
+  `fundVenue` (owner-set account only, counts toward the caps), `setVenueAccountBySig`, `DepositWalletGateway`.
+- `HyperCorePriceSource`: HyperCore BBO precompile mid with a spread guard, Pyth fallback, per token; not listed yet.
+- `IElysiumCoreWriter` + stub and the published intent-stream ABI (`contracts/abi/IElysiumCoreWriter.json`).
+
 ### Router grace window
 - `SubscriptionRouter` queued plan and payee changes now expire like the registry's: `applyPlan` and `applyPayees`
   work from the eta until eta + `GRACE` (14 days) and revert `Expired()` after that; an expired change can be queued

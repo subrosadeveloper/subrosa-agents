@@ -3,8 +3,8 @@
 Every action that waits out a public delay, every owner-only action, how to pause and reopen, and what can never be
 paused. Scripts: `app/scripts/timelock/`. Pause history: `PAUSE-LEDGER.md`. The contracts are not upgradeable: there is no
 proxy and no implementation slot. A "fix" to a live contract means deploying a new contract and moving power to it
-through the steps below (queue the new adapter, remove the old one). The registry has no venue list since the
-Elysium port (D48): there is no venue to queue, apply or remove.
+through the steps below (queue the new adapter, remove the old one). Venue gateways follow the same rule:
+queueVenue, wait, applyVenue; removeVenue is instant (B:86-87).
 
 ## 1. The rule and who signs
 
