@@ -1,0 +1,112 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.28;
+
+import {AgentFixture} from "./utils/AgentFixture.sol";
+import {vmx} from "./utils/VmExt.sol";
+import {AgentVault} from "../src/AgentVault.sol";
+import {AgentRegistry} from "../src/AgentRegistry.sol";
+import {ElysiumCoreWriterStub} from "../src/hypercore/ElysiumCoreWriterStub.sol";
+import {IElysiumCoreWriter} from "../src/hypercore/IElysiumCoreWriter.sol";
+import {DepositWalletGateway} from "../src/venues/DepositWalletGateway.sol";
+
+/// @notice B:277 venue gateway crediting `account` only; B:278 ElysiumCoreWriter binding adapter stub; T:52 intent
+///         stream (emission, callback dedupe by nonce).
+contract CoreWriterAndGatewayTest is AgentFixture {
+    ElysiumCoreWriterStub internal cw;
+    address internal hl = address(0x41C0);
+    address internal keeper = address(0x4EE9);
+
+    function setUp() public override {
+        super.setUp();
+        cw = new ElysiumCoreWriterStub();
+    }
+
+    function test_bind_is_one_time_per_master() public {
+        vmx.expectEmit(true, true, true, true);
+        emit IElysiumCoreWriter.AccountBound(address(this), hl, keeper);
+        cw.bindAccount(hl, keeper);
+        (address a, address r) = cw.bindingOf(address(this));
+        assertEq(a, hl, "account");
+        assertEq(r, keeper, "registrar");
+        vm.expectRevert(ElysiumCoreWriterStub.AlreadyBound.selector);
+        cw.bindAccount(address(0x41C1), keeper);
+        vm.expectRevert(ElysiumCoreWriterStub.BadBinding.selector);
+        vm.prank(attacker);
+        cw.bindAccount(address(0x41C2), address(0));
+    }
+
+    /// @dev Review finding CW-1 (griefing): binding must not claim a HyperCore account globally, or anyone could
+    ///      bind a victim's account first and block the victim's one-time bind for good.
+    function test_squatting_an_account_cannot_block_its_master() public {
+        vm.prank(attacker);
+        cw.bindAccount(hl, attacker);
+        cw.bindAccount(hl, keeper); // the real master still binds
+        (address a, address r) = cw.bindingOf(address(this));
+        assertEq(a, hl, "account");
+        assertEq(r, keeper, "registrar");
+        vm.prank(attacker); // and the squatter cannot settle the real master's intents
+        assertEq(cw.emitIntent(hex"01"), 1, "squatter has its own stream");
+        cw.emitIntent(hex"01");
+        vm.prank(attacker);
+        vm.expectRevert(ElysiumCoreWriterStub.NotRegistrar.selector);
+        cw.settle(address(this), 1, true);
+    }
+
+    function test_intent_stream_nonces_and_callback_dedupe() public {
+        vm.prank(attacker);
+        vm.expectRevert(ElysiumCoreWriterStub.NotBound.selector);
+        cw.emitIntent(hex"01");
+        cw.bindAccount(hl, keeper);
+        vmx.expectEmit(true, true, true, true);
+        emit IElysiumCoreWriter.Intent(address(this), 1, hl, hex"01");
+        assertEq(cw.emitIntent(hex"01"), 1, "first nonce");
+        assertEq(cw.emitIntent(hex"02"), 2, "second nonce");
+
+        vm.prank(attacker);
+        vm.expectRevert(ElysiumCoreWriterStub.NotRegistrar.selector);
+        cw.settle(address(this), 1, true);
+        vm.prank(keeper);
+        vm.expectRevert(ElysiumCoreWriterStub.UnknownNonce.selector);
+        cw.settle(address(this), 3, true);
+        vm.prank(keeper);
+        cw.settle(address(this), 1, true);
+        vm.prank(keeper);
+        vm.expectRevert(ElysiumCoreWriterStub.AlreadySettled.selector);
+        cw.settle(address(this), 1, false);
+        assertTrue(cw.settled(address(this), 1), "nonce 1 settled");
+        assertFalse(cw.settled(address(this), 2), "nonce 2 open");
+    }
+
+    function test_deposit_wallet_gateway_credits_account_only() public {
+        DepositWalletGateway gw = new DepositWalletGateway();
+        vm.prank(safe);
+        registry.queueVenue(address(gw));
+        vm.warp(block.timestamp + 1 days);
+        registry.applyVenue(address(gw));
+        _refreshFeeds();
+        address wallet = address(0xDE905);
+        vm.prank(owner);
+        vault.setVenueAccount(address(gw), bytes32(uint256(uint160(wallet))));
+        vm.prank(agent);
+        vault.fundVenue(address(gw), address(usdc), 1_000e6);
+        assertEq(usdc.balanceOf(wallet), 1_000e6, "landed in the owner-set deposit wallet");
+        assertEq(usdc.balanceOf(address(gw)), 0, "gateway holds nothing");
+        assertEq(usdc.balanceOf(address(vault)), 19_000e6);
+
+        // an account that is not a 20-byte address is refused, so nothing is sent to a truncated address
+        vm.prank(owner);
+        vault.setVenueAccount(address(gw), bytes32(type(uint256).max));
+        vm.prank(agent);
+        vm.expectRevert(DepositWalletGateway.BadAccount.selector);
+        vault.fundVenue(address(gw), address(usdc), 1e6);
+        // nobody can use the gateway to pull from a vault: it only moves the caller's own approved tokens
+        vm.prank(attacker);
+        vm.expectRevert();
+        gw.deposit(address(usdc), 1e6, bytes32(uint256(uint160(attacker))));
+    }
+
+    function _refreshFeeds() internal {
+        nvdaFeed.pushNow(200e8);
+        tslaFeed.pushNow(400e8);
+    }
+}
