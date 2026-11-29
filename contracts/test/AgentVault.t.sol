@@ -360,16 +360,19 @@ contract AgentVaultTest is AgentFixture {
         }
     }
 
+    /// @dev B:70 "Slippage <= 20%": 2000 bps is allowed, 2001 is refused (D44's 5% is superseded by the spec).
     function test_slippage_bound_is_capped() public {
         Policy memory p = _policy();
-        p.maxSlippageBps = 501;
+        p.maxSlippageBps = 2_001;
         vm.prank(owner);
         vm.expectRevert(AgentVault.BadPolicy.selector);
         vault.setPolicy(p);
-        p.maxSlippageBps = 500;
+        p.maxSlippageBps = 2_000;
         vm.prank(owner);
         vault.setPolicy(p); // the cap itself is allowed
-        assertEq(uint256(vault.MAX_SLIPPAGE_BPS()), 500, "cap");
+        assertEq(uint256(vault.MAX_SLIPPAGE_BPS()), 2_000, "cap");
+        (,,,, uint16 slip) = vault.policy();
+        assertEq(uint256(slip), 2_000, "stored");
     }
 
     function test_owner_withdraws_everything_with_the_day_cap_used_up() public {

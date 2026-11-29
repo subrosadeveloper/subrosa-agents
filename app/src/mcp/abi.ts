@@ -13,7 +13,7 @@ const err = (name: string) => ({ type: "error", name, inputs: [] }) as const;
 
 export const VAULT_ERRORS = ["AlreadyInit", "NotOwner", "NotAgent", "AgentExpired", "NotAdapter", "TradeTooLarge", "DayCapHit",
   "Slippage", "OverPull", "SameToken", "Reentered", "ZeroAmount", "BadPolicy", "OverReturn", "ApproveFailed",
-  "EthTransferFailed", "BadBinding"] as const;
+  "EthTransferFailed", "BadBinding", "NotVenue", "NoVenueAccount"] as const;
 export const FACTORY_ERRORS = ["Expired", "BadSigner", "NotVault"] as const;
 export const BOARD_ERRORS = ["Exists", "NotAdmin", "NotReporter", "BadEpoch", "BadDelay", "NotQueued", "TooEarly", "ZeroRoot", "Frozen"] as const;
 /** Registry and library errors reachable from a vault swap or transfer. */

@@ -44,7 +44,7 @@ const POLICY_SCHEMA = {
     agentUntil: { type: "integer", description: "unix seconds when agent access ends" },
     dayCapUsd: { type: "string", description: "most the agent may trade in a rolling day, USD, e.g. \"100\"" },
     maxTradeUsd: { type: "string", description: "largest single trade, USD (at most dayCapUsd)" },
-    maxSlippageBps: { type: "integer", description: "price tolerance per trade in basis points (the vault allows at most 500)" },
+    maxSlippageBps: { type: "integer", description: "price tolerance per trade in basis points (the vault allows at most 2000, B:70; 100 is the default)" },
   },
 } as const;
 

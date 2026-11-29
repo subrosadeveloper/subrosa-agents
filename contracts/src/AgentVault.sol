@@ -25,8 +25,8 @@ contract AgentVault {
     ///         therefore inside the cap; there is no midnight at which the count starts again.
     uint64 public constant BUCKET = 3 hours;
     uint64 internal constant SLOTS = 9;
-    /// @notice The most slippage an owner can allow (5%). The agent picks the route, so the bound stays tight.
-    uint16 public constant MAX_SLIPPAGE_BPS = 500;
+    /// @notice The most slippage an owner can allow: 20% (B:70, "Slippage <= 20%"). The default policy is 1% (B:122).
+    uint16 public constant MAX_SLIPPAGE_BPS = 2000;
     uint64 public lastBucket;
     uint64[9] internal _spent; // ring: bucket b lives in slot b % SLOTS
     uint8 private _lock; // 0 = not initialised, 1 = idle, 2 = entered

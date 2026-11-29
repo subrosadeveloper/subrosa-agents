@@ -105,7 +105,7 @@ describe("tools on a local anvil", () => {
     const c = client(devConfig(w.ch.rpc, w.dep));
     const bad = await c.call("sbr_prepare_set_policy", { vault, policy: policy({ dayCapUsd: "10", maxTradeUsd: "20" }) });
     expect(bad.error).toBe("BadPolicy");
-    const slip = await c.call("sbr_prepare_open_vault", { owner, policy: policy({ maxSlippageBps: 501 }) });
+    const slip = await c.call("sbr_prepare_open_vault", { owner, policy: policy({ maxSlippageBps: 2001 }) });
     expect(slip.error).toBe("BadPolicy");
     const nv = await c.call("sbr_vault", { vault: w.dep.AgentRegistry });
     expect(nv.error).toBe("NotVault");
