@@ -2,7 +2,7 @@
 // Boot order: env (zod, unknown keys refused) -> factory from generated contracts.json -> RPC chain id must equal
 // CHAIN_ID (mismatch exits) -> hot wallet from the Foundry keystore (path + password file, never logged).
 import { readFileSync } from "node:fs";
-import { processEnv, safeConfigSummary } from "../config";
+import { EXIT_CONFIG, processEnv, safeConfigSummary } from "../config";
 import { createPublicClient, http, type Address } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { factoryFor, limitsFrom, parseEnv, type Env } from "../relayer/env";
@@ -11,7 +11,7 @@ import { createRelayer } from "../relayer/service";
 
 function die(msg: string): never {
   console.error(`relayer: ${msg}`);
-  process.exit(1);
+  process.exit(EXIT_CONFIG);
 }
 
 let env: Env;

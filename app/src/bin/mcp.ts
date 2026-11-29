@@ -1,6 +1,6 @@
 // Subrosa MCP server, hosted public keyless mode. Refuses to start without MCP_PUBLIC=1 or with any key variable.
 //   MCP_PUBLIC=1 bun src/bin/mcp.ts         (env template: app/env/mcp.env.example)
-import { processEnv } from "../config";
+import { EXIT_CONFIG, processEnv } from "../config";
 import { ConfigError, loadConfig } from "../mcp/config";
 import { createHandler } from "../mcp/http";
 import { makeTools } from "../mcp/tools";
@@ -9,7 +9,7 @@ const log = (s: string) => console.error(`[mcp] ${s}`);
 let cfg;
 try { cfg = loadConfig(processEnv()); } catch (e) {
   log(e instanceof ConfigError ? `refusing to start: ${e.message}` : "refusing to start: bad configuration");
-  process.exit(1);
+  process.exit(EXIT_CONFIG);
 }
 const tools = makeTools({ cfg });
 const handle = createHandler({ cfg, tools, log });

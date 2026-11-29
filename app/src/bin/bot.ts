@@ -1,6 +1,6 @@
 // `bun run bot`. Env file in, long polling out. BOT_DRY_RUN=1 replays a recorded update file against a stub enclave.
 import { readFileSync } from "node:fs";
-import { processEnv, safeConfigSummary } from "../config";
+import { EXIT_CONFIG, processEnv, safeConfigSummary } from "../config";
 import { parseBotEnv } from "../bot/config";
 import { handleUpdate } from "../bot/core";
 import { MemoryStore, pgStore } from "../bot/store";
@@ -9,7 +9,11 @@ import { keyExpiring, statementReady } from "../bot/push";
 import { tgApi } from "../bot/tg";
 import type { BotDeps, EnclaveClient, TgUpdate } from "../bot/types";
 
-const env = parseBotEnv(processEnv());
+let env: ReturnType<typeof parseBotEnv>;
+try { env = parseBotEnv(processEnv()); } catch (e) {
+  console.error(`bot: refusing to start: ${(e as Error).message}`);
+  process.exit(EXIT_CONFIG);
+}
 console.error(`bot: config ${safeConfigSummary(env)}`);
 const cfg = { webOrigin: env.BOT_WEB_ORIGIN, guideUrl: env.BOT_GUIDE_URL };
 const log = (line: string) => console.error(`bot: ${line}`); // event names only

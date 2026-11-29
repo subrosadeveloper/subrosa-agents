@@ -45,3 +45,7 @@ export function safeConfigSummary(cfg: object): string {
   }
   return out.join(" ");
 }
+
+/** Exit status for a refused configuration (BSD EX_CONFIG). systemd units stay stopped on it
+ * (RestartPreventExitStatus=78); any other exit, a crash included (bun exits 1), restarts the service. */
+export const EXIT_CONFIG = 78;
