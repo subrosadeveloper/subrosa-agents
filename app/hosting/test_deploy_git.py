@@ -152,5 +152,50 @@ class DeployGit(unittest.TestCase):
         self.assertNotIn("STEP ok", p.stdout, "a commit whose tree has a swapped object was accepted")
 
 
+LOCK_DRIVER = r'''
+set -euo pipefail
+. "$DEPLOY"
+# macOS has no flock(1): the same call on the inherited fd 9 (a flock(2) lock on the shared open file description)
+if ! command -v flock >/dev/null 2>&1; then
+  flock() { [ "$1" = -n ] && [ "$2" = 9 ] && python3 -I -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)' 2>/dev/null; }
+fi
+lock_or_exit "$T_LOCK"
+echo LOCKED
+'''
+
+
+class DeployLock(unittest.TestCase):
+    """Hardening #4: another deploy holding the lock exits 75 (EX_TEMPFAIL, retry later), not a failure."""
+
+    def setUp(self):
+        self.t = tempfile.mkdtemp(prefix="deploy-lock-")
+        self.addCleanup(shutil.rmtree, self.t, True)
+        self.lock = os.path.join(self.t, "subrosa-deploy.lock")
+
+    def take(self, lock=None):
+        return run(["/bin/bash", "-c", LOCK_DRIVER], check=False, env={"DEPLOY": DEPLOY, "T_LOCK": lock or self.lock, "HOME": self.t})
+
+    def test_free_lock_is_taken(self):
+        p = self.take()
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("LOCKED", p.stdout)
+
+    def test_held_lock_exits_75_and_changes_nothing(self):
+        import fcntl
+        with open(self.lock, "w") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)  # another deploy
+            p = self.take()
+        self.assertEqual(p.returncode, 75, p.stdout + p.stderr)
+        self.assertIn("busy", p.stderr)
+        self.assertNotIn("LOCKED", p.stdout)
+        # released: the next try takes it
+        self.assertEqual(self.take().returncode, 0)
+
+    def test_unusable_lock_path_is_a_refusal_not_busy(self):
+        p = self.take(lock=self.t)  # a directory cannot be opened for writing
+        self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+        self.assertIn("refused", p.stderr)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

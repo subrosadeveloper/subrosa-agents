@@ -511,6 +511,8 @@ def post_check(u, t):
     if CFG["POST_CHECK"]:
         code, out = run(["/bin/sh", "-c", CFG["POST_CHECK"]], cwd=CFG["REPO"], timeout=600,
                         env=dict(os.environ, LANDED=t["landedSha"], SLOT=str(u["slot"])))
+        if code == TRANSIENT_EXIT:  # busy (subrosa-deploy: another deploy holds the lock): retry later, never roll back
+            raise Transient(f"post-release step busy (exit {TRANSIENT_EXIT}), retried next pass: {out.strip()[-200:]}")
         if code:
             raise Fail(f"post-release check failed (exit {code}): {out.strip()[-200:]}")
 
@@ -585,6 +587,16 @@ def release_one(st, s, u):
         return before_switch_failed(st, u, t, e)
     try:
         post_check(u, t)
+    except Transient as e:
+        # pushed, not yet checked: stays in_progress with the push done, so the next pass runs only the check again
+        t["transient"] = t.get("transient", 0) + 1
+        t["lastError"] = str(e)[:400]
+        say(f"slot {u['slot']}: {e} (try {t['transient']})")
+        if t["transient"] >= int(CFG["TRANSIENT_ALERT_AFTER"]):
+            notify(st, f"Update {u['slot']} ({u['id']}) post-release step still busy after {t['transient']} tries, still retrying: {e}",
+                   key=f"transient:{str(e)[:40]}")
+        save("state.json", st)
+        return False
     except Fail as e:
         rollback(st, u, t, str(e))
         save("state.json", st)

@@ -213,6 +213,41 @@ class T(unittest.TestCase):
         import inspect
         self.assertIn('"title": f"Update {u[\'slot\']}: {u[\'title\']}"', inspect.getsource(R.release_tick))
 
+    def test_post_check_busy_75_retries_without_rollback(self):
+        # Hardening #4: POST_CHECK runs subrosa-deploy; its exit 75 (another deploy holds the lock) is retry-later
+        sha = "b" * 40
+        u = {"slot": 1, "id": "U01", "title": "t"}
+        st = {"slots": {"1": {"status": "in_progress", "done": ["apply", "gate", "push"], "landedSha": sha, "attempts": 1, "gate": ["app:bun test:all"]}}}
+        s = {"slots": [u]}
+        rolled, sent = [], []
+        saved = (R.remote_main, R.rollback, R.notify, R.read_notes)
+        R.remote_main = lambda: sha
+        R.read_notes = lambda uid, notes_dir=None: {"telegram": "n", "public": "n"}
+        R.rollback = lambda st, u, t, reason: rolled.append(reason)
+        R.notify = lambda st, text, key=None, every=3600: sent.append(text)
+        try:
+            R.CFG["POST_CHECK"] = "echo another deploy holds the lock; exit 75"
+            for _ in range(int(R.CFG["TRANSIENT_ALERT_AFTER"])):
+                self.assertFalse(R.release_one(st, s, u))
+            t = st["slots"]["1"]
+            self.assertEqual(t["status"], "in_progress")
+            self.assertEqual(t["done"], ["apply", "gate", "push"])
+            self.assertEqual(t["transient"], int(R.CFG["TRANSIENT_ALERT_AFTER"]))
+            self.assertEqual(rolled, [])
+            self.assertEqual(len(sent), 1)  # one alert at the cap, still retrying
+            self.assertIn("busy", sent[0])
+            R.CFG["POST_CHECK"] = "exit 0"
+            self.assertTrue(R.release_one(st, s, u))
+            self.assertEqual(st["slots"]["1"]["status"], "released")
+            # any other failure still rolls back
+            st["slots"]["1"].update(status="in_progress", done=["apply", "gate", "push"])
+            R.CFG["POST_CHECK"] = "exit 3"
+            self.assertFalse(R.release_one(st, s, u))
+            self.assertEqual(len(rolled), 1)
+            self.assertIn("exit 3", rolled[0])
+        finally:
+            R.remote_main, R.rollback, R.notify, R.read_notes = saved
+
     def test_gate_install_is_frozen_and_runs_no_scripts(self):
         # DR3-5: drive gate() up to its installs with git and the process runner stubbed; record every command
         g = os.path.join(self.d, "gate")

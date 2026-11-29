@@ -25,5 +25,7 @@ SLOT_MINUTES=60
 MIN_GAP_MINUTES=2
 GATE_RETRIES=3
 TRANSIENT_ALERT_AFTER=3
+# a shell command run after each release (LANDED and SLOT set); exit 75 = busy (subrosa-deploy: another deploy holds
+# its lock): the update stays in progress and only this step runs again next pass; any other non-zero exit rolls back
 POST_CHECK=
 SANDBOX=0

@@ -1,7 +1,8 @@
 #!/bin/bash
 # subrosa-deploy: deploy the signed head of main from the release runner's work tree to the Subrosa services.
 #   1. refuses before any change: arguments, no deployment record for CHAIN_ID at that commit, an unsigned commit,
-#      a missing env file for a service it would restart, another deploy running;
+#      a missing env file for a service it would restart (exit 2); another deploy holding the lock exits 75
+#      (EX_TEMPFAIL: busy, nothing switched, retry later; the release runner retries it next pass instead of failing);
 #      git in the runner's repo runs only as the runner; root verifies and unpacks in its own bare repo (see below);
 #   2. unpacks the commit into /opt/subrosa/releases/<sha> (root:subrosa, dirs 0750, files 0640),
 #      bun install --frozen-lockfile --ignore-scripts in sdk/ and app/;
@@ -72,6 +73,18 @@ git_prepare() {
   rg cat-file -e "$1^{commit}" 2>/dev/null
 }
 git_cleanup() { [ -z "$WORK" ] || rm -rf "$WORK"; WORK=; }
+
+# One deploy at a time. Busy is not a failure: exit EX_TEMPFAIL (75) so the caller retries later; any other lock
+# problem is a refusal (exit 2).
+EX_TEMPFAIL=75
+LOCK=/run/subrosa-deploy.lock
+lock_or_exit() {
+  exec 9>"$1" || die "cannot open the lock $1"
+  if ! flock -n 9; then
+    echo "subrosa-deploy: busy: another deploy holds $1; nothing was changed, retry later" >&2
+    exit "$EX_TEMPFAIL"
+  fi
+}
 has_record() { rg cat-file -e "$1:app/deployments/$CHAIN_ID.json" 2>/dev/null; }
 signed() { rg verify-commit "$1" >/dev/null 2>&1; }
 export_to() { rg archive --format=tar "$1" | tar -x -C "$2"; }
@@ -91,8 +104,7 @@ for s in $SERVICES; do
   case " $DEPLOYABLE " in *" $s "*) ;; *) die "service $s is not one of: $DEPLOYABLE" ;; esac
 done
 
-exec 9>/run/subrosa-deploy.lock
-flock -n 9 || die "another deploy is running"
+lock_or_exit "$LOCK"
 
 sha="$(head_sha)" || die "no main in $REPO"
 trap git_cleanup EXIT
