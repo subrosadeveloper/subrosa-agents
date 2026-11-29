@@ -1,5 +1,4 @@
 #!/bin/bash
-# subrosa-deploy: put the signed head of main from the release runner's work tree live for the Subrosa services.
 # subrosa-deploy: deploy the signed head of main from the release runner's work tree to the Subrosa services.
 #   1. refuses before any change: arguments, no deployment record for CHAIN_ID at that commit, an unsigned commit,
 #      a missing env file for a service it would restart, another deploy running;
@@ -9,6 +8,8 @@
 #      if one does not come up, switches back to the previous release and restarts again (exit 1).
 # Touches only subrosa-* units and /opt/subrosa. Never runs daemon-reload (units are installed separately).
 # Optional /etc/subrosa/deploy.conf (root-owned, not group/world writable): CHAIN_ID=<digits>, SERVICES="subrosa-a subrosa-b".
+# SERVICES may name only units in DEPLOYABLE. subrosa-mcp is allowed but not in the default: its unit still runs from
+# /opt/subrosa/backend, so a deploy would only bounce it on the old code until its unit moves to /opt/subrosa/current.
 set -euo pipefail
 umask 027
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
@@ -21,6 +22,8 @@ SIGNERS=/etc/subrosa-release/allowed_signers
 CONF=/etc/subrosa/deploy.conf
 BUN="$ROOT/bin/bun"
 CHAIN_ID=99901
+# keep equal to the unit files in app/hosting (test_service_names.py checks it)
+DEPLOYABLE="subrosa-relayer subrosa-statements subrosa-bot subrosa-mcp"
 SERVICES="subrosa-relayer subrosa-statements subrosa-bot"
 KEEP=5
 
@@ -33,8 +36,7 @@ if [ -e "$CONF" ]; then
   v="$(sed -n 's/^SERVICES="\(.*\)"$/\1/p' "$CONF" | tail -1)"; [ -z "$v" ] || SERVICES="$v"
 fi
 for s in $SERVICES; do
-  case "$s" in subrosa-release*|subrosa-deploy*) die "service $s is not a backend service" ;; esac
-  printf '%s' "$s" | grep -Eq '^subrosa-[a-z][a-z-]*$' || die "service $s is not a subrosa-* unit name"
+  case " $DEPLOYABLE " in *" $s "*) ;; *) die "service $s is not one of: $DEPLOYABLE" ;; esac
 done
 
 exec 9>/run/subrosa-deploy.lock

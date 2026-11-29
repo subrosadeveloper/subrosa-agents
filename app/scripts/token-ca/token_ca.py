@@ -58,8 +58,8 @@ def cfg():
     return {
         "settings": E("TL_SETTINGS", "/etc/subrosa/token-ca.json"),
         "home": E("TL_HOME", "/var/lib/subrosa-token-ca"),
-        "spool": E("TL_SPOOL", "/var/lib/subrosa-tokenbot/spool/request.json"),
-        "listen_state": E("TL_LISTEN_STATE", "/var/lib/subrosa-tokenbot/listen.json"),
+        "spool": E("TL_SPOOL", "/var/lib/subrosa/token-listen/spool/request.json"),
+        "listen_state": E("TL_LISTEN_STATE", "/var/lib/subrosa/token-listen/listen.json"),
         "sbin": E("TL_SBIN", "/usr/local/sbin"),
         "tg_api": E("TG_API", "https://api.telegram.org").rstrip("/"),
         "secrets": E("SECRETS_ENV", "/etc/subrosa/release.env"),

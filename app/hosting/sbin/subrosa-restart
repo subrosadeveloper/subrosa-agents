@@ -1,0 +1,23 @@
+#!/bin/bash
+# subrosa-restart: restart ONE Subrosa service unit, as root, without a deploy.
+#   sudo -n /usr/local/sbin/subrosa-restart <unit>     unit = one name in RESTARTABLE below (no ".service", no options)
+# sudoers grants each name as a literal argument (sudo-rs has no regex args); this list is checked again here.
+# Refuses an unknown name, a unit that is not installed or not enabled. Never runs daemon-reload, never touches
+# subrosa-release* or another tenant's unit. Waits up to 30 s for active; exit 1 if it does not come up.
+set -euo pipefail
+umask 027
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+die() { echo "subrosa-restart: refused: $*" >&2; exit 2; }
+say() { echo "subrosa-restart: $*"; }
+# keep equal to the unit files in app/hosting and app/scripts/token-ca/systemd (test_service_names.py checks it)
+RESTARTABLE="subrosa-relayer subrosa-statements subrosa-bot subrosa-mcp subrosa-token-listen"
+
+[ "$#" -eq 1 ] || die "takes exactly one unit name"
+s="$1"
+case " $RESTARTABLE " in *" $s "*) ;; *) die "$s is not one of: $RESTARTABLE" ;; esac
+[ "$(id -u)" = 0 ] || die "run as root (sudo)"
+[ -e "/etc/systemd/system/$s.service" ] || die "unit $s.service is not installed"
+systemctl is-enabled --quiet "$s.service" || die "$s.service is not enabled"
+systemctl restart "$s.service"
+for _ in $(seq 1 30); do systemctl is-active --quiet "$s.service" && break; sleep 1; done
+if systemctl is-active --quiet "$s.service"; then say "$s active"; else echo "subrosa-restart: $s NOT active; journalctl -u $s" >&2; exit 1; fi

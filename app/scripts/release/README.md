@@ -10,7 +10,7 @@ layout. Nothing here is installed or armed; see "Installing on the box" below.
 | `needs.json` | declared dependencies from RELEASE-ORDER-ELYSIUM.md; same-file needs are derived by `init` |
 | `sbin/` | root wrappers in `/usr/local/sbin`: `-status`, `-hold`, `-resume`, `-resolve`, `-move-launch` (ops), `-notify`, `-ghrelease` (runner, stdin only, read the root-only tokens) |
 | `systemd/` | `subrosa-release.service` (oneshot, flock, nice, idle IO, MemoryMax, sets `SUBROSA_RELEASE_ARMED=1`) and `.timer` (every minute, installed disabled) |
-| `sudoers/subrosa-release` | literal rules for sudo-rs (Ubuntu 26.04) |
+| `sudoers/subrosa-release` | literal rules for sudo-rs (Ubuntu 26.04); also `subrosa-deploy` and `subrosa-restart <unit>` (app/hosting/sbin), one literal unit name each, checked against the unit files by `app/hosting/test_service_names.py` |
 | `sandbox/` | Ubuntu 26.04 + sudo-rs + CI's Bun and Foundry; local bare remotes, fake GitHub/Telegram; `run-sandbox.sh clean|inject` |
 | `test_release.py` | unit tests for UTC, arming, local-target guard, dependants, gap, keyed alerts |
 

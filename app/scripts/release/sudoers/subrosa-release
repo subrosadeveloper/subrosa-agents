@@ -1,7 +1,16 @@
 # /etc/sudoers.d/subrosa-release (mode 0440). Validate: visudo -cf <file> before installing, visudo -c after, with a
 # root session open. Literal arguments only (Ubuntu 26.04 sudo-rs rejects regex-style ones); each wrapper validates
-# its own arguments and sets umask 022 itself.
+# its own arguments and sets its umask itself (022; subrosa-deploy and subrosa-restart 027).
 # The runner: two root wrappers, no arguments (input on stdin), so it never reads the Telegram or GitHub token.
 subrosa-release ALL=(root) NOPASSWD: /usr/local/sbin/subrosa-release-notify "", /usr/local/sbin/subrosa-release-ghrelease ""
+# The runner also deploys (subrosa-deploy, no arguments) and restarts one service (subrosa-restart, one literal unit
+# name each; the names are the unit files in app/hosting and app/scripts/token-ca/systemd: test_service_names.py).
+Cmnd_Alias SUBROSA_DEPLOY = /usr/local/sbin/subrosa-deploy ""
+Cmnd_Alias SUBROSA_RESTART = /usr/local/sbin/subrosa-restart subrosa-relayer, \
+                             /usr/local/sbin/subrosa-restart subrosa-statements, \
+                             /usr/local/sbin/subrosa-restart subrosa-bot, \
+                             /usr/local/sbin/subrosa-restart subrosa-mcp, \
+                             /usr/local/sbin/subrosa-restart subrosa-token-listen
+subrosa-release ALL=(root) NOPASSWD: SUBROSA_DEPLOY, SUBROSA_RESTART, /usr/local/sbin/subrosa-release-status ""
 # The developer login: status, hold, resume, resolve, move-launch (each validates its own arguments).
 subrosa-ops ALL=(root) NOPASSWD: /usr/local/sbin/subrosa-release-status "", /usr/local/sbin/subrosa-release-resume, /usr/local/sbin/subrosa-release-hold, /usr/local/sbin/subrosa-release-resolve, /usr/local/sbin/subrosa-release-move-launch

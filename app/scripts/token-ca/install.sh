@@ -12,7 +12,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="${TL_ROOT:-}"
 LIBD="$ROOT/usr/local/lib/subrosa-release"; SBIN="$ROOT/usr/local/sbin"; UNITS="$ROOT/etc/systemd/system"
 SECRETS="$ROOT/etc/subrosa/release.env"; CRED="$ROOT/etc/subrosa/token-listen.env"; SETTINGS="$ROOT/etc/subrosa/token-ca.json"
-BOTU=subrosa-tokenbot
+BOTU=subrosa-tokenbot  # the listener's system user (a user, not a unit: the unit is subrosa-token-listen)
 SYSTEMCTL="${SYSTEMCTL:-systemctl}"
 die() { echo "install-token-ca: $*" >&2; exit 1; }
 say() { echo "install-token-ca: $*"; }
@@ -43,13 +43,21 @@ esac
 [[ -r "$SECRETS" ]] || die "no $SECRETS"
 n="$(grep -cE '^(TELEGRAM_BOT_TOKEN|TELEGRAM_CHAT_ID)=.+' "$SECRETS" || true)"
 [[ "$n" -ge 2 ]] || die "$SECRETS lacks TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID"
-if [[ -z "$ROOT" ]] && ! id -u "$BOTU" >/dev/null 2>&1; then
-  useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin "$BOTU"
+if [[ -z "$ROOT" ]]; then
+  # the listener's state dir is /var/lib/subrosa/token-listen (named after its unit); /var/lib/subrosa is 0750
+  # root:subrosa from the box setup, so the user needs group subrosa to reach it
+  getent group subrosa >/dev/null || die "no group subrosa (box setup first)"
+  [[ -d /var/lib/subrosa ]] || die "no /var/lib/subrosa (box setup first)"
+  if ! id -u "$BOTU" >/dev/null 2>&1; then
+    useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin -G subrosa "$BOTU"
+  elif ! id -nG "$BOTU" | tr ' ' '\n' | grep -qx subrosa; then
+    usermod -aG subrosa "$BOTU"
+  fi
 fi
 OWN=(-o root -g root); BOWN=(-o "$BOTU" -g "$BOTU")
 [[ -n "$ROOT" ]] && { OWN=(); BOWN=(); }
 install -d ${OWN[@]+"${OWN[@]}"} -m 0755 "$LIBD" "$SBIN" "$UNITS" "$ROOT/etc/subrosa" "$ROOT/var/lib/subrosa-token-ca"
-install -d ${BOWN[@]+"${BOWN[@]}"} -m 0755 "$ROOT/var/lib/subrosa-tokenbot" "$ROOT/var/lib/subrosa-tokenbot/spool"
+install -d ${BOWN[@]+"${BOWN[@]}"} -m 0755 "$ROOT/var/lib/subrosa/token-listen" "$ROOT/var/lib/subrosa/token-listen/spool"
 install ${OWN[@]+"${OWN[@]}"} -m 0644 "$HERE/token_ca.py" "$LIBD/token_ca.py"
 install ${OWN[@]+"${OWN[@]}"} -m 0755 "$HERE/sbin/subrosa-token-ca" "$SBIN/subrosa-token-ca"
 for u in subrosa-token-listen.service subrosa-token-ca.path subrosa-token-ca.service; do
