@@ -4,9 +4,10 @@
 import type { Network } from "../mandate/markets";
 import type { HlBudget } from "../venues/hyperliquid/budget";
 
-export type PriceSource = "hl";
-/** Order venues the feed prices: the trade.xyz dex. Core and Kinetiq venues have no feed yet, so their new risk is refused. */
-export type OrderVenue = "hl-tradexyz";
+export type PriceSource = "hl" | "hl-core";
+/** Order venues the feed prices: the trade.xyz dex and the HyperCore core perps (row 67, Overview O:131 "HyperCore
+ *  perps"). Kinetiq has no feed yet, so its new risk is refused. */
+export type OrderVenue = "hl-tradexyz" | "hl-core";
 
 export interface Quote {
   symbol: string; px: number; tsMs: number; source: PriceSource;
@@ -54,6 +55,8 @@ export interface PriceConfig {
   /** RC15: per-attempt fetch timeout (default 5 s) and per-call retry budget (default 20 s, below maxAgeMs). */
   timeoutMs?: number; budgetMs?: number;
   hl?: { url: string; dex: string } | false;
+  /** Row 67: the core-perp source (metaAndAssetCtxs with no dex). Unset or false: no core reader (tools and tests). */
+  hlCore?: { url: string; symbols: string[] } | false;
   /** P-H-04: the process-wide Hyperliquid budget the venue adapters draw from; info reads take their weight from it at
    *  read priority, so closes keep priority and the IP stays under its limit. Unset: paced only (tests, tools). */
   hlBudget?: HlBudget;

@@ -31,6 +31,32 @@ export function parseHl(raw: unknown, net: Network, symbols: string[], tsMs: num
   }
   return out;
 }
+// ---------- Hyperliquid core perps (row 67) ----------
+/** Core-dex `metaAndAssetCtxs` (no `dex` field). Symbols are canonical core symbols ("core:BTC", or "XAU" for PAXG), mapped
+ *  through VENUE_MARKETS hl-core; the coin is resolved by name on every read. Same halted rule as HIP-3: a listed market
+ *  with null midPx and impactPxs has no book. Source "hl-core", so a core order is priced only by a core quote (R3). */
+export function parseHlCore(raw: unknown, net: Network, symbols: string[], tsMs: number): Quote[] {
+  if (!Array.isArray(raw) || raw.length < 2) return [];
+  const uni = (raw[0] as { universe?: { name: string; isDelisted?: boolean }[] })?.universe ?? [];
+  const ctxs = raw[1] as { markPx?: string; oraclePx?: string; midPx?: string | null; impactPxs?: unknown }[];
+  const map = VENUE_MARKETS[net]["hl-core"];
+  const out: Quote[] = [];
+  for (const symbol of symbols) {
+    const coin = map[symbol];
+    if (!coin) continue;
+    const i = uni.findIndex((u) => u.name === coin && !u.isDelisted);
+    if (i < 0 || !ctxs?.[i]) continue;
+    const c = ctxs[i];
+    const px = Number(c.markPx ?? c.oraclePx);
+    const halted = "midPx" in c && c.midPx === null && "impactPxs" in c && c.impactPxs === null;
+    out.push({ symbol, px, tsMs, source: "hl-core", instrument: `core:${coin}`, open: !halted, ...(halted ? { halted: true } : {}) });
+  }
+  return out;
+}
+export async function readHlCore(p: Pacer, url: string, net: Network, symbols: string[], clock: () => number): Promise<Quote[]> {
+  const raw = await p.call(`${url}/info`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ type: "metaAndAssetCtxs" }) });
+  return parseHlCore(raw, net, symbols, clock());
+}
 export async function readHl(p: Pacer, url: string, dex: string, net: Network, symbols: string[], clock: () => number): Promise<Quote[]> {
   const raw = await p.call(`${url}/info`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ type: "metaAndAssetCtxs", dex }) });
   return parseHl(raw, net, symbols, clock());

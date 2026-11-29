@@ -52,7 +52,7 @@ describe("book on one source", () => {
 });
 
 describe("runner feed", () => {
-  test("R8 a fixture round prices trade.xyz orders; core and Kinetiq have no feed, so their new risk is refused", async () => {
+  test("R8 a fixture round prices trade.xyz orders; Kinetiq has no feed and core has no core quote, so their new risk is refused", async () => {
     const fx = fixtureFetch();
     const f = createPriceFeed({ network: "mainnet", symbols: SYMBOLS, fetch: fx.fetch, paceMs: 0, sleep: async () => {} }, () => T);
     await f.pollOnce();
@@ -62,7 +62,8 @@ describe("runner feed", () => {
     for (const s of SYMBOLS) {
       expect(snap.refuseNewRisk!("hl-tradexyz", s)).toBeNull();
       expect(snap.refuseNewRisk!("hl-kinetiq", s)).toBe(`no_price_source ${s} hl-kinetiq`);
-      expect(snap.refuseNewRisk!("hl-core", s)).toBe(`no_price_source ${s} hl-core`);
+      // row 67: core has a feed now; with no core reader configured a core order still has no core quote (R3)
+      expect(snap.refuseNewRisk!("hl-core", s)).toBe(`no_venue_quote ${s} hl-core`);
     }
     expect(snap.refuseNewRisk!("hl-tradexyz", "NVDA", snap.prices.NVDA! + 1)).toBe("price_not_venue_quote NVDA hl-tradexyz");
     expect(snap.stockExposureUsd ?? {}).toEqual({}); // holdings come from the runner's own position reads

@@ -6,7 +6,7 @@ import type { ReplayEntry, ReplayLog } from "../enclave/replay";
 import { firstVenueListing } from "../mandate/markets";
 import { ORDER_VENUES, QuoteBook } from "./book";
 import { makePacer } from "./http";
-import { HL_URL, readHl } from "./sources";
+import { HL_URL, readHl, readHlCore } from "./sources";
 import type { OrderVenue, PriceBook, PriceConfig, Quote } from "./types";
 import type { MarketState } from "./market";
 
@@ -57,9 +57,11 @@ export function createPriceFeed(cfg: PriceConfig, clock: () => number): PriceFee
   }
 
   const hlReaders = (): (() => Promise<Quote[]>)[] => {
-    if (!src.hl) return [];
-    const hl = src.hl;
-    return [() => readHl(pacer, hl.url, hl.dex, cfg.network, cfg.symbols, clock)];
+    const out: (() => Promise<Quote[]>)[] = [];
+    if (src.hl) { const hl = src.hl; out.push(() => readHl(pacer, hl.url, hl.dex, cfg.network, cfg.symbols, clock)); }
+    // row 67: the core-perp source, one more call per round (core and HIP-3 are separate dexes)
+    if (cfg.hlCore) { const c = cfg.hlCore; out.push(() => readHlCore(pacer, c.url, cfg.network, c.symbols, clock)); }
+    return out;
   };
   async function pollOnce(): Promise<Quote[]> { return round(hlReaders()); }
 
@@ -74,7 +76,7 @@ export function createPriceFeed(cfg: PriceConfig, clock: () => number): PriceFee
   };
   const loop = async () => {
     const runs: Promise<void>[] = [];
-    if (src.hl) runs.push(every(cfg.pollMs ?? 15_000, hlReaders)());
+    if (src.hl || cfg.hlCore) runs.push(every(cfg.pollMs ?? 15_000, hlReaders)());
     await Promise.all(runs);
   };
   return { book, pollOnce, stop() { stopped = true; for (const t of timers) clearTimeout(t); timers.clear(); }, _loop: loop } as PriceFeed & { _loop: () => Promise<void> };
@@ -117,7 +119,7 @@ export function priceFeeds(book: PriceBook & { check?: QuoteBook["check"] }, net
       const px = (_s: string, q: { px: number; tsMs: number }) => q.px;
       const prices: Record<string, number> = {};
       // FS-1: each order venue also gets its own reduce prices, so a rule bound to a venue decides on that venue's quote
-      const pricesByVenue: Record<OrderVenue, Record<string, number>> = { "hl-tradexyz": {} };
+      const pricesByVenue: Record<OrderVenue, Record<string, number>> = { "hl-tradexyz": {}, "hl-core": {} };
       const halted: string[] = [];
       for (const s of symbols) {
         const q = book.forReduce(s, nowMs, firstVenueListing(network, s) as OrderVenue | undefined);
@@ -130,7 +132,7 @@ export function priceFeeds(book: PriceBook & { check?: QuoteBook["check"] }, net
       return {
         ...b, ...md, prices, pricesByVenue, ...(halted.length ? { halted } : {}),
         refuseNewRisk: (venue: AgentVenue, symbol: string, usedPx?: number) => {
-          if (!(ORDER_VENUES as readonly string[]).includes(venue)) return `no_price_source ${symbol} ${venue}`; // core and Kinetiq: no feed yet
+          if (!(ORDER_VENUES as readonly string[]).includes(venue)) return `no_price_source ${symbol} ${venue}`; // Kinetiq: no feed yet
           let q: Quote | null;
           if (book.check) { const v = book.check(symbol, nowMs, venue as OrderVenue); if (!v.ok) return v.reason; q = v.quote; }
           else { q = book.forNewRisk(symbol, nowMs, venue as OrderVenue); if (!q) return `no_fresh_quote ${symbol}`; }

@@ -158,6 +158,6 @@ describe("R8 end to end with the feed attached", () => {
     for (const s of SYMBOLS) expect(snap.refuseNewRisk!("hl-kinetiq", s)).toBe(`no_price_source ${s} hl-kinetiq`);
     for (const s of SYMBOLS) expect(snap.refuseNewRisk!("hl-tradexyz", s)).toBeNull();
     expect(snap.refuseNewRisk!("hl-tradexyz", "XAU")).toBe("no_quote XAU");
-    expect(snap.refuseNewRisk!("hl-core" as never, "NVDA")).toMatch(/^no_price_source/);
+    expect(snap.refuseNewRisk!("hl-core", "NVDA")).toMatch(/^no_venue_quote/); // row 67: core is priced only by a core quote
   });
 });

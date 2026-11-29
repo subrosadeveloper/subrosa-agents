@@ -2,8 +2,8 @@
 // No clock of its own: every answer takes nowMs from the caller (R7).
 import { DEFAULT_LIMITS, type Limits, type OrderVenue, type PriceBook, type PriceSource, type Quote } from "./types";
 
-export const VENUE_SOURCE: Record<OrderVenue, PriceSource> = { "hl-tradexyz": "hl" };
-export const ORDER_VENUES: readonly OrderVenue[] = ["hl-tradexyz"];
+export const VENUE_SOURCE: Record<OrderVenue, PriceSource> = { "hl-tradexyz": "hl", "hl-core": "hl-core" };
+export const ORDER_VENUES: readonly OrderVenue[] = ["hl-tradexyz", "hl-core"];
 
 const instr = (q: Quote): string => q.instrument ?? q.symbol;
 const keyOf = (q: Quote): string => `${q.source}|${instr(q)}`;
