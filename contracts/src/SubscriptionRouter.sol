@@ -12,7 +12,8 @@ import {SafeTransferLib} from "./libraries/SafeTransferLib.sol";
 ///         the app derives); the router knows nothing of strategy accounts, vaults or venues.
 /// @dev    Owner = brand Safe. The owner can change plans and payees for future payments only; there is no path for
 ///         it to move a payer's funds or alter a past payment. A new or changed plan and new payees wait out DELAY
-///         in public (queue, then anyone applies); taking a plan off sale is instant. Prices and periods are bounded.
+///         in public (queue, then anyone applies) and dies if not applied within GRACE after that; taking a plan off
+///         sale is instant. Prices and periods are bounded.
 contract SubscriptionRouter is Owned2Step {
     using SafeTransferLib for address;
 
@@ -28,6 +29,9 @@ contract SubscriptionRouter is Owned2Step {
     uint256 public constant BURN_BPS = 500;
     /// @notice Every plan or payee change waits this long between queue and apply (same as the registry default).
     uint64 public constant DELAY = 2 days;
+    /// @notice A queued change can be applied from its eta until eta + GRACE. After that it is dead and must be
+    ///         queued again, so an old queued change can never be sprung long after the public stopped watching.
+    uint64 public constant GRACE = 14 days;
     uint96 public constant MAX_PRICE_USD6 = 10_000e6; // per period
     uint32 public constant MIN_PERIOD = 1 days;
     uint32 public constant MAX_PERIOD = 366 days;
@@ -62,6 +66,7 @@ contract SubscriptionRouter is Owned2Step {
     error NotQueued();
     error TooEarly();
     error OverMax();
+    error Expired();
 
     event PlanSet(uint8 indexed id, uint96 priceUsd6, uint32 periodSecs, bool active);
     event PayeesSet(address ops, address treasury, address perks, address burn);
@@ -91,11 +96,10 @@ contract SubscriptionRouter is Owned2Step {
         emit PlanQueued(id, p.priceUsd6, p.periodSecs, eta);
     }
 
-    /// @notice Anyone applies a queued plan once its delay has passed.
+    /// @notice Anyone applies a queued plan once its delay has passed and before eta + GRACE.
     function applyPlan(uint8 id) external {
         PendingPlan memory q = pendingPlan[id];
-        if (q.eta == 0) revert NotQueued();
-        if (block.timestamp < q.eta) revert TooEarly();
+        _due(q.eta);
         plans[id] = q.plan;
         delete pendingPlan[id];
         emit PlanSet(id, q.plan.priceUsd6, q.plan.periodSecs, true);
@@ -123,10 +127,10 @@ contract SubscriptionRouter is Owned2Step {
         emit PayeesQueued(ops_, treasury_, perks_, burn_, eta);
     }
 
+    /// @notice Anyone applies the queued payees once their delay has passed and before eta + GRACE.
     function applyPayees() external {
         PendingPayees memory q = pendingPayees;
-        if (q.eta == 0) revert NotQueued();
-        if (block.timestamp < q.eta) revert TooEarly();
+        _due(q.eta);
         delete pendingPayees;
         _setPayees(q.ops, q.treasury, q.perks, q.burn);
     }
@@ -203,6 +207,12 @@ contract SubscriptionRouter is Owned2Step {
     function _move(address from, address to, uint256 amount) internal {
         if (amount == 0) return;
         address(usdc).safeTransferFrom(from, to, amount);
+    }
+
+    function _due(uint64 eta) internal view {
+        if (eta == 0) revert NotQueued();
+        if (block.timestamp < eta) revert TooEarly();
+        if (block.timestamp > eta + GRACE) revert Expired();
     }
 
     function _checkPayees(address ops_, address treasury_, address perks_, address burn_) internal pure {

@@ -8,7 +8,7 @@ import {IERC20} from "../../src/interfaces/IERC20.sol";
 import {MockUSDC} from "../../src/mocks/MockUSDC.sol";
 
 /// @notice Drives the router through random payments (valid, over the payer's max, bad periods, inactive plans),
-///         plan and payee changes (queued, applied early or late, cancelled), plans taken off sale, stray USDC sent
+///         plan and payee changes (queued, applied early, in the window or after it expired, cancelled), plans taken off sale, stray USDC sent
 ///         in and rescued, ownership hand-overs, and outsider calls to every owner function. A ghost model keeps
 ///         every plan, payee, paid-until date and balance; any success the rules forbid, or any refusal of a call the
 ///         rules allow, is counted.
@@ -49,6 +49,7 @@ contract RouterInvHandler {
     uint256 public pays; //         successful payments
     uint256 public payTries;
     uint256 public refusedInactive; // payments refused because the plan was off sale
+    uint256 public refusedExpired; //  applies refused because the change was past eta + GRACE
 
     constructor(SubscriptionRouter r, MockUSDC u, address[6] memory pool_, address[3] memory owners_) {
         (router, usdc, pool, owners) = (r, u, pool_, owners_);
@@ -170,7 +171,7 @@ contract RouterInvHandler {
         if (gPlanEta[id] == 0 && seed % 8 != 7) _queuePlan(id, uint96(seed >> 8), uint32(seed >> 128), 5);
         _warpNear(gPlanEta[id], seed);
         uint64 eta = gPlanEta[id];
-        bool allowed = eta != 0 && block.timestamp >= eta;
+        bool allowed = _inWindow(eta);
         vmx.prank(address(uint160(0x7000 + seed % 7)));
         try router.applyPlan(id) {
             if (!allowed) unauthorized++;
@@ -178,6 +179,7 @@ contract RouterInvHandler {
             gPlanEta[id] = 0;
         } catch {
             if (allowed) stuck++;
+            else if (_expired(eta)) refusedExpired++;
         }
     }
 
@@ -236,13 +238,14 @@ contract RouterInvHandler {
         if (gPayeesEta == 0 && seed % 8 != 7) _queuePayees(seed >> 8, false);
         _warpNear(gPayeesEta, seed);
         uint64 eta = gPayeesEta;
-        bool allowed = eta != 0 && block.timestamp >= eta;
+        bool allowed = _inWindow(eta);
         try router.applyPayees() {
             if (!allowed) unauthorized++;
             gPayees = gPendPayees;
             gPayeesEta = 0;
         } catch {
             if (allowed) stuck++;
+            else if (_expired(eta)) refusedExpired++;
         }
     }
 
@@ -335,9 +338,22 @@ contract RouterInvHandler {
         vmx.warp(block.timestamp + secs % 60 days);
     }
 
+    /// The model's rule, written from the spec (not the router's code): a queued change applies from its eta
+    /// until eta + GRACE (14 days, the registry's window) and is dead after that until queued again.
+    function _inWindow(uint64 eta) internal view returns (bool) {
+        return eta != 0 && block.timestamp >= eta && block.timestamp <= uint256(eta) + 14 days;
+    }
+
+    function _expired(uint64 eta) internal view returns (bool) {
+        return eta != 0 && block.timestamp > uint256(eta) + 14 days;
+    }
+
+    /// Usually warp to a point from 1 day before the eta to 3 days after it; one try in four instead lands from
+    /// 1 day before the end of the window to 2 days after it, so both edges of eta + GRACE are hit.
     function _warpNear(uint64 eta, uint256 seed) internal {
         if (eta == 0 || seed % 8 == 0) return;
         uint256 lo = eta > 1 days ? eta - 1 days : 0;
+        if ((seed >> 4) % 4 == 0) lo += 14 days;
         uint256 to = lo + (seed >> 16) % 4 days;
         if (to > block.timestamp) vmx.warp(to);
     }
@@ -371,7 +387,7 @@ contract SubscriptionRouterInvariantTest is TestBase {
     }
 
     /// @notice Only the current owner changed anything, and ownership moved only by the pending owner accepting.
-    ///         No bad plan, zero payee or early apply ever got through.
+    ///         No bad plan, zero payee, early apply or apply after eta + GRACE ever got through.
     function invariant_router_only_owner() public view {
         assertEq(handler.unauthorized(), 0, "a forbidden call succeeded");
         assertEq(router.owner(), handler.gOwner(), "owner moved off the model");
@@ -420,7 +436,8 @@ contract SubscriptionRouterInvariantTest is TestBase {
         }
     }
 
-    /// @notice Plans and payees match the model: a change lands only when applied after its delay.
+    /// @notice Plans and payees match the model: a change lands only when applied after its delay and no later than
+    ///         eta + GRACE; an expired change stays queued (dead) until cancelled or queued again.
     function invariant_router_plans_and_payees() public view {
         for (uint8 id; id < 4; id++) {
             (uint96 p, uint32 s, bool a) = router.plans(id);
