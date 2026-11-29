@@ -3,6 +3,7 @@
 
 Proved for each project:
   - pinned commands (web: Vercel's Bun with the frozen lockfile; site: npm ci --ignore-scripts);
+  - web is retired: every path redirects to the site dashboard;
   - web sends X-Robots-Tag: noindex, nofollow on every path (pre-launch; it comes off at launch);
   - no ignoreCommand: every commit builds. Vercel compares with the last attempted deploy, so a skipped commit hid
     earlier changes for good (2026-11-28).
@@ -40,7 +41,9 @@ def main():
     check(web.get("installCommand", "").startswith("bun install --frozen-lockfile"), "web: install uses Vercel's Bun with the frozen lockfile (npx is not on Vercel's Bun image: exit 127, 2026-11-28)")
     check(web.get("buildCommand", "") == "bun run build", "web: build runs bun run build")
     check(web.get("outputDirectory") == "dist", "web: output is dist")
-    check(any(r.get("destination") == "/index.html" for r in web.get("rewrites", [])), "web: client routes rewrite to index.html")
+    check(any(r.get("source") == "/:path*" and r.get("destination") == "https://subrosa-agents.com/dashboard/" and r.get("permanent")
+              for r in web.get("redirects", [])) and not web.get("rewrites"),
+          "web: retired, every path redirects to https://subrosa-agents.com/dashboard/ (owner 2026-11-29)")
     robots = [h for blk in web.get("headers", []) if blk.get("source") == "/(.*)" for h in blk.get("headers", [])
               if h.get("key") == "X-Robots-Tag"]
     check(len(robots) == 1 and robots[0].get("value") == "noindex, nofollow",
