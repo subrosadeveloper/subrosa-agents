@@ -92,6 +92,74 @@ class T(unittest.TestCase):
         R.notify(st, "c", key="public-copy")
         self.assertEqual([m["text"] for m in st["outbox"]], ["a", "c"])
 
+    def test_future_alert_stamp_does_not_mute(self):
+        # a keyed alert stamped while the clock ran ahead (skew) must not silence that alert once the clock is right
+        st = {"alerts": {"fetch": "2026-12-02T15:00:00Z"}}
+        os.environ["SUBROSA_NOW"] = "2026-12-01T15:05:00Z"
+        R.notify(st, "cannot fetch", key="fetch")
+        self.assertEqual([m["text"] for m in st["outbox"]], ["cannot fetch"])
+        self.assertEqual(st["alerts"]["fetch"], "2026-12-01T15:05:00Z")
+
+    def test_disk_full_pass_alerts_directly(self):
+        # the state cannot be written (disk full): no switch, exit 1, and the alert goes straight to the notifier
+        import errno
+        sent = []
+        for name in ("guard", "schedule", "run"):
+            self.addCleanup(setattr, R, name, getattr(R, name))
+        R.guard = lambda: None
+        R.schedule = lambda: (_ for _ in ()).throw(OSError(errno.ENOSPC, "No space left on device"))
+        R.run = lambda cmd, **kw: (sent.append((cmd, kw.get("inp"))), (0, ""))[1]
+        os.environ["SUBROSA_NOW"] = "2026-12-01T15:00:00Z"
+        self.assertEqual(R.cmd_tick({}), 1)
+        self.assertEqual(len(sent), 1)
+        self.assertTrue(sent[0][0][-1].endswith("subrosa-release-notify"))
+        self.assertIn("No space left", sent[0][1])
+        os.environ["SUBROSA_NOW"] = "2026-12-01T15:30:00Z"
+        R.cmd_tick({})
+        self.assertEqual(len(sent), 1, "one alert per hour, not one per pass")
+        os.environ["SUBROSA_NOW"] = "2026-12-01T16:00:01Z"
+        R.cmd_tick({})
+        self.assertEqual(len(sent), 2)
+
+    def test_stale_git_locks_cleaned_and_named(self):
+        # a kill -9 inside git leaves *.lock files that fail every later pass: old ones go (named), fresh ones stay
+        import time
+        g = os.path.join(self.d, "repo", ".git")
+        os.makedirs(os.path.join(g, "worktrees", "gate"))
+        os.makedirs(os.path.join(g, "objects"))
+        old = [os.path.join(g, "index.lock"), os.path.join(g, "worktrees", "gate", "index.lock")]
+        keep = [os.path.join(g, "packed-refs.lock"), os.path.join(g, "objects", "x.lock")]
+        for p in old + keep:
+            open(p, "w").close()
+        for p in old + keep[1:]:
+            os.utime(p, (time.time() - 1200, time.time() - 1200))
+        R.CFG.update(REPO=os.path.join(self.d, "repo"), PUBLIC_MIRROR=os.path.join(self.d, "none.git"))
+        self.addCleanup(setattr, R, "git_running", R.git_running)
+        R.git_running = lambda: False
+        os.environ["SUBROSA_NOW"] = "2026-12-01T15:00:00Z"
+        self.assertEqual(sorted(R.clean_stale_locks()), sorted(old))
+        self.assertEqual([os.path.exists(p) for p in old + keep], [False, False, True, True])
+        with open(os.path.join(self.d, "log", "release.log")) as f:
+            self.assertIn(old[0], f.read())
+        open(old[0], "w").close()
+        os.utime(old[0], (time.time() - 1200, time.time() - 1200))
+        R.git_running = lambda: True  # a git is running: touch nothing
+        self.assertEqual(R.clean_stale_locks(), [])
+        self.assertTrue(os.path.exists(old[0]))
+
+    def test_git_running_ignores_zombies(self):
+        # a finished background git (auto gc) left as a zombie must not block the stale-lock cleanup forever
+        proc = os.path.join(self.d, "proc")
+        for pid, line in (("11", "11 (git) Z 1 1"), ("12", "12 (python3) S 1 1")):
+            os.makedirs(os.path.join(proc, pid))
+            with open(os.path.join(proc, pid, "stat"), "w") as f:
+                f.write(line + " 0 0\n")
+        self.assertFalse(R.git_running(proc))
+        os.makedirs(os.path.join(proc, "13"))
+        with open(os.path.join(proc, "13", "stat"), "w") as f:
+            f.write("13 (git) D 1 1 0 0\n")
+        self.assertTrue(R.git_running(proc))
+
     def write_note(self, uid, body):
         nd = os.path.join(self.d, "notes")
         os.makedirs(nd, exist_ok=True)

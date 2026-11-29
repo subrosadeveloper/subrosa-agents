@@ -43,6 +43,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 
 UTC = dt.timezone.utc
 REAL_FLAG = "/etc/subrosa-release/ALLOW_REAL_RELEASE"  # fixed path, never read from paths.conf
@@ -229,7 +230,8 @@ def notify(st, text, key=None, every=3600):
     """Queue a Telegram message. With a key, one message per key per `every` seconds (alerts keyed by cause)."""
     if key:
         last = st.setdefault("alerts", {}).get(key)
-        if last and (now() - parse(last)).total_seconds() < every:
+        # a stamp in the future (the clock ran ahead, then was fixed) is stale: never let it mute the alert
+        if last and 0 <= (now() - parse(last)).total_seconds() < every:
             return
         st["alerts"][key] = iso(now())
     st.setdefault("outbox", []).append({"text": text[:3800], "at": iso(now())})
@@ -738,38 +740,112 @@ def cmd_tick(_a):
         print(f"refused: {e}")
         return 3
     with locked():
-        s, st = schedule(), load("state.json", {})
-        if os.path.exists(path("PAUSE")):
-            notify(st, "Releases are PAUSED: " + open(path("PAUSE")).read().strip(), key="paused")
-            flush_outbox(st)
-            save("state.json", st)
-            say("paused")
-            return 0
         try:
-            fetch()
-        except Transient as e:
-            notify(st, f"Release runner cannot fetch (retried every pass): {e}", key="fetch")
-            flush_outbox(st)
-            save("state.json", st)
-            say(f"fetch failed: {e}")
-            return 0
-        u = next((x for x in s["slots"] if st["slots"][str(x["slot"])]["status"] == "in_progress"), None)
-        why = "resuming an update in progress"
-        if not u:
-            u, why = next_due(st, s)
-        if u:
-            release_one(st, s, u)
-        else:
-            say(f"no release this pass: {why}")
-        for fn in (public_tick, release_tick):
-            try:
-                fn(st, s)
-            except (Transient, OSError) as e:
-                say(f"{fn.__name__} failed, retried next pass: {e}")
-            save("state.json", st)
+            return tick_pass()
+        except OSError as e:
+            return io_alarm(e)
+
+
+def io_alarm(e):
+    """The pass could not read or write its own files (disk full, read-only, I/O error). Nothing was switched (every
+    save is atomic and comes before the step it records), so the next pass resumes. The state cannot hold an alert,
+    so send it straight to the notifier, at most once an hour (stamped on a marker's mtime, which needs no space)."""
+    msg = f"RELEASE RUNNER cannot write its state, releases wait (disk full?): {e}"
+    print(msg, flush=True)
+    marker = path("io-alert")
+    try:
+        if os.path.exists(marker) and 0 <= now().timestamp() - os.stat(marker).st_mtime < 3600:
+            return 1
+    except OSError:
+        pass
+    run(sudo(os.path.join(CFG["SBIN"], "subrosa-release-notify")), inp=msg, timeout=60)
+    try:
+        if not os.path.exists(marker):
+            open(marker, "a").close()
+        os.utime(marker, (now().timestamp(), now().timestamp()))
+    except OSError:
+        pass
+    return 1
+
+
+def git_running(proc="/proc"):
+    """A live git of this user (zombies excluded: a finished background auto-gc whose parent is gone stays a zombie
+    until reaped, and it holds nothing). Reads /proc on Linux; elsewhere asks pgrep."""
+    if not os.path.isdir(proc):
+        return run(["pgrep", "-u", str(os.getuid()), "-x", "git"], timeout=30)[0] == 0
+    for d in os.listdir(proc):
+        if not d.isdigit():
+            continue
+        try:
+            with open(os.path.join(proc, d, "stat")) as f:
+                st = f.read()
+            if st[st.index("(") + 1:st.rindex(")")] == "git" and st[st.rindex(")") + 2] != "Z" \
+                    and os.stat(os.path.join(proc, d)).st_uid == os.getuid():
+                return True
+        except (OSError, ValueError, IndexError):
+            continue
+    return False
+
+
+def clean_stale_locks():
+    """A pass killed inside git (OOM, reboot, kill -9) leaves *.lock files, and every later pass then fails the same git
+    step forever. Under the run lock, with no git of this user running, remove locks older than 10 minutes in the
+    release repo (its worktrees included) and the public mirror, and name each one in the log (incident 43)."""
+    if git_running():
+        return []
+    gone = []
+    for top in (os.path.join(CFG["REPO"], ".git"), CFG.get("PUBLIC_MIRROR") or ""):
+        if not top or not os.path.isdir(top):
+            continue
+        for d, dirs, files in os.walk(top):
+            dirs[:] = [x for x in dirs if x != "objects"]
+            for f in files:
+                p = os.path.join(d, f)
+                try:
+                    if f.endswith(".lock") and time.time() - os.stat(p).st_mtime > 600:
+                        os.remove(p)
+                        gone.append(p)
+                except OSError:
+                    pass
+    for p in gone:
+        say(f"removed a stale git lock (older than 10 min, no git running): {p}")
+    return gone
+
+
+def tick_pass():
+    s, st = schedule(), load("state.json", {})
+    clean_stale_locks()
+    if os.path.exists(path("PAUSE")):
+        notify(st, "Releases are PAUSED: " + open(path("PAUSE")).read().strip(), key="paused")
         flush_outbox(st)
         save("state.json", st)
-        write_status(s, st)
+        say("paused")
+        return 0
+    try:
+        fetch()
+    except Transient as e:
+        notify(st, f"Release runner cannot fetch (retried every pass): {e}", key="fetch")
+        flush_outbox(st)
+        save("state.json", st)
+        say(f"fetch failed: {e}")
+        return 0
+    u = next((x for x in s["slots"] if st["slots"][str(x["slot"])]["status"] == "in_progress"), None)
+    why = "resuming an update in progress"
+    if not u:
+        u, why = next_due(st, s)
+    if u:
+        release_one(st, s, u)
+    else:
+        say(f"no release this pass: {why}")
+    for fn in (public_tick, release_tick):
+        try:
+            fn(st, s)
+        except (Transient, OSError) as e:
+            say(f"{fn.__name__} failed, retried next pass: {e}")
+        save("state.json", st)
+    flush_outbox(st)
+    save("state.json", st)
+    write_status(s, st)
     return 0
 
 
