@@ -5,7 +5,7 @@
 // Keys are client network prefixes (IPv4 /32, IPv6 /64) and vault/owner addresses. They are HMAC'd with a random
 // per-process key before they are stored, live only in memory, and are never logged.
 import { createHmac, randomBytes } from "node:crypto";
-import { inRange } from "../net";
+import { inRange } from "../region/index";
 
 export interface Rate { perMin: number; burst: number }
 

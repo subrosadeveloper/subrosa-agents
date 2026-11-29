@@ -1,5 +1,5 @@
 // Relayer service: checks a signed owner action, then pays gas to submit exactly those bytes to the factory.
-// Exits (withdraw, revoke) have their own lane that is always drained first: no queue cap, no fee
+// Exits (withdraw, revoke) have their own lane that is always drained first: no region check, no queue cap, no fee
 // ceiling, no runway refusal. Exits have their own request budget (ratelimit.ts), far larger than the opens' one, so
 // a flood of opens never uses it up. Every vault has its own daily relayed-exit allowance (one revoke plus one withdraw
 // per listed token) and stopping a live agent is always relayed, so nobody else's traffic can use up an owner's exit
@@ -12,6 +12,7 @@ import {
   createPublicClient, createWalletClient, decodeErrorResult, decodeFunctionResult, defineChain, encodeFunctionData, getAddress, http, keccak256,
   type Address, type Hex, type LocalAccount, type PublicClient,
 } from "viem";
+import { regionMiddleware, type RegionConfig } from "../region/index";
 import { encodeCall, FACTORY_ABI, isExit, parseRequest, recoverSigner, requestId, type AnyArgs, type Kind } from "./calls";
 import { NonceManager, REPLACE_AFTER_MS, bumpFee } from "./nonce";
 import { Buckets, clientIp, clientNet48, clientPrefix, DEFAULT_LIMITS, opaque, type Limits } from "./ratelimit";
@@ -54,7 +55,7 @@ export interface RelayerConfig {
   factory: Address;
   account?: LocalAccount; // undefined: no signer mounted (requests still checked and queued)
   maxFeeWei: bigint; // opens wait above this; exits never do
-  trustedProxies?: string[]; // proxies whose X-Forwarded-For names the client for the request budgets only
+  region: RegionConfig; // applies to open and bind only
   openQueueMax?: number; // cap on the OPEN lane only
   guideUrl?: string; // self-submit guide (todo 18)
   alert?: (text: string) => unknown; // ops alert hook (runway low)
@@ -68,7 +69,7 @@ export interface RelayerConfig {
   autoStart?: boolean;
 }
 
-const OPENS: ReadonlySet<Kind> = new Set<Kind>(["open", "bind"]);
+const GATED: ReadonlySet<Kind> = new Set<Kind>(["open", "bind"]);
 // Most gas the relayer pays for one action (estimate x1.2). A listed token's transfer is far below the withdraw cap; a
 // token that burns gas is refused and left to the owner, who can always send the same signature themselves.
 // r2-relayer-L03: the caps bound the action's own execution gas. On an Arbitrum Orbit chain (Elysium) the gas
@@ -124,6 +125,7 @@ export function createRelayer(cfg: RelayerConfig) {
   let wasLow = false;
   let pumping: Promise<void> | undefined;
   let timer: ReturnType<typeof setInterval> | undefined;
+  const gate = regionMiddleware("open", cfg.region);
   const caps: Record<Kind, bigint> = { ...GAS_CAPS, ...(cfg.gasCaps ?? {}) };
   const l1Fallback = cfg.l1FallbackGas ?? L1_FALLBACK_GAS;
   /** The L1 data part of a gas estimate, from the chain's NodeInterface. 0n on a chain without one (the call returns no
@@ -778,8 +780,8 @@ export function createRelayer(cfg: RelayerConfig) {
 
   const app = new Hono();
   app.use("*", cors(cfg.corsOrigins ?? [])); // first: preflights never reach the relay routes
-  // Only the JSON body is read. No header is stored by the relay routes; X-Forwarded-For is read only from a
-  // trusted proxy, only to pick a request budget, and is never kept or logged.
+  // Only the JSON body is read. No header (X-Forwarded-For included) is read or stored by the relay routes; the
+  // region gate reads its own country source for open and bind and keeps nothing.
   app.post("/v1/relay", async (c) => {
     // Size bound before anything is parsed (r1-relayer-03). main.ts also caps the body at the server.
     const len = Number(c.req.header("content-length") ?? "0");
@@ -811,7 +813,7 @@ export function createRelayer(cfg: RelayerConfig) {
     // Request budgets, before any RPC read or signature recovery (r1-relayer-01/03). Exits and opens draw from
     // separate buckets; an exit that is over budget gets the self-submit hint, since the same signature works on chain.
     const exit = isExit(kind);
-    const ip = clientIp(c.req.raw, peerIp(c), cfg.trustedProxies ?? []);
+    const ip = clientIp(c.req.raw, peerIp(c), cfg.region.trustedProxies);
     // r2-relayer-03: exits are keyed by IPv4 address or IPv6 /64, and every /64 of a /48 also draws from that /48's
     // bucket. A client whose address is unknown draws from one strict shared bucket of its own: never unlimited, and
     // never one that a known client's exit uses.
@@ -826,7 +828,10 @@ export function createRelayer(cfg: RelayerConfig) {
       return c.json({ code: "busy", detail: "too many requests; try again shortly", ...(exit ? { hint: "self-submit", guide } : {}) }, 429, { "Retry-After": "10" });
     }
 
-    if (OPENS.has(kind)) {
+    if (GATED.has(kind)) {
+      let passed = false;
+      const res = await gate(c as any, async () => { passed = true; });
+      if (!passed) { log({ event: "refused", kind, code: "region" }); return (res as Response) ?? c.json({ allowed: false }, 403); }
       if (cfg.openQueueMax !== undefined && lanes.open.length >= cfg.openQueueMax) {
         log({ event: "refused", kind, code: "busy" });
         return c.json({ code: "busy", detail: "open queue is full; try again shortly" }, 503);

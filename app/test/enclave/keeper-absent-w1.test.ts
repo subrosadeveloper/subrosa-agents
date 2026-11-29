@@ -20,7 +20,7 @@ afterAll(() => { keeperCalls.mockRestore(); deriveSpy.mockRestore(); });
 
 test("start(), a tick and every route never touch the keeper key", async () => {
   const dir = testDir("keeper-absent");
-  const svc = await start({ NET: "testnet", ENCLAVE_PORT: "49210", ENCLAVE_HOST: "127.0.0.1", ENCLAVE_DATA_DIR: dir, ENCLAVE_SEALER: "dev", ENCLAVE_VENUES: "hl-tradexyz,hl-kinetiq", ENCLAVE_JOBS: "api" });
+  const svc = await start({ NET: "testnet", ENCLAVE_PORT: "49210", ENCLAVE_HOST: "127.0.0.1", ENCLAVE_DATA_DIR: dir, ENCLAVE_SEALER: "dev", ENCLAVE_VENUES: "hl-tradexyz,hl-kinetiq", ENCLAVE_JOBS: "api", REGION_MODE: "header", REGION_TRUSTED_PROXIES: "127.0.0.1" });
   const bodies: string[] = [];
   try {
     await svc.runner.tick(Date.now());
@@ -29,7 +29,7 @@ test("start(), a tick and every route never touch the keeper key", async () => {
       const b = body === undefined ? "" : JSON.stringify(body), ts = Date.now();
       const sig = await u.signMessage({ message: `${method}\n${path}\n${sha256Hex(b)}\n${ts}` });
       const res = await svc.app.fetch(new Request(`http://127.0.0.1${path}`, { method, body: body === undefined ? undefined : b,
-        headers: { "content-type": "application/json", "x-subrosa-ts": String(ts), "x-subrosa-sig": sig, authorization: "Bearer x" } }));
+        headers: { "content-type": "application/json", "cf-ipcountry": "DE", "x-subrosa-ts": String(ts), "x-subrosa-sig": sig, authorization: "Bearer x" } }));
       bodies.push(await res.text());
       expect(res.status).toBeLessThan(500);
     };

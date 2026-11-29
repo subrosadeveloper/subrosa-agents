@@ -66,7 +66,7 @@ describe("spec gaps: plans", () => {
     const env = await makeEnv();
     const u1 = newUser(), u2 = newUser();
     const claims: Record<string, { tag: string; payments: Payment[] }> = { [u1.address.toLowerCase()]: { tag: "t", payments: [paid(1, PAYER)] } };
-    const app = api(env, undefined, { plans: planGate(brand.plans, TEMPLATE_IDS, async (m) => claims[m] ?? null) });
+    const app = api(env, undefined, undefined, { plans: planGate(brand.plans, TEMPLATE_IDS, async (m) => claims[m] ?? null) });
     const none = await onboard(app, env, u2);
     expect(none.active.status).toBe(402);
     expect(((await none.active.json()) as { error: string }).error).toBe("no_plan");

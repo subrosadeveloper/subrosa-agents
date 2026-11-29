@@ -8,7 +8,7 @@
 //     fields of its own seat only: a request bucket, a write bucket, two renewal buckets, a tg-link bucket and the
 //     replay ring. Engaging the brake is never counted. An owner's request reads no counter anyone else can write.
 //
-// No bound here is keyed by an IP address: addresses are free. The IP helpers below only pick the client behind a trusted proxy.
+// No bound here is keyed by an IP address: addresses are free. The IP helpers below serve the region gate only.
 //
 // State (what exists, who can grow it, what a request walks). N = seats, N <= N_MAX (10,000 by default).
 //   seat/<master>      sealed + heap. <= 1,024 bytes sealed, AEAD overhead included (records.ts throws above it); N
@@ -59,7 +59,7 @@
 //   Two single files still grow with use and are rewritten whole. Neither is reachable from a master's route:
 //   links/index (one entry per Telegram link, written by the bot's routes under the bot token) and config/kill
 //   (one entry per master the operator braked, written by the operator's route).
-import { inRange } from "../net";
+import { inRange } from "../region";
 
 export interface ApiLimits {
   bodyMaxBytes: number; //         any /v1/masters body, checked before it is read

@@ -338,7 +338,7 @@ exercise() {
 name_of() { case "$(lower "$1")" in "$(lower "$REG")") echo AgentRegistry;; "$(lower "$ROUTER")") echo SubscriptionRouter;; *) echo "$1";; esac; }
 
 # ───────────────────────────── the app's own chain paths: relayer service and exit script ─────────────────────────────
-relay_post() { "$CURL" -sS --max-time 20 -X POST -H 'content-type: application/json' -d "$1" "$RELAYER_URL/v1/relay"; }
+relay_post() { "$CURL" -sS --max-time 20 -X POST -H 'content-type: application/json' -H 'cf-ipcountry: DE' -d "$1" "$RELAYER_URL/v1/relay"; }
 relay_wait() { # relay_wait <id>: prints the final JSON (mined or failed)
   local i=0 j
   while [ $i -lt 90 ]; do

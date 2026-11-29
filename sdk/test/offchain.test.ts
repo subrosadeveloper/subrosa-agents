@@ -5,6 +5,7 @@ import { plan } from "../src/exec";
 import { rng } from "../src/rng";
 import { seal, open, newRecipientKey, buildTree, proof, verify, leaf, buildEpoch, type Statement } from "../src/receipts";
 import { rootFromSignature, deriveMaster, receiptSecret } from "../src/derive";
+import { surfaceAllowed } from "../src/geofence";
 import { approveAgent, assertFreshAgent } from "../src/venues/hyperliquid";
 import { splitSig } from "../src/sig";
 import type { PolicyConfig } from "../src/policy";
@@ -167,10 +168,12 @@ describe("fresh masters derived in the user's wallet", () => {
   });
 });
 
-describe("no region gate (D67)", () => {
-  it("the SDK exports no geofence or country list", async () => {
-    const sdk = await import("../src/index") as Record<string, unknown>;
-    for (const k of ["surfaceAllowed", "RESTRICTED", "LIST_VERSION"]) expect(k in sdk).toBe(false);
+describe("geofence", () => {
+  it("closes restricted and unknown, opens others", () => {
+    expect(surfaceAllowed("US")).toBe(false);
+    expect(surfaceAllowed("ae")).toBe(false);
+    expect(surfaceAllowed(undefined)).toBe(false);
+    expect(surfaceAllowed("DE")).toBe(true);
   });
 });
 

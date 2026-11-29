@@ -62,7 +62,7 @@ test("R2: an open is relayed only for a vault address that already holds value",
   const h = newHotWallet(); wallets.push(h); await fund(ch, h.account.address);
   const r = relayer(ch, s, { account: h.account, valueTokens: [s.token] } as any);
   const o = newOwner(); const sl = salt("open-empty");
-  const res = await postBare(r, await signOpen(o, s, sl, policy(newOwner().address), await nonceOf(ch, s, o.address), await deadline(ch)));
+  const res = await postBare(r, await signOpen(o, s, sl, policy(newOwner().address), await nonceOf(ch, s, o.address), await deadline(ch)), { "CF-IPCountry": "DE" });
   expect(res.status).toBe(400); expect(res.json.code).toBe("not_relayed");
   await mint(ch, s.token, await vaultOf(ch, s, o.address, sl), CENT); // dust is not value
   expect((await postBare(r, await signOpen(o, s, sl, policy(newOwner().address), await nonceOf(ch, s, o.address), await deadline(ch)))).status).toBe(400);

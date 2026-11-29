@@ -9,14 +9,12 @@ import type { Limits } from "./ratelimit";
 export const KEYS = [
   "RELAYER_PORT", "RELAYER_HOST", "RELAYER_RPC_URL", "CHAIN_ID", "RELAYER_KEYSTORE", "RELAYER_PASSWORD_FILE",
   "MAX_FEE_GWEI", "RELAYER_OPEN_QUEUE_MAX", "RELAYER_GUIDE_URL", "OPS_ALERT_URL",
-  "RELAYER_TRUSTED_PROXIES",
+  "REGION_MODE", "REGION_TRUSTED_PROXIES", "REGION_COUNTRY_HEADER", "REGION_DBIP_CSV",
   "RELAYER_EXIT_PER_IP_MIN", "RELAYER_EXIT_PER_VAULT_MIN", "RELAYER_OPEN_PER_IP_MIN", "RELAYER_OPEN_PER_OWNER_MIN",
   "RELAYER_EXIT_PENDING_MAX", "RELAYER_OPEN_PENDING_MAX", "RELAYER_BODY_MAX_BYTES",
   "RELAYER_GAS_PER_HOUR_M", "RELAYER_GAS_PER_DAY_M", "RELAYER_EXIT_PER_48_MIN", "RELAYER_EXIT_UNKNOWN_MIN",
   "RELAYER_ALLOWANCE_GAS_PER_DAY_M", "RELAYER_ALLOWANCE_MIN_PERMILLE", "RELAYER_ALLOWANCE_FRESH_PCT", "RELAYER_VALUE_TOKENS", "RELAYER_CORS_ORIGINS",
 ] as const;
-// REGION_ stays in the namespace with no key in it: the region gate is gone (D67), and an old deploy file that still sets
-// REGION_TRUSTED_PROXIES is refused rather than silently losing its proxy list (now RELAYER_TRUSTED_PROXIES).
 const NAMESPACE = /^(RELAYER_|REGION_|OPS_|CHAIN_ID$|MAX_FEE_GWEI$)/;
 
 const pos = (d: string) => z.string().regex(/^[1-9]\d{0,6}$/, "a whole number above 0").default(d).transform(Number);
@@ -33,8 +31,10 @@ export const EnvSchema = z.strictObject({
   RELAYER_GUIDE_URL: opt,
   RELAYER_CORS_ORIGINS: z.string().optional().transform((s, ctx) => { try { return parseCorsOrigins(s); } catch (e) { ctx.addIssue({ code: "custom", message: (e as Error).message }); return z.NEVER; } }),
   OPS_ALERT_URL: opt,
-  // proxies whose X-Forwarded-For names the client, for the request budgets only (comma list of IPs or IPv4 CIDRs)
-  RELAYER_TRUSTED_PROXIES: z.string().default(""),
+  REGION_MODE: z.enum(["header", "db"]).default("header"),
+  REGION_TRUSTED_PROXIES: z.string().default(""),
+  REGION_COUNTRY_HEADER: opt,
+  REGION_DBIP_CSV: opt,
   // Request budgets (r1-relayer-01/03). Exits have their own, larger ones; 0 is refused so a limit cannot be switched off.
   RELAYER_EXIT_PER_IP_MIN: pos("60"),
   RELAYER_EXIT_PER_VAULT_MIN: pos("20"),

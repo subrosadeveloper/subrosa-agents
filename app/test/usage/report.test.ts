@@ -20,7 +20,7 @@ test("relayer: mined counted once per request id, by kind; reverted and refused 
   const r = countRelayer(lines("relayer.log"), since);
   expect(r.mined).toEqual({ open: 1, withdraw: 1, revoke: 1 });
   expect(r.reverted).toBe(1);
-  expect(r.refused).toEqual({ busy: 2, rate: 1 });
+  expect(r.refused).toEqual({ region: 2, rate: 1 });
   expect(countRelayer(lines("relayer.log"), null).mined.open).toBe(2);
 });
 
@@ -51,7 +51,7 @@ test("six lines on the fixtures", () => {
     "3. Vaults: 3 opened by outside wallets (team vaults left out: 1).",
     "4. Agents: 2 vaults set an agent, 1 live now; 2 sealed statements in epoch 3.",
     "5. Trades: 3 on-chain swaps in 2 outside vaults; venue fills are sealed in statements and not counted here.",
-    "6. Relayed: 3 txs mined (open 1, withdraw 1, revoke 1), 1 reverted; refused busy 2, rate 1.",
+    "6. Relayed: 3 txs mined (open 1, withdraw 1, revoke 1), 1 reverted; refused region 2, rate 1.",
   ]);
   const proxy = sixLines({ since: null, access: countAccess(lines("proxy.log"), ex, null), relayer: { missing: "x" }, db: { missing: "x" }, chain: { missing: "x" } });
   expect(proxy[0]).toBe("1. Visitors: about 3 (distinct outside IPs, whole record), 4 API requests; our own IPs left out (requests: 1).");
@@ -65,7 +65,7 @@ test("main with no database or RPC says unknown and why; reads gzipped logs; ref
   expect(out[0]).toContain("Left out: 0 own IPs, 0 team wallets, 1 team chats.");
   expect(out).toContain("3. Vaults: unknown (USAGE_RPC_URL not set).");
   expect(out.find((l) => l.startsWith("2."))).toBe("2. Users: unknown (USAGE_RPC_URL not set); unknown (USAGE_DATABASE_URL not set).");
-  expect(out.at(-1)).toBe("6. Relayed: 3 txs mined (open 1, withdraw 1, revoke 1), 1 reverted; refused busy 2, rate 1.");
+  expect(out.at(-1)).toBe("6. Relayed: 3 txs mined (open 1, withdraw 1, revoke 1), 1 reverted; refused region 2, rate 1.");
   const noFactory = await main([], { USAGE_RPC_URL: "http://127.0.0.1:1", USAGE_CHAIN_ID: "999999" });
   expect(noFactory).toContain("3. Vaults: unknown (no AgentVaultFactory for chain 999999 in contracts.json).");
   await expect(main(["--since", "yesterday"], {})).rejects.toThrow("ISO UTC");

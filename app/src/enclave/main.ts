@@ -6,7 +6,8 @@ import { processEnv } from "../config";
 import { HyperliquidAdapter } from "../venues/hyperliquid";
 import { HL_VENUE_DEX } from "../../../sdk/src/policy";
 import { buildApi, httpConfirmer, sealTokenHashes } from "./api";
-import { ConfigError, loadConfig, type EnclaveConfig } from "./config";
+import { loadDbip } from "../region/dbip";
+import { ConfigError, loadConfig, regionCanOpen, type EnclaveConfig } from "./config";
 import type { EngineConfig } from "./engine";
 import { bindReplay, ReplayLog } from "./replay";
 import { bindRunner, Runner, type AdapterFactory, type KillSwitch } from "./runner";
@@ -30,6 +31,7 @@ async function makeSealer(c: EnclaveConfig): Promise<Sealer> {
 /** `clock` is the one place the enclave reads wall time; everything downstream takes nowMs from it (replay, R4). */
 export async function start(env: Record<string, string | undefined> = processEnv(), clock: () => number = () => Date.now()) {
   const c = loadConfig(env);
+  regionCanOpen(c);
   const net = c.NET;
   // the trading container: it may derive the agent root, never the keeper or reporter key (keyroles.ts)
   const sealer = bindKeyRole(await makeSealer(c), keyRole(env.ENCLAVE_KEY_ROLE, "trading"));
@@ -54,7 +56,9 @@ export async function start(env: Record<string, string | undefined> = processEnv
   bindReplay(log, runner.seedKeyForReplay);
   const dstack = c.ENCLAVE_SEALER === "dstack" ? new DstackClient() : null;
   const composeHash = async () => (dstack ? (await dstack.info()).composeHash : "dev-unmeasured");
-  const app = buildApi({ corsOrigins: c.ENCLAVE_CORS_ORIGINS, vault, runner, sealer, network: net, version: c.ENCLAVE_VERSION, composeHash, confirm: httpConfirmer(net), allowedVenues: c.ENCLAVE_VENUES, now: clock });
+  const app = buildApi({ corsOrigins: c.ENCLAVE_CORS_ORIGINS, vault, runner, sealer, network: net, version: c.ENCLAVE_VERSION, composeHash, confirm: httpConfirmer(net), allowedVenues: c.ENCLAVE_VENUES, now: clock,
+    region: { mode: c.REGION_MODE, trustedProxies: c.REGION_TRUSTED_PROXIES, header: c.REGION_COUNTRY_HEADER,
+      lookup: c.REGION_MODE === "db" && c.REGION_DBIP_CSV ? loadDbip(c.REGION_DBIP_CSV) : undefined } });
   const server = c.ENCLAVE_JOBS.includes("api") ? Bun.serve({ port: c.ENCLAVE_PORT, hostname: c.ENCLAVE_HOST, fetch: app.fetch, maxRequestBodySize: 64 * 1024 }) : null;
   let timer: ReturnType<typeof setInterval> | null = null;
   if (c.ENCLAVE_JOBS.includes("runner")) {

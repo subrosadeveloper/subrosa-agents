@@ -22,7 +22,7 @@ import { Runner, type KillSwitch } from "../../src/enclave/runner";
 import { MemorySealer, type Sealer } from "../../src/enclave/sealer";
 import { KeyVault, type AgentVenue } from "../../src/enclave/vault";
 import type { VenueAdapter } from "../../src/venues/types";
-import { MockVenue, StaticFeeds, TEST_T0 } from "./helpers";
+import { MockVenue, StaticFeeds, TEST_REGION, TEST_T0 } from "./helpers";
 
 // ---------------------------------------------------------------- constants of the properties (the design's numbers)
 export const MIN = 60_000, HOUR = 3_600_000, DAY = 86_400_000;
@@ -143,7 +143,7 @@ export class World {
     });
     this.app = buildApi({
       vault: this.vault, runner: this.runner, sealer: this.sealer, network: "testnet", version: "model", composeHash: async () => "dev-unmeasured",
-      confirm: this.venue, now: () => this.t, limits: this.limits, logLine: () => {},
+      confirm: this.venue, now: () => this.t, region: TEST_REGION, limits: this.limits, logLine: () => {},
       bootId: keccak256(toHex(`admission-model/boot/${this.seed}/${this.restarts}`)).slice(2, 18),
       recover: (a) => { this.recoveries++; return recoverMessageAddress(a); },
       verifyTyped: (a) => { this.recoveries++; return verifyTypedData(a); },

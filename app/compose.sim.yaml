@@ -77,7 +77,7 @@ networks:
   default:
     ipam:
       config:
-        # fixed subnet so the simulator network is the same on every run (sim-up.sh)
+        # fixed so REGION_TRUSTED_PROXIES can name the gateway the published port arrives from (sim-up.sh)
         - subnet: 10.87.46.0/24
           gateway: 10.87.46.1
 volumes:

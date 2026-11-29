@@ -33,7 +33,7 @@ describe("R7 exits are independent of the enclave", () => {
   test("enclave down: a vault withdraw and a revoke via the relayer mock still succeed", async () => {
     const dir = testDir("exit");
     const port = 20000 + Math.floor(Math.random() * 20000);
-    const svc = await start({ NET: "testnet", ENCLAVE_PORT: String(port), ENCLAVE_DATA_DIR: dir, ENCLAVE_SEALER: "dev", ENCLAVE_VENUES: "hl-tradexyz,hl-kinetiq", ENCLAVE_JOBS: "api" });
+    const svc = await start({ NET: "testnet", ENCLAVE_PORT: String(port), ENCLAVE_DATA_DIR: dir, ENCLAVE_SEALER: "dev", ENCLAVE_VENUES: "hl-tradexyz,hl-kinetiq", ENCLAVE_JOBS: "api", REGION_CLOSED: "1" });
     expect((await fetch(`http://127.0.0.1:${port}/v1/health`)).status).toBe(200);
     svc.stop();
     await expect(fetch(`http://127.0.0.1:${port}/v1/health`)).rejects.toThrow();

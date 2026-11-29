@@ -9,7 +9,7 @@ import { sha256Hex } from "../../src/enclave/canon";
 import { DevSealer } from "../../src/enclave/sealer-dev";
 import { KeyVault, REPORTER_PATH } from "../../src/enclave/vault";
 import { fromUtf8 } from "../../src/enclave/sealer";
-import { addMaster, makeEnv, newUser, signed, testDir, withPeer, holdKey } from "./helpers";
+import { addMaster, makeEnv, newUser, signed, testDir, TEST_REGION, withPeer, holdKey } from "./helpers";
 
 const T0 = Date.UTC(2026, 10, 17, 15, 0);
 const OP = "op-token-for-test", BOT = "bot-token-for-test";
@@ -32,7 +32,7 @@ describe("R1 keys never leave", () => {
     const outputs: string[] = [];
     let now = T0;
     const app = withPeer(buildApi({ vault: env.vault, runner: env.runner, sealer, network: "testnet", version: "t", composeHash: async () => "dev",
-      confirm: env.poster, now: () => now }));
+      confirm: env.poster, now: () => now, region: TEST_REGION }));
     const hit = async (r: Response | Promise<Response>) => { const x = await r; const t = await x.text(); outputs.push(t); return { status: x.status, json: () => JSON.parse(t) }; };
     const u = newUser();
     const base = `/v1/masters/${u.address}`;
@@ -66,7 +66,7 @@ describe("R1 keys never leave", () => {
     for (let i = 0; i < 20; i++) await env.runner.tick(T0 + i * 60_000);
     // force an internal error: the 500 body must be generic
     const broken = withPeer(buildApi({ vault: env.vault, runner: { ...env.runner, master: () => { throw new Error(`boom ${fromUtf8(new Uint8Array([1]))}`); } } as unknown as typeof env.runner,
-      sealer, network: "testnet", version: "t", composeHash: async () => "", confirm: env.poster, now: () => now }));
+      sealer, network: "testnet", version: "t", composeHash: async () => "", confirm: env.poster, now: () => now, region: TEST_REGION }));
     const e = await hit(signed(broken, u, "GET", `${base}/status`, undefined, { ts: now++ }));
     expect(e.status).toBe(500);
     expect(e.json()).toEqual({ error: "internal" });

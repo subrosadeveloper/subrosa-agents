@@ -5,14 +5,14 @@ import * as enclaveApi from "../../src/enclave/api";
 const { buildApi, sealTokenHashes } = enclaveApi;
 const LINK_STATUS_PER_MIN: number = (enclaveApi as { LINK_STATUS_PER_HOUR?: number }).LINK_STATUS_PER_HOUR ?? 6; // r2-enclave-05: now per hour
 import { sha256Hex } from "../../src/enclave/canon";
-import { addMaster, makeEnv, newUser, signed, testClock, withPeer, MON_RTH } from "./helpers";
+import { addMaster, makeEnv, newUser, signed, testClock, TEST_REGION, withPeer, MON_RTH } from "./helpers";
 
 const BOT = "bot-token-for-tests";
 
 async function linked() {
   const env = await makeEnv();
   await sealTokenHashes(env.sealer, { bot: sha256Hex(BOT).slice(2) });
-  const app = withPeer(buildApi({ vault: env.vault, runner: env.runner, sealer: env.sealer, network: "testnet", version: "t", composeHash: async () => "dev", confirm: env.poster, now: testClock }));
+  const app = withPeer(buildApi({ vault: env.vault, runner: env.runner, sealer: env.sealer, network: "testnet", version: "t", composeHash: async () => "dev", confirm: env.poster, now: testClock, region: TEST_REGION }));
   const u = newUser();
   const m = await addMaster(env, MON_RTH, "quiet-dip", { watchlist: ["NVDA"], dipPct: 2, weeklyLimitUsd: 5000, venue: "hl-tradexyz" }, "hl-tradexyz", u.address);
   env.runner.master(m)!.posByVenue = { "hl-tradexyz": { NVDA: 1234.56, AAPL: -40, TSLA: 0 } };

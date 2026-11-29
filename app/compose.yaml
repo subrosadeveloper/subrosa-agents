@@ -25,6 +25,13 @@ services:
       ENCLAVE_KEY_ROLE: trading
       ENCLAVE_OPERATOR_TOKEN_SHA256: ${ENCLAVE_OPERATOR_TOKEN_SHA256:-}
       ENCLAVE_BOT_TOKEN_SHA256: ${ENCLAVE_BOT_TOKEN_SHA256:-}
+      # r2-enclave-03: the region gate's deploy values (compose forwards only listed keys). With none set the enclave
+      # refuses to boot rather than answer 403 to everyone; REGION_CLOSED=1 is the explicit "closed to new strategies".
+      REGION_MODE: ${REGION_MODE:-header}
+      REGION_TRUSTED_PROXIES: ${REGION_TRUSTED_PROXIES:-}
+      REGION_COUNTRY_HEADER: ${REGION_COUNTRY_HEADER:-}
+      REGION_DBIP_CSV: ${REGION_DBIP_CSV:-}
+      REGION_CLOSED: ${REGION_CLOSED:-}
     ports:
       - "8787:8787"
     volumes:

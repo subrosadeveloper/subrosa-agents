@@ -12,7 +12,7 @@ grep -q 'Left out: 1 own IPs, 0 team wallets, 1 team chats.' "$WORK/out" || fail
 [ "$(grep -cE '^[1-6]\. ' "$WORK/out")" = 6 ] || fail "not six lines: $(cat "$WORK/out")"
 grep -qx '1. Visitors: about 3 (distinct outside IPs, since 2026-11-12T00:00:00Z), 3 API requests; our own IPs left out (requests: 1).' "$WORK/out" || fail "line 1: $(cat "$WORK/out")"
 grep -qx '3. Vaults: unknown (USAGE_RPC_URL not set).' "$WORK/out" || fail "line 3"
-grep -qx '6. Relayed: 3 txs mined (open 1, withdraw 1, revoke 1), 1 reverted; refused busy 2, rate 1.' "$WORK/out" || fail "line 6"
+grep -qx '6. Relayed: 3 txs mined (open 1, withdraw 1, revoke 1), 1 reverted; refused region 2, rate 1.' "$WORK/out" || fail "line 6"
 ok "six lines from fixtures; missing sources said"
 /bin/bash "$U_DIR/usage_report.sh" --since yesterday > "$WORK/out" 2>&1 && fail "bad --since accepted"
 grep -q 'STOP: --since must be ISO UTC' "$WORK/out" || fail "bad --since not named"

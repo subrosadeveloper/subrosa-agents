@@ -16,6 +16,7 @@ import { Runner, type Feeds, type FeedSnapshot, type KillSwitch } from "../../sr
 import { MemorySealer, type Sealer } from "../../src/enclave/sealer";
 import { KeyVault, type AgentVenue } from "../../src/enclave/vault";
 import { parseMandate, type TemplateId } from "../../src/mandate/parse";
+import type { RegionConfig } from "../../src/region";
 
 export const DAY = 86_400_000;
 export const MIN = 60_000;
@@ -147,13 +148,15 @@ export const TEST_T0 = Date.UTC(2026, 10, 16, 15, 0);
 let testNow = TEST_T0;
 export const testClock = (): number => testNow;
 
+/** Region config for tests: the DB lookup names every peer as an allowed country (DE). */
+export const TEST_REGION: RegionConfig = { mode: "db", trustedProxies: [], lookup: () => "DE" };
 /** Bun hands the server to fetch as env (requestIP); tests give each request a fixed peer address the same way. */
 export const withPeer = <A extends { fetch: (r: Request, env?: unknown) => Response | Promise<Response> }>(app: A, ip: string | (() => string) = "192.0.2.1") =>
   ({ fetch: (r: Request) => app.fetch(r, { requestIP: () => ({ address: typeof ip === "string" ? ip : ip() }) }) });
 
 export const TEST_BOOT = "00000000000000aa";
-export function api(env: Env, now: () => number = testClock, extra: Partial<ApiDeps> = {}) {
-  return withPeer(buildApi({ vault: env.vault, runner: env.runner, sealer: env.sealer, network: "testnet", version: "test", composeHash: async () => "dev-unmeasured", confirm: env.poster, now,
+export function api(env: Env, now: () => number = testClock, region: RegionConfig = TEST_REGION, extra: Partial<ApiDeps> = {}) {
+  return withPeer(buildApi({ vault: env.vault, runner: env.runner, sealer: env.sealer, network: "testnet", version: "test", composeHash: async () => "dev-unmeasured", confirm: env.poster, now, region,
     bootId: TEST_BOOT, logLine: (s) => env.logLines.push(s), ...extra }));
 }
 

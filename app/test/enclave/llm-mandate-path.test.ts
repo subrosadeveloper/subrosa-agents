@@ -52,7 +52,7 @@ describe("the enclave turns the path on by default", () => {
     const lines: string[] = [];
     const orig = console.log;
     console.log = (...a: unknown[]) => { lines.push(a.join(" ")); };
-    const svc = await start({ NET: "testnet", ENCLAVE_PORT: "49231", ENCLAVE_HOST: "127.0.0.1", ENCLAVE_DATA_DIR: testDir("llm-on"), ENCLAVE_SEALER: "dev", ENCLAVE_VENUES: "hl-tradexyz", ENCLAVE_JOBS: "api" });
+    const svc = await start({ NET: "testnet", ENCLAVE_PORT: "49231", ENCLAVE_HOST: "127.0.0.1", ENCLAVE_DATA_DIR: testDir("llm-on"), ENCLAVE_SEALER: "dev", ENCLAVE_VENUES: "hl-tradexyz", ENCLAVE_JOBS: "api", REGION_CLOSED: "1" });
     try { expect((svc.runner as unknown as { o: { proposer?: { ready: boolean } } }).o.proposer?.ready).toBe(false); }
     finally { console.log = orig; await (svc as unknown as { stop(): Promise<void> | void }).stop?.(); }
   });

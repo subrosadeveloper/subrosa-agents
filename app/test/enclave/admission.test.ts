@@ -19,7 +19,7 @@ async function world(o: { nMax?: number; sealer?: CountingSealer } = {}) {
   const env = await makeEnv({ sealer, persist: true, nMax: o.nMax });
   const w = { env, sealer, t: TEST_T0 + 1_000, rec: 0, drv: 0, loops: 0, stats: (() => ({ newcomerUnits: 0, relayTokens: 0, epochBoot: "" })) as () => AdmissionStats,
     app: null as unknown as ReturnType<typeof api> };
-  w.app = api(env, () => w.t, {
+  w.app = api(env, () => w.t, undefined, {
     recover: (a) => { w.rec++; return recoverMessageAddress(a); }, verifyTyped: (a) => { w.rec++; return verifyTypedData(a); },
     work: (k, n) => { if (k === "derive") w.drv += n; else w.loops += n; }, onStats: (r) => { w.stats = r; } });
   return w;
@@ -365,7 +365,7 @@ describe("the owner path", () => {
     // restart on the same files, another boot
     const env2 = await makeEnv({ sealer, persist: true });
     let t = w.t + 1_000;
-    const app2 = api(env2, () => t, { bootId: "00000000000000bb" });
+    const app2 = api(env2, () => t, undefined, { bootId: "00000000000000bb" });
     const replay = await owned(app2, m, "POST", path, { on: false }, { key: o.key, ts, epoch: epoch0 }); // byte for byte, still inside its window
     expect(replay.status).toBe(401);
     const j = (await replay.json()) as any;
