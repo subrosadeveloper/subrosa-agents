@@ -285,6 +285,9 @@ good = [t for t in (f"update-{s:02d}" for s in REL) if t in rels and len(rels[t]
         and all(a["png"] for a in rels[t]["assets"]) and rels[t]["body"].startswith("![")
         and rels[t]["target_commitish"] == mp.get(st["slots"][str(int(t[-2:]))]["landedSha"])]
 check("one GitHub Release per update with both posters, poster on top, tagged at its public commit", len(good) == len(REL), f"{len(good)}/{len(REL)} released complete")
+thin = [t for t in (f"update-{s:02d}" for s in REL) if t in rels and len("".join(l for l in rels[t]["body"].splitlines() if not l.startswith(("![", "Wide poster:"))).strip()) < 20]
+check("every GitHub Release body carries the update's public notes under the poster (any heading case)", not thin and len(rels) >= len(REL),
+      f"{len(thin)} releases with no notes: {thin[:5]}")
 ann = [int(m.group(1)) for m in (re.match(r"^Update (\d+) of 72:", t) for t in dump["messages"]) if m]
 check("one Telegram announcement per released update", sorted(ann) == REL, f"{len(ann)} announcements, {len(set(ann))} distinct")
 check("outbox empty at the end", not st.get("outbox"), f"{len(st.get('outbox', []))} left")
