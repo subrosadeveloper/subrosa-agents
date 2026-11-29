@@ -77,6 +77,9 @@ DEFAULTS = {
     "SYNC_SCRIPT": ".github/scripts/sync/sync-public.py",  # relative to REPO (private main); the sandbox points it at the worktree
 }
 PKGS = ("sdk", "app", "web")
+# DR3-5: the gate installs exactly the lockfile and runs no package's install scripts (a dependency's postinstall
+# would run as the runner user, before any test has looked at the tree); subrosa-deploy uses the same two flags
+INSTALL_ARGS = ("install", "--frozen-lockfile", "--ignore-scripts")
 
 
 class Transient(Exception):
@@ -428,7 +431,7 @@ def gate(u, t):
             continue
         h = lock_hash(g, p)
         if installs.get(p) != h or not os.path.isdir(os.path.join(g, p, "node_modules")):
-            code, out = run([bun, "install", "--frozen-lockfile"], cwd=os.path.join(g, p), env=env, timeout=1200)
+            code, out = run([bun, *INSTALL_ARGS], cwd=os.path.join(g, p), env=env, timeout=1200)
             if code:
                 raise Transient(f"bun install in {p} failed (exit {code}): {out.strip()[-200:]}")
             installs[p] = h

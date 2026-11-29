@@ -213,6 +213,44 @@ class T(unittest.TestCase):
         import inspect
         self.assertIn('"title": f"Update {u[\'slot\']}: {u[\'title\']}"', inspect.getsource(R.release_tick))
 
+    def test_gate_install_is_frozen_and_runs_no_scripts(self):
+        # DR3-5: drive gate() up to its installs with git and the process runner stubbed; record every command
+        g = os.path.join(self.d, "gate")
+        for p in R.PKGS:
+            os.makedirs(os.path.join(g, p))
+            with open(os.path.join(g, p, "package.json"), "w") as f:
+                f.write("{}")
+        os.makedirs(os.path.join(g, ".git"))
+        bun = os.path.join(self.d, "bun")
+        with open(bun, "w") as f:
+            f.write("#!/bin/sh\n")
+        os.chmod(bun, 0o755)
+        R.CFG.update(GATE_DIR=g, BUN=bun)
+        calls = []
+
+        class Stop(Exception):
+            pass
+
+        def fake_run(cmd, cwd=None, env=None, inp=None, timeout=1800):
+            calls.append(list(cmd))
+            if len(calls) == len(R.PKGS):
+                raise Stop()
+            return 0, ""
+
+        saved = (R.run, R.git, R.lock_hash)
+        R.run, R.git, R.lock_hash = fake_run, (lambda *a, **k: ""), (lambda g, p: "h-" + p)
+        try:
+            with self.assertRaises(Stop):
+                R.gate({"slot": 1}, {"landedSha": "a" * 40})
+        finally:
+            R.run, R.git, R.lock_hash = saved
+        self.assertEqual(len(calls), len(R.PKGS))
+        for c in calls:
+            self.assertEqual(c[0], bun)
+            self.assertEqual(c[1], "install")
+            self.assertIn("--frozen-lockfile", c)
+            self.assertIn("--ignore-scripts", c)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=1)
