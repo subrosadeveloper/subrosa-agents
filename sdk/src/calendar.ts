@@ -46,3 +46,18 @@ export function regime(ms: number): Regime {
   if (t.minutes < M(20)) return "post";
   return "overnight";
 }
+
+/** HIP-3 session (Backend B:162): "the trade.xyz / HIP-3 oracle calendar (24/7 with internal weekend session)". The
+ *  weekend session is the same Fri 20:00 -> Sun 20:00 ET window as `regime`; in it the deployer prices from its own
+ *  internal oracle with no cash market behind it. */
+export type Hip3Session = "oracle" | "internal-weekend";
+
+export function hip3Session(ms: number): Hip3Session {
+  return regime(ms) === "weekend" ? "internal-weekend" : "oracle";
+}
+
+/** `hip3Open()` (Backend B:162): HIP-3 perps trade 24/7, so every instant is open, NYSE holidays and weekends included.
+ *  A deployer-halted market is a per-market fact read from the venue (no book), never from this calendar. */
+export function hip3Open(ms: number): boolean {
+  return Number.isFinite(ms);
+}
