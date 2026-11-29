@@ -1,7 +1,7 @@
 # Subrosa relayer on 127.0.0.1:8788 (behind Caddy). Shared-server isolated mode (D69): own user, unit, slice and port.
 # Installed DISABLED by the release box setup; started only once the deployment record exists.
 # Needs: /etc/subrosa/relayer.env (root:subrosa-relayer 0640, from app/env/relayer.env.example); the code at /opt/subrosa/current
-# (subrosa-deploy). Without the env file the unit does not start (ConditionPathExists); exit 1 (refused config) stays stopped.
+# (subrosa-deploy). Without the env file the unit does not start (ConditionPathExists); exit 78 (refused config) stays stopped.
 # Keys: RELAYER_KEYSTORE and RELAYER_PASSWORD_FILE name files in /etc/subrosa/keys (0440 root:subrosa-relayer).
 [Unit]
 Description=Subrosa relayer (pays gas for owner-signed actions; never gates an exit)

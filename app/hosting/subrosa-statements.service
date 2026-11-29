@@ -1,7 +1,7 @@
 # Subrosa statements on 127.0.0.1:8790 (behind Caddy). Shared-server isolated mode (D69): own user, unit, slice and port.
 # Installed DISABLED by the release box setup; started only once the deployment record exists.
 # Needs: /etc/subrosa/statements.env (root:subrosa-statements 0640, from app/env/statements.env.example); the code at /opt/subrosa/current
-# (subrosa-deploy). Without the env file the unit does not start (ConditionPathExists); exit 1 (refused config) stays stopped.
+# (subrosa-deploy). Without the env file the unit does not start (ConditionPathExists); exit 78 (refused config) stays stopped.
 # Postgres: role subrosa on the local socket; the password is the db.password credential (never in the env file).
 [Unit]
 Description=Subrosa statements (epoch bundles, posted receipts)

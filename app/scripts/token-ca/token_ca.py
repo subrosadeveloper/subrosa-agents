@@ -70,6 +70,9 @@ def cfg():
 
 C = cfg()
 _S = None
+# the listener's exits, read by subrosa-token-listen.service: a refused configuration (settings or credential) exits
+# EX_CONFIG and stays stopped (RestartPreventExitStatus=78); a crash exits 1 and systemd restarts it (Restart=on-failure)
+EX_CONFIG = 78
 
 
 # ---------------------------------------------------------------- settings
@@ -356,7 +359,8 @@ def cmd_listen(once=False):
     cred = os.path.join(E("CREDENTIALS_DIRECTORY", ""), "tg.env") if E("CREDENTIALS_DIRECTORY") else E("TL_LISTEN_ENV", "")
     env = read_env(cred, ("TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID"))
     if not env.get("TELEGRAM_BOT_TOKEN") or not env.get("TELEGRAM_CHAT_ID"):
-        sys.exit("token_ca listen: TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID missing in the credential file")
+        print("token_ca listen: refused: TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID missing in the credential file", file=sys.stderr)
+        return EX_CONFIG
     bot = Bot(env["TELEGRAM_BOT_TOKEN"], env["TELEGRAM_CHAT_ID"])
     started = int(time.time())
     st = load(C["listen_state"], {}) or {}
@@ -914,9 +918,17 @@ def main(a):
         why = settings_problem(settings())
         print(why or "settings OK")
         return 1 if why else 0
-    need_settings()
     if a[:1] == ["listen"]:
-        return cmd_listen(once="--once" in a)
+        why = settings_problem(settings())
+        if why:
+            print(f"token_ca listen: refused: {why}", file=sys.stderr)
+            return EX_CONFIG
+        try:
+            return cmd_listen(once="--once" in a)
+        except Exception as e:  # noqa: BLE001 - a crash: exit 1 so systemd restarts the listener
+            log(f"listen crashed: {type(e).__name__}: {str(e)[:200]}")
+            return 1
+    need_settings()
     if a[:1] == ["check"] and len(a) == 2:
         why = chain_checks(a[1])
         print(why or "PASS")

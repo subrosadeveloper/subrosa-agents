@@ -22,13 +22,28 @@ describe("refused configuration exits 78", () => {
   }
 });
 
+describe("the token listener (python) uses the same exits", () => {
+  const TL = join(APP, "scripts", "token-ca", "token_ca.py");
+  const listen = (extra: Record<string, string>) =>
+    Bun.spawnSync(["python3", "-I", TL, "listen", "--once"], {
+      env: { PATH: "/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin", HOME: "/tmp", TL_SETTINGS: "/nonexistent/subrosa-token-ca.json", ...extra },
+      timeout: 30_000,
+    });
+  test("missing settings exit 78", () => {
+    const r = listen({});
+    expect(r.exitCode).toBe(78);
+    expect(r.stderr.toString()).toMatch(/refused/);
+  });
+});
+
 describe("units restart a crash and keep a refusal stopped", () => {
   const dir = join(APP, "hosting");
-  const units = readdirSync(dir).filter((f) => f.endsWith(".service"));
-  test("units found", () => expect(units.length).toBeGreaterThanOrEqual(4));
+  const LISTEN = join(APP, "scripts", "token-ca", "systemd", "subrosa-token-listen.service");
+  const units = [...readdirSync(dir).filter((f) => f.endsWith(".service")).map((f) => join(dir, f)), LISTEN];
+  test("units found", () => expect(units.length).toBeGreaterThanOrEqual(5));
   for (const u of units) {
-    test(u, () => {
-      const s = readFileSync(join(dir, u), "utf8");
+    test(u.slice(APP.length + 1), () => {
+      const s = readFileSync(u, "utf8");
       expect(s).toMatch(/^Restart=(on-failure|always)$/m);
       expect(s).toMatch(/^RestartPreventExitStatus=78$/m);
       expect(s).not.toMatch(/^RestartPreventExitStatus=.*\b1\b/m);

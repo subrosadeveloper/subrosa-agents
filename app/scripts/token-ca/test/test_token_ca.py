@@ -495,7 +495,7 @@ class TokenCA(unittest.TestCase):
             self.assertEqual(code, 1)
             self.assertIn(f"{k} is not set", out)
             self.msg(f"/token {self.tok['good']}")
-            sent, out = self.listen(expect=1)
+            sent, out = self.listen(expect=78)  # a refused configuration: the unit stays stopped
             self.assertEqual(sent, [])
             code, out, _ = self.wrapper("run")
             self.assertEqual(code, 1)
@@ -505,6 +505,29 @@ class TokenCA(unittest.TestCase):
         self.assertEqual(code, 0, out)
         example = json.load(open(os.path.join(TCA, "settings.example.json")))
         self.assertEqual((example["decimals"], example["totalSupply"], example["chainId"]), (None, None, CID))
+
+    def test_listen_exit_codes(self):
+        """H: the listener exits 78 on a refused configuration (stays stopped) and 1 on a crash (systemd restarts it)."""
+        env = dict(self.env, TL_LISTEN_ENV=f"{self.d}/no-such-credential.env")
+        code, out = sh([sys.executable, "-I", TL, "listen", "--once"], env=env, check=False)
+        self.assertEqual(code, 78, out)
+        self.assertIn("refused", out)
+        open(self.listen_env + ".half", "w").write(f"TELEGRAM_BOT_TOKEN={TOKEN}\n")
+        code, out = sh([sys.executable, "-I", TL, "listen", "--once"], env=dict(self.env, TL_LISTEN_ENV=self.listen_env + ".half"), check=False)
+        self.assertEqual(code, 78, out)
+        self.assert_no_secret(out)
+        # a crash: the listen state is not an object (st.get raises): exit 1, not 78, and no token in the log
+        os.makedirs(os.path.dirname(self.env["TL_LISTEN_STATE"]), exist_ok=True)
+        open(self.env["TL_LISTEN_STATE"], "w").write("[1]\n")
+        code, out = sh([sys.executable, "-I", TL, "listen", "--once"], env=self.env, check=False)
+        self.assertEqual(code, 1, out)
+        self.assertIn("listen crashed", out)
+        self.assert_no_secret(out)
+        os.unlink(self.env["TL_LISTEN_STATE"])
+        self.listen(expect=0)
+        unit = open(os.path.join(os.path.dirname(TL), "systemd", "subrosa-token-listen.service")).read()
+        self.assertRegex(unit, r"(?m)^Restart=on-failure$")
+        self.assertRegex(unit, r"(?m)^RestartPreventExitStatus=78$")
 
     def test_install_into_tree(self):
         """H: install.sh puts the files in place, the listener credential holds only the two Telegram lines (0600), and

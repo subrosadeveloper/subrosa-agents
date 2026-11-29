@@ -1,7 +1,7 @@
 # Subrosa Telegram bot (polls Telegram; no listening port). Shared-server isolated mode (D69): own user, unit and slice.
 # Installed DISABLED by the release box setup; started only once the deployment record exists.
 # Needs: /etc/subrosa/bot.env (root:subrosa-bot 0640, from app/env/bot.env.example); the code at /opt/subrosa/current
-# (subrosa-deploy). Without the env file the unit does not start (ConditionPathExists); exit 1 (refused config) stays stopped.
+# (subrosa-deploy). Without the env file the unit does not start (ConditionPathExists); exit 78 (refused config) stays stopped.
 # Needs BOT_TOKEN (BotFather) and BOT_ENCLAVE_TOKEN in the env file; Postgres password as the db.password credential.
 [Unit]
 Description=Subrosa Telegram bot (messenger only: no keys, no signing)
