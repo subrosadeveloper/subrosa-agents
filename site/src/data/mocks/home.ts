@@ -29,8 +29,8 @@ export const header = {
     { label: "Pricing", href: "#pricing" },
     { label: "Updates", href: "#updates" },
   ] satisfies NavLink[],
-  login: { label: "App", href: APP_URL } satisfies NavLink,
-  cta: { label: "Open the app", href: APP_URL } satisfies NavLink,
+  login: { label: "Dashboard", href: "/dashboard" } satisfies NavLink,
+  cta: { label: "Open dashboard", href: "/dashboard" } satisfies NavLink,
   menuLabel: "Menu",
 };
 
@@ -38,7 +38,7 @@ export const hero = {
   label: "Private agents for public markets",
   title: "Your strategy. Your agent. Your business.",
   lead: "A private AI agent for Hyperliquid perps and HIP-3 RWA markets, native to Elysium. Set your mandate, choose your limits, and stay in control.",
-  primary: { label: "Open the app", href: APP_URL } satisfies NavLink,
+  primary: { label: "Open dashboard", href: "/dashboard" } satisfies NavLink,
   secondary: { label: "See pricing", href: "#pricing" } satisfies NavLink,
 };
 

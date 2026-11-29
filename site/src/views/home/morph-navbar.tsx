@@ -2,7 +2,6 @@
 
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { APP_URL } from '@/lib/app-url';
 import { createPortal } from 'react-dom';
 import { AnimatePresence, animate, motion, useMotionValue, useReducedMotion } from 'motion/react';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
@@ -100,7 +99,7 @@ export function MorphNavbar() {
         {open === menu.key && <motion.span layoutId="morph-glider" className="morph-glider" transition={{ type:'spring', visualDuration:.38, bounce:.08 }} />}
         <span className="morph-full">{menu.label}</span><span className="morph-short">{menu.short}</span><span className="morph-chevron" aria-hidden>⌄</span>
       </button>)}
-      <a href={APP_URL} className="morph-cta" onClick={() => go(null)}>Open the app <span aria-hidden>↗</span></a>
+      <Link href="/dashboard" className="morph-cta" onClick={() => go(null)}>Dashboard <span aria-hidden>↗</span></Link>
     </div></div>
     <div id="morph-panel" data-lenis-prevent className="morph-panel-holder" style={{ top: rowSize.h }}>
       <AnimatePresence initial={false} custom={direction} mode="popLayout">
