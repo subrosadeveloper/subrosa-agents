@@ -27,6 +27,18 @@ DEPLOYABLE="subrosa-relayer subrosa-statements subrosa-bot subrosa-mcp"
 SERVICES="subrosa-relayer subrosa-statements subrosa-bot"
 KEEP=5
 
+# Git steps, as functions so test_deploy_git.py can source this file (library mode below) and run them as a normal user.
+g() { git -c safe.directory="$REPO" -c gpg.ssh.allowedSignersFile="$SIGNERS" -C "$REPO" "$@"; }
+head_sha() { g rev-parse --verify 'refs/heads/main^{commit}'; }
+git_prepare() { :; }
+git_cleanup() { :; }
+has_record() { g cat-file -e "$1:app/deployments/$CHAIN_ID.json" 2>/dev/null; }
+signed() { g verify-commit "$1" >/dev/null 2>&1; }
+export_to() { g archive --format=tar "$1" | tar -x -C "$2"; }
+
+# Sourced (only test_deploy_git.py does this): define the functions above and stop. Executed (sudo): run the deploy.
+if [ "${BASH_SOURCE[0]}" != "$0" ]; then return 0; fi
+
 [ "$#" -eq 0 ] || die "takes no arguments"
 [ "$(id -u)" = 0 ] || die "run as root (sudo)"
 if [ -e "$CONF" ]; then
@@ -42,11 +54,12 @@ done
 exec 9>/run/subrosa-deploy.lock
 flock -n 9 || die "another deploy is running"
 
-g() { git -c safe.directory="$REPO" -c gpg.ssh.allowedSignersFile="$SIGNERS" -C "$REPO" "$@"; }
-sha="$(g rev-parse --verify 'refs/heads/main^{commit}')" || die "no main in $REPO"
-g cat-file -e "$sha:app/deployments/$CHAIN_ID.json" 2>/dev/null \
+sha="$(head_sha)" || die "no main in $REPO"
+trap git_cleanup EXIT
+git_prepare "$sha" || die "could not read commit ${sha:0:7} from $REPO"
+has_record "$sha" \
   || die "no deployment record app/deployments/$CHAIN_ID.json at ${sha:0:7}: contracts are not deployed for chain $CHAIN_ID"
-g verify-commit "$sha" >/dev/null 2>&1 || die "commit ${sha:0:7} has no good signature against $SIGNERS"
+signed "$sha" || die "commit ${sha:0:7} has no good signature against $SIGNERS"
 for s in $SERVICES; do
   [ -r "/etc/subrosa/${s#subrosa-}.env" ] || die "no /etc/subrosa/${s#subrosa-}.env for $s"
   [ -e "/etc/systemd/system/$s.service" ] || die "unit $s.service is not installed"
@@ -57,7 +70,7 @@ rel="$ROOT/releases/$sha"
 if [ ! -d "$rel" ]; then
   tmp="$ROOT/releases/.tmp-$sha"
   rm -rf "$tmp"; install -d -o root -g subrosa -m 0750 "$ROOT/releases" "$tmp"
-  g archive --format=tar "$sha" | tar -x -C "$tmp"
+  export_to "$sha" "$tmp"
   for d in sdk app; do
     ( cd "$tmp/$d" && BUN_INSTALL_CACHE_DIR=/var/cache/subrosa-deploy/bun "$BUN" install --frozen-lockfile --ignore-scripts >/dev/null )
   done
