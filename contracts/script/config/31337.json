@@ -15,5 +15,23 @@
   "allowanceHolder": "0x000000000000000000000000000000000000C0D3",
   "lifiDiamond": "0x0000000000000000000000000000000000000000",
   "lifiSelectors": [],
-  "_note": "local anvil only: router fields are inert stand-in addresses (never called); mocks=true deploys MockUSDC, a WHYPE stand-in and its mock price source"
+  "_note": "local anvil only: router fields are inert stand-in addresses (never called); mocks=true deploys MockUSDC, a WHYPE stand-in and its mock price source",
+  "plans": [
+    {
+      "id": 1,
+      "name": "Solo",
+      "priceUsd6": 19000000,
+      "periodSecs": 2592000,
+      "maxAccounts": 1,
+      "customMandates": false
+    },
+    {
+      "id": 2,
+      "name": "Plus",
+      "priceUsd6": 49000000,
+      "periodSecs": 2592000,
+      "maxAccounts": 3,
+      "customMandates": true
+    }
+  ]
 }

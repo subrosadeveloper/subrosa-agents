@@ -1,5 +1,6 @@
 import type { PolicyConfig, VenueId } from "./policy";
 import type { SliceConfig } from "./exec";
+import type { PlanSpec } from "./subscription";
 
 export interface BrandConfig {
   name: string;
@@ -14,4 +15,5 @@ export interface BrandConfig {
   fees: { model: "subscription" | "per-account-retainer"; builderCode: false; settle: "USDC on Elysium" };
   agentKeyDays: { hyperliquid: number };
   templates: { id: string; title: string; mandate: string }[];
+  plans: PlanSpec[];
 }

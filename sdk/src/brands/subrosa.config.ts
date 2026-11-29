@@ -49,6 +49,11 @@ export const subrosa: BrandConfig = {
   receipts: { epochHours: 24, publicPerformanceDelayDays: 30, aggregateOnly: true },
   fees: { model: "subscription", builderCode: false, settle: "USDC on Elysium" },
   agentKeyDays: { hyperliquid: 30 },
+  // Overview §7: the deploy configs (contracts/script/config/*.json "plans") carry the same rows
+  plans: [
+    { id: 1, name: "Solo", priceUsd6: 19_000_000, periodSecs: 30 * 86_400, maxAccounts: 1, customMandates: false },
+    { id: 2, name: "Plus", priceUsd6: 49_000_000, periodSecs: 30 * 86_400, maxAccounts: 3, customMandates: true },
+  ],
   templates: [
     { id: "weekend-hedge", title: "Weekend hedge", mandate: "When the stock market closes on Friday, hedge my stock perp exposure with an index perp, then take the hedge off at Monday's pre-market." },
     { id: "protect", title: "Protect my stocks", mandate: "If any of my stock perps falls more than X% from its high, open a short perp on that stock sized to cover half the position." },

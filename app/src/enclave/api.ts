@@ -17,6 +17,7 @@
 // one point only, after the venue confirmed the approval (VenueConfirmer; there is no venue without a confirm).
 // No route returns key bytes (R1); errors are generic. The enclave has no withdraw, transfer or revoke route: exits
 // go wallet -> relayer or chain directly (R7), and nothing here can gate or delay one.
+import type { PlanGate } from "./subscription";
 import { createHmac, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
 import { Hono, type Context } from "hono";
 import { isAddress, recoverMessageAddress, verifyTypedData } from "viem";
@@ -90,6 +91,8 @@ export interface ApiDeps {
   onStats?: (read: () => AdmissionStats) => void;
   /** Alert lines (console.log by default). Never given a key, a signature or a master address. */
   logLine?: (s: string) => void;
+  /** Plan limits (Solo / Plus) where an account or a mandate is opened; absent until the router is live and read. */
+  plans?: PlanGate;
 }
 
 /** Sealed: linkId -> master only. r2-enclave-06: link codes live in memory (10 minutes; a restart just drops them). */
@@ -300,6 +303,11 @@ export function buildApi(d: ApiDeps): Hono {
       const ok = await verifyTyped({ ...(ap.typedData as Parameters<typeof verifyTypedData>[0]), address: master, signature: a.body.signature }).catch(() => false);
       if (!ok) return c.json({ error: "bad_signature" }, 400);
     }
+    // Overview §7: opening a strategy account needs a plan with room for it (only after the caller is authenticated)
+    if (!seat && d.plans) {
+      const why = await d.plans.gate(master, t, { kind: "account" });
+      if (why) return c.json({ error: why }, 402);
+    }
     // from here to the venue call there is no await: the checks and the reservation are one turn
     const t1 = now();
     if (seat) {
@@ -333,6 +341,10 @@ export function buildApi(d: ApiDeps): Hono {
     const a = admitted<"mandate">(c), s = a.seat!;
     if (!s.req.take(1, a.t)) return limited(c, s.req.waitMs(1, a.t));
     if (!s.write.take(1, a.t)) return limited(c, s.write.waitMs(1, a.t));
+    if (d.plans) {
+      const why = await d.plans.gate(a.master, a.t, { kind: "mandate", template: a.body.mandate.template });
+      if (why) return c.json({ error: why }, 402);
+    }
     await d.runner.setMandate(a.master, a.body.mandate);
     return c.json({ mandateHash: a.body.mandate.hash });
   });

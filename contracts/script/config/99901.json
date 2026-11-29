@@ -22,5 +22,23 @@
   "allowanceHolder": "0x0000000000000000000000000000000000000000",
   "lifiDiamond": "0x0000000000000000000000000000000000000000",
   "lifiSelectors": [],
-  "_note": "Elysium mainnet. Addresses from docs/research/elysium-facts.md (USDC 3.1, Safe 1.4.1 5.1, Uniswap 6.2), code checked 2026-11-27. safeOwners are the three Safe signers (2 of 3) and payees the router's payees. safe stays the zero address until the Safe exists: safe-signer-1 calls ProxyFactory createProxyWithNonce(safeSingletonL2, setup(safeOwners, 2, 0x0, 0x, CompatibilityFallbackHandler 0xfd0732Dc9E303f09fCEf3a7388Ad10A83459Ec99, 0x0, 0, 0x0), saltNonce 0), then safe is set to the ProxyCreation address (the mainnet-fork rehearsal gives 0x3D0c7777B8a7714Ce172955255DaFf2b3f7F445D for that call; check it has code, and deploy.sh checks its threshold and signers against this file). The Uniswap adapters are deployed but not listed (D45: no oracle, vault swaps off); 0x and LI.FI are not confirmed on Elysium, so left unset."
+  "_note": "Elysium mainnet. Addresses from docs/research/elysium-facts.md (USDC 3.1, Safe 1.4.1 5.1, Uniswap 6.2), code checked 2026-11-27. safeOwners are the three Safe signers (2 of 3) and payees the router's payees. safe stays the zero address until the Safe exists: safe-signer-1 calls ProxyFactory createProxyWithNonce(safeSingletonL2, setup(safeOwners, 2, 0x0, 0x, CompatibilityFallbackHandler 0xfd0732Dc9E303f09fCEf3a7388Ad10A83459Ec99, 0x0, 0, 0x0), saltNonce 0), then safe is set to the ProxyCreation address (the mainnet-fork rehearsal gives 0x3D0c7777B8a7714Ce172955255DaFf2b3f7F445D for that call; check it has code, and deploy.sh checks its threshold and signers against this file). The Uniswap adapters are deployed but not listed (D45: no oracle, vault swaps off); 0x and LI.FI are not confirmed on Elysium, so left unset.",
+  "plans": [
+    {
+      "id": 1,
+      "name": "Solo",
+      "priceUsd6": 19000000,
+      "periodSecs": 2592000,
+      "maxAccounts": 1,
+      "customMandates": false
+    },
+    {
+      "id": 2,
+      "name": "Plus",
+      "priceUsd6": 49000000,
+      "periodSecs": 2592000,
+      "maxAccounts": 3,
+      "customMandates": true
+    }
+  ]
 }
