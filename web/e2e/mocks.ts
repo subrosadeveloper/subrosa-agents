@@ -79,6 +79,9 @@ export async function mockWorld(page: Page, o: Opts = {}): Promise<Mocks> {
       if (x.method === "eth_chainId") result = "0x7a69";
       else if (x.method === "eth_blockNumber") result = "0x10";
       else if (x.method === "eth_getLogs") {
+        // only the factory's VaultOpened lookups own a vault; other log reads (the plan router's Paid events) find none
+        const addr = String((x.params[0] as { address?: string }).address ?? "").toLowerCase();
+        if (addr !== FACTORY.toLowerCase()) return { jsonrpc: "2.0", id: x.id, result: [] };
         const owner = ownerOf(x.params);
         firstOwner ??= owner; // only the first account has a vault
         const topics = encodeEventTopics({ abi: [vaultOpened], eventName: "VaultOpened", args: { vault: VAULT, owner } });
