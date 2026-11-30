@@ -8,6 +8,7 @@ import { isoDate } from "../format";
 import { WorkspaceDialog } from "../components/ui/adjustable-glass-dashboard";
 import { useDerive } from "../wiring/hooks";
 import { ACCOUNT_SLOTS } from "../wiring/session";
+import { useRegion } from "../components/RegionCheck";
 import { NOT_CONFIGURED, hyperCoreGateway, keeperRegistrar } from "../wiring/vault";
 
 /** The account the other pages act on; shown only when there is more than one. */
@@ -31,6 +32,7 @@ export function Accounts({ state }: { state: AppState }) {
   const act = useActions();
   const [msg, setMsg] = useState<{ text: string; err: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
+  const closed = useRegion() === "closed";
   const [plan, setPlan] = useState(false);
   const unlocked = useDerive().masters.length > 0; // a plan is paid for the derived accounts (subscriptionTag)
   const run = (p: Promise<void> | undefined, ok: string) => {
@@ -69,8 +71,8 @@ export function Accounts({ state }: { state: AppState }) {
               <h3 id={`open-${a.index}`}>Open the vault</h3>
               <p>This vault is not open yet. Its address is fixed by your account, so you can deposit to it before it opens (see Funding). Once it holds funds, the relayer opens it and pays the gas. You can also open it now and pay the gas from your wallet.</p>
               <p className="row">
-                <button className="btn" disabled={busy || a.balances.length === 0} onClick={open(a.index, false)}>Open with the relayer</button>
-                <button className="btn secondary" disabled={busy} onClick={open(a.index, true)}>Open and pay the gas myself</button>
+                <button className="btn" disabled={busy || closed || a.balances.length === 0} onClick={open(a.index, false)}>Open with the relayer</button>
+                <button className="btn secondary" disabled={busy || closed} onClick={open(a.index, true)}>Open and pay the gas myself</button>
               </p>
               {a.balances.length === 0 && <p className="muted">The relayer opens a vault only after a deposit arrives.</p>}
             </section>
@@ -81,15 +83,15 @@ export function Accounts({ state }: { state: AppState }) {
               <p>Bind the Hyperliquid account</p>
               {a.bound ? <p className="muted">Done.</p> : !registrar ? <p className="muted">{NOT_CONFIGURED}</p> : (
                 <p className="row">
-                  <button className="btn" disabled={busy || a.balances.length === 0} onClick={bind(a.index, false)}>Bind with the relayer</button>
-                  <button className="btn secondary" disabled={busy} onClick={bind(a.index, true)}>Bind and pay the gas myself</button>
+                  <button className="btn" disabled={busy || closed || a.balances.length === 0} onClick={bind(a.index, false)}>Bind with the relayer</button>
+                  <button className="btn secondary" disabled={busy || closed} onClick={bind(a.index, true)}>Bind and pay the gas myself</button>
                 </p>
               )}
               <p>Set where margin lands</p>
               {!gateway ? <p className="muted">{NOT_CONFIGURED}</p> : (
                 <p className="row">
-                  <button className="btn" disabled={busy || a.balances.length === 0} onClick={venue(a.index, false)}>Set with the relayer</button>
-                  <button className="btn secondary" disabled={busy} onClick={venue(a.index, true)}>Set and pay the gas myself</button>
+                  <button className="btn" disabled={busy || closed || a.balances.length === 0} onClick={venue(a.index, false)}>Set with the relayer</button>
+                  <button className="btn secondary" disabled={busy || closed} onClick={venue(a.index, true)}>Set and pay the gas myself</button>
                 </p>
               )}
             </div>

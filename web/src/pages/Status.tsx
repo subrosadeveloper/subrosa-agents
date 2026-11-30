@@ -4,6 +4,7 @@ import { LinkTelegram } from "../components/LinkTelegram";
 import { useActions, errorText } from "../wiring/actions";
 import { SERVICE_COPY } from "../wiring/live-map";
 import { AccountPick } from "./Accounts";
+import { EnclaveBuild } from "../components/EnclaveBuild";
 
 export function Status({ state }: { state: AppState }) {
   const act = useActions();
@@ -28,6 +29,7 @@ export function Status({ state }: { state: AppState }) {
         {state.service && <><dt>Service</dt><dd>{SERVICE_COPY[state.service]}</dd></>}
         <dt>Next run</dt><dd>{state.nextRun ?? "Nothing scheduled"}</dd>
       </dl>
+      <EnclaveBuild />
       <section className="gw-panel">
         <h2>Agent</h2>
         <p className="row"><button className="btn secondary" disabled={!act || !keyActive} onClick={brake}>{paused ? "Resume agent" : "Pause agent"}</button></p>

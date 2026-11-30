@@ -5,9 +5,11 @@ import { isoDate, timeLeft } from "../format";
 import { useActions, errorText } from "../wiring/actions";
 import { SERVICE_COPY } from "../wiring/live-map";
 import { AccountPick } from "./Accounts";
+import { useRegion } from "../components/RegionCheck";
 
 export function Agents({ state }: { state: AppState }) {
   const act = useActions();
+  const closed = useRegion() === "closed";
   const [msg, setMsg] = useState<string | null>(null);
   const sel = state.selected ?? state.accounts[0]?.index ?? 0;
   const approve = () => () => { setMsg(null); act?.approve("hl", sel).catch((e) => setMsg(errorText(e))); };
@@ -45,10 +47,10 @@ export function Agents({ state }: { state: AppState }) {
                 : "No key approved yet. A new key will expire 30 days after you approve it."}
             </p>
             {renew
-              ? <button className="btn" onClick={approve()}>Approve a new key</button>
+              ? <button className="btn" disabled={closed} onClick={approve()}>Approve a new key</button>
               : approved
                 ? <p className="muted">A key is active. Approve a new one after it expires.</p>
-                : <button className="btn" onClick={approve()}>Approve key</button>}
+                : <button className="btn" disabled={closed} onClick={approve()}>Approve key</button>}
           </article>
         );
       })}
