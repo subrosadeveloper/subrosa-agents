@@ -3,6 +3,7 @@
 The whole-runner proof is the Linux sandbox (sandbox/run-sandbox.sh); these pin the rules that need no repo."""
 import importlib.util
 import os
+import subprocess
 import tempfile
 import unittest
 
@@ -285,6 +286,129 @@ class T(unittest.TestCase):
             self.assertEqual(c[1], "install")
             self.assertIn("--frozen-lockfile", c)
             self.assertIn("--ignore-scripts", c)
+
+
+class Frontend(unittest.TestCase):
+    """crypto-tech-updates "Before arming": frontend live = the Vercel production deployment of the landed sha is READY.
+    A fake subrosa-release-vercel wrapper answers from a script of states (one per call; NOTOKEN = exit 3)."""
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        repo = os.path.join(self.d, "repo")
+        os.makedirs(os.path.join(repo, "site"))
+        g = lambda *a: subprocess.run(["git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@t.invalid",
+                                       "-c", "commit.gpgsign=false", *a], check=True, capture_output=True, text=True).stdout.strip()
+        g("init", "-q")
+        open(os.path.join(repo, "README.md"), "w").write("x\n")
+        g("add", "-A"); g("commit", "-qm", "base")
+        open(os.path.join(repo, "site", "page.tsx"), "w").write("new\n")
+        g("add", "-A"); g("commit", "-qm", "site change")
+        self.site_sha = g("rev-parse", "HEAD")
+        open(os.path.join(repo, "README.md"), "w").write("y\n")
+        g("add", "-A"); g("commit", "-qm", "docs change")
+        self.other_sha = g("rev-parse", "HEAD")
+        sbin = os.path.join(self.d, "sbin")
+        os.makedirs(sbin)
+        self.answers, self.calls = os.path.join(self.d, "answers"), os.path.join(self.d, "calls")
+        w = os.path.join(sbin, "subrosa-release-vercel")
+        with open(w, "w") as f:
+            f.write('#!/bin/sh\necho "$1" >> "%s"\n'
+                    'a=$(head -n 1 "%s"); [ "$(wc -l < "%s")" -gt 1 ] && sed -i.bak 1d "%s"\n'
+                    '[ "$a" = NOTOKEN ] && { echo "no Vercel token saved" >&2; exit 3; }\n'
+                    'echo "$a"\n' % (self.calls, self.answers, self.answers, self.answers))
+        os.chmod(w, 0o755)
+        R.CFG = dict(R.DEFAULTS, STATE_DIR=self.d, SANDBOX="1", REPO=repo, SBIN=sbin, SUDO="",
+                     FRONTEND_WAIT_SECONDS="5", FRONTEND_POLL_SECONDS="0", POST_CHECK="echo x >> %s/postcheck" % self.d)
+        os.environ.pop("SUBROSA_NOW", None)
+        self.rolled, self.sent = [], []
+        self.saved = (R.remote_main, R.rollback, R.notify, R.read_notes, getattr(R, "site_fingerprint", None))
+        R.read_notes = lambda uid, notes_dir=None: {"telegram": "n", "public": "n"}
+        R.rollback = lambda st, u, t, reason: (self.rolled.append(reason), t.update(status="rolled_back"))
+        R.notify = lambda st, text, key=None, every=3600: self.sent.append(text)
+
+    def tearDown(self):
+        R.remote_main, R.rollback, R.notify, R.read_notes, R.site_fingerprint = self.saved
+        os.environ.pop("SUBROSA_NOW", None)
+
+    def pass_(self, sha, answers, st=None):
+        with open(self.answers, "w") as f:
+            f.write("\n".join(answers) + "\n")
+        R.remote_main = lambda: sha
+        u = {"slot": 1, "id": "U01", "title": "t"}
+        st = st or {"slots": {"1": {"status": "in_progress", "done": ["apply", "gate", "push"], "landedSha": sha,
+                                    "attempts": 1, "gate": ["site"]}}}
+        return R.release_one(st, {"slots": [u]}, u), st, st["slots"]["1"]
+
+    def ncalls(self, name="calls"):
+        p = os.path.join(self.d, name)
+        return len(open(p).read().split()) if os.path.exists(p) else 0
+
+    def test_ready_releases(self):
+        ok, st, t = self.pass_(self.site_sha, ["READY"])
+        self.assertTrue(ok)
+        self.assertEqual(t["status"], "released")
+        self.assertTrue(t["frontend"].startswith("Vercel READY"), t["frontend"])
+        self.assertEqual(open(self.calls).read().split(), [self.site_sha])  # asked about exactly the landed sha
+        self.assertEqual(self.rolled, [])
+
+    def test_building_then_ready_in_one_pass(self):
+        ok, st, t = self.pass_(self.site_sha, ["none", "BUILDING", "BUILDING", "READY"])
+        self.assertTrue(ok)
+        self.assertEqual(self.ncalls(), 4)
+        self.assertEqual(t["status"], "released")
+
+    def test_building_past_the_pass_retries_only_this_step(self):
+        R.CFG["FRONTEND_WAIT_SECONDS"] = "0"
+        ok, st, t = self.pass_(self.site_sha, ["BUILDING"])
+        self.assertFalse(ok)
+        self.assertEqual(t["status"], "in_progress")
+        self.assertIn("check", t["done"])
+        self.assertIn("not READY yet", t["lastError"])
+        self.assertEqual(self.rolled, [])
+        ok, st, t = self.pass_(self.site_sha, ["READY"], st)
+        self.assertTrue(ok)
+        self.assertEqual(t["status"], "released")
+        self.assertEqual(self.ncalls("postcheck"), 1)  # the deploy step is not run again for the frontend wait
+        self.assertNotIn("frontendSince", t)
+
+    def test_error_rolls_back_once(self):
+        ok, st, t = self.pass_(self.site_sha, ["BUILDING", "ERROR"])
+        self.assertFalse(ok)
+        self.assertEqual(len(self.rolled), 1)
+        self.assertIn("ERROR", self.rolled[0])
+        self.assertNotEqual(t["status"], "released")
+        self.assertEqual(self.ncalls(), 2)  # no polling after ERROR, no wait on the revert (no rollback loop)
+
+    def test_not_ready_by_the_deadline_rolls_back(self):
+        os.environ["SUBROSA_NOW"] = "2026-12-01T16:00:00Z"
+        st = {"slots": {"1": {"status": "in_progress", "done": ["apply", "gate", "push", "check"], "landedSha": self.site_sha,
+                              "attempts": 1, "gate": ["site"], "frontendSince": "2026-12-01T15:00:00Z"}}}
+        ok, st, t = self.pass_(self.site_sha, ["BUILDING"], st)
+        self.assertFalse(ok)
+        self.assertEqual(len(self.rolled), 1)
+        self.assertIn("not READY 30 min", self.rolled[0])
+
+    def test_no_site_change_never_asks_vercel(self):
+        ok, st, t = self.pass_(self.other_sha, ["ERROR"])
+        self.assertTrue(ok)
+        self.assertEqual(t["frontend"], "no site change")
+        self.assertEqual(self.ncalls(), 0)
+
+    def test_no_token_falls_back_to_the_site_fingerprint(self):
+        R.CFG["SITE_URL"] = "http://127.0.0.1:9/"
+        fps = iter(["fp-new", "fp-new"])
+        R.site_fingerprint = lambda: next(fps)
+        st = {"slots": {"1": {"status": "in_progress", "done": ["apply", "gate", "push"], "landedSha": self.site_sha,
+                              "attempts": 1, "gate": ["site"], "sitePre": "fp-old"}}}
+        ok, st, t = self.pass_(self.site_sha, ["NOTOKEN"], st)
+        self.assertTrue(ok)
+        self.assertIn("fingerprint changed", t["frontend"])
+        self.assertEqual(self.rolled, [])
+
+    def test_no_token_and_no_site_url_is_unchecked_not_blocked(self):
+        ok, st, t = self.pass_(self.site_sha, ["NOTOKEN"])
+        self.assertTrue(ok)
+        self.assertIn("unchecked", t["frontend"])
 
 
 if __name__ == "__main__":

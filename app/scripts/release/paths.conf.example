@@ -28,4 +28,16 @@ TRANSIENT_ALERT_AFTER=3
 # a shell command run after each release (LANDED and SLOT set); exit 75 = busy (subrosa-deploy: another deploy holds
 # its lock): the update stays in progress and only this step runs again next pass; any other non-zero exit rolls back
 POST_CHECK=
+# Frontend live = the Vercel production deployment of the landed sha is READY (root wrapper subrosa-release-vercel,
+# token in /etc/subrosa-release/vercel-token, root 0600, saved by app/hosting/owner/save-vercel-read-token.sh).
+# Only for updates that change site/. ERROR, or not READY FRONTEND_DEADLINE_MINUTES after the push, rolls back.
+VERCEL_PROJECT=subrosa-site
+# the team that owns the project: its id (team_...) or slug
+VERCEL_TEAM=<team id or slug>
+FRONTEND_WAIT_SECONDS=300
+FRONTEND_POLL_SECONDS=15
+FRONTEND_DEADLINE_MINUTES=30
+# fallback only when no Vercel token is saved: the live site's hashed /_next/static assets must change (warns, never
+# rolls back); empty = no fallback check
+SITE_URL=
 SANDBOX=0

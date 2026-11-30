@@ -73,6 +73,15 @@ DEFAULTS = {
     "GATE_RETRIES": "3",
     "TRANSIENT_ALERT_AFTER": "3",
     "POST_CHECK": "",
+    # Frontend live = the Vercel production deployment of the landed sha is READY (root wrapper subrosa-release-vercel).
+    # Waited for only when the update changes site/: polled every FRONTEND_POLL_SECONDS for up to FRONTEND_WAIT_SECONDS
+    # per pass; still building after that = retried next pass (only this step); not READY FRONTEND_DEADLINE_MINUTES after
+    # the first wait, or ERROR, = a failed post-release check (rollback, update held).
+    "FRONTEND_WAIT_SECONDS": "300",
+    "FRONTEND_POLL_SECONDS": "15",
+    "FRONTEND_DEADLINE_MINUTES": "30",
+    # fallback only, when no Vercel token is saved: the live site's hashed /_next/static assets must change
+    "SITE_URL": "",
     "SANDBOX": "0",
     "SYNC_SCRIPT": ".github/scripts/sync/sync-public.py",  # relative to REPO (private main); the sandbox points it at the worktree
 }
@@ -197,6 +206,8 @@ def is_local(url):
 
 def targets():
     t = {"public remote": CFG["PUBLIC_REMOTE"], "GitHub API": CFG["GH_API"], "Telegram API": CFG["TG_API"]}
+    if CFG.get("SITE_URL"):
+        t["site"] = CFG["SITE_URL"]
     # the URL git really uses (after any insteadOf rewrite), not the configured one
     t["private remote"] = git("ls-remote", "--get-url", "origin", ok=True) or CFG["PRIVATE_REMOTE"]
     return t
@@ -517,6 +528,82 @@ def post_check(u, t):
             raise Fail(f"post-release check failed (exit {code}): {out.strip()[-200:]}")
 
 
+def site_changed(sha):
+    """The update changes the site (the Vercel project subrosa-site builds site/)."""
+    out = git("diff", "--name-only", f"{sha}^", sha, "--", "site/", ok=True)
+    return bool(out and out.strip())
+
+
+def vercel_state(sha):
+    """READY | BUILDING | ERROR | none from the root wrapper; NOTOKEN when no token is saved; else UNKNOWN (polled again)."""
+    code, out = run(sudo(os.path.join(CFG["SBIN"], "subrosa-release-vercel"), sha), timeout=90)
+    word = (out.strip().splitlines() or [""])[-1].strip()
+    if code == 0 and word in ("READY", "BUILDING", "ERROR", "none"):
+        return word, ""
+    if code == 3:
+        return "NOTOKEN", ""
+    return "UNKNOWN", f"exit {code}: {out.strip()[-160:]}"
+
+
+def site_fingerprint():
+    """Fallback only: sha256 of the sorted hashed /_next/static asset paths on the live home page, or None."""
+    import urllib.request
+    try:
+        with urllib.request.urlopen(urllib.request.Request(CFG["SITE_URL"], headers={"Cache-Control": "no-cache"}), timeout=30) as r:
+            html = r.read(4 * 1024 * 1024).decode("utf-8", "replace")
+    except Exception:
+        return None
+    assets = sorted(set(re.findall(r"/_next/static/[A-Za-z0-9._~/-]+", html)))
+    return hashlib.sha256("\n".join(assets).encode()).hexdigest() if assets else None
+
+
+def wait_frontend(u, t):
+    """Frontend live = the Vercel production deployment of this exact sha is READY. Only for updates that change
+    site/. ERROR (or not READY by the deadline) raises Fail: rolled back like any failed post-release check, and the
+    revert is never waited for (no rollback loop). Still building at the end of this pass's wait raises Transient: the
+    next pass runs only this step again. No token saved: the old site fingerprint check (warn, never roll back)."""
+    sha = t["landedSha"]
+    if not site_changed(sha):
+        return "no site change"
+    since = t.setdefault("frontendSince", iso(now()))
+    deadline = parse(since) + dt.timedelta(minutes=int(CFG["FRONTEND_DEADLINE_MINUTES"]))
+    stop = time.time() + float(CFG["FRONTEND_WAIT_SECONDS"])
+    state, why = "none", ""
+    while True:
+        state, why = vercel_state(sha)
+        if state == "NOTOKEN":
+            return fingerprint_fallback(u, t, deadline, stop)
+        if state == "READY":
+            return f"Vercel READY {sha[:10]}"
+        if state == "ERROR":
+            raise Fail(f"post-release check: the Vercel production deployment of {sha[:10]} is ERROR")
+        if now() >= deadline:
+            raise Fail(f"post-release check: the Vercel production deployment of {sha[:10]} is not READY "
+                       f"{CFG['FRONTEND_DEADLINE_MINUTES']} min after the push (last: {state}{' ' + why if why else ''})")
+        if time.time() >= stop:
+            raise Transient(f"Vercel production deployment of {sha[:10]} not READY yet ({state}{' ' + why if why else ''}), checked again next pass")
+        time.sleep(float(CFG["FRONTEND_POLL_SECONDS"]))
+
+
+def fingerprint_fallback(u, t, deadline, stop):
+    pre = t.get("sitePre")
+    if not CFG.get("SITE_URL") or not pre:
+        return "unchecked: no Vercel token saved and no SITE_URL fingerprint"
+    last = None
+    while True:
+        fp = site_fingerprint()
+        if fp and fp != pre:
+            if fp == last:  # changed and the same on two polls in a row
+                return f"site fingerprint changed ({fp[:12]}; no Vercel token, fallback)"
+            last = fp
+        elif now() >= deadline:
+            # a site/ change need not change a hashed asset (tests, docs): warn, never roll back on the fallback
+            return f"site fingerprint unchanged after {CFG['FRONTEND_DEADLINE_MINUTES']} min (no Vercel token, fallback)"
+        if time.time() >= stop:
+            raise Transient(f"site not changed yet (no Vercel token, fingerprint fallback), checked again next pass")
+        time.sleep(float(CFG["FRONTEND_POLL_SECONDS"]))
+
+
 def rollback(st, u, t, reason):
     """The update is on private main and is not right: signed revert, push, hold it. Never silent; a rollback that
     fails PAUSEs the runner (no loop) and leaves the update in rollback_failed, never in_progress."""
@@ -576,6 +663,8 @@ def release_one(st, s, u):
             save("state.json", st)
         if "push" not in t["done"]:
             t["step"] = "push"
+            if CFG.get("SITE_URL") and "sitePre" not in t and site_changed(t["landedSha"]):
+                t["sitePre"] = site_fingerprint()  # only used when no Vercel token is saved
             save("state.json", st)
             t["push"] = push_private(u, t)
             if inject("crash_after_push", u["slot"]):
@@ -586,7 +675,11 @@ def release_one(st, s, u):
     except (Transient, Fail, Hold) as e:
         return before_switch_failed(st, u, t, e)
     try:
-        post_check(u, t)
+        if "check" not in t["done"]:
+            post_check(u, t)
+            t["done"].append("check")
+            save("state.json", st)
+        t["frontend"] = wait_frontend(u, t)
     except Transient as e:
         # pushed, not yet checked: stays in_progress with the push done, so the next pass runs only the check again
         t["transient"] = t.get("transient", 0) + 1
@@ -602,14 +695,14 @@ def release_one(st, s, u):
         save("state.json", st)
         return False
     t.update(status="released", releasedAt=iso(now()), public="pending", release="pending")
-    for k in ("step", "reason", "transient"):
+    for k in ("step", "reason", "transient", "frontendSince"):
         t.pop(k, None)
     st["lastReleaseAt"] = t["releasedAt"]
     n = read_notes(u["id"])
     url = f"https://github.com/{CFG['GH_REPO']}/releases/tag/{tag(u)}"
     notify(st, f"Update {u['slot']} of {len(s['slots'])}: {u['title']}\n\n{n['telegram'] or n['public']}\n\n{url}")
     save("state.json", st)
-    say(f"slot {u['slot']} {u['id']}: RELEASED on private main {t['landedSha'][:10]} (gate: {', '.join(t['gate'])})")
+    say(f"slot {u['slot']} {u['id']}: RELEASED on private main {t['landedSha'][:10]} (gate: {', '.join(t['gate'])}; frontend: {t.get('frontend', '-')})")
     return True
 
 
@@ -918,6 +1011,8 @@ def cmd_resume(a):
             for k in ("reason", "heldAt", "revertSha", "lastError", "transient"):
                 t.pop(k, None)
             t.update(status="pending", attempts=0, done=[])
+            for k in ("frontendSince", "sitePre", "frontend"):
+                t.pop(k, None)
             print(f"slot {a['slot']} pending again")
         elif os.path.exists(path("PAUSE")):
             bad = [k for k, t in st["slots"].items() if t["status"] == "rollback_failed"]

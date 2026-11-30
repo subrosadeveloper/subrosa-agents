@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for the root wrapper subrosa-release-ghrelease (stdlib only, local fake GitHub API, no network):
+"""Tests for the root wrappers subrosa-release-ghrelease and subrosa-release-vercel and the owner Vercel token script
+(stdlib only, local fake GitHub and Vercel APIs, no network):
   python3 -I app/scripts/release/test_wrappers.py
 The wrapper runs as root and reads posters from POSTERS_DIR, a folder the release user owns. It must upload only a
 real PNG that is a plain file there: never follow a link (or read any other file) that the release user planted, or a
@@ -110,6 +111,137 @@ class GhReleaseWrapper(unittest.TestCase):
         p = self.run_wrapper()
         self.assertEqual(self.leaked(), [])
         self.assertNotEqual(p.returncode, 0)
+
+
+VTOKEN = "vercelTestSecretToken0123456789"
+
+
+class FakeVercel(http.server.BaseHTTPRequestHandler):
+    deployments, seen, code = [], [], 200
+
+    def log_message(self, *a):
+        pass
+
+    def do_GET(self):
+        FakeVercel.seen.append((self.path, self.headers.get("Authorization")))
+        if FakeVercel.code != 200:
+            b = json.dumps({"error": {"message": "forbidden for token " + VTOKEN}}).encode()  # bodies may echo details
+        elif self.path.startswith("/v9/projects/"):
+            b = json.dumps({"name": "subrosa-site", "id": "prj_x"}).encode()
+        else:
+            b = json.dumps({"deployments": FakeVercel.deployments}).encode()
+        self.send_response(FakeVercel.code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(b)))
+        self.end_headers()
+        self.wfile.write(b)
+
+
+class VercelWrapper(unittest.TestCase):
+    """subrosa-release-vercel <sha>: the state of the production deployment of exactly that sha, token never printed."""
+    SHA = "c" * 40
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeVercel)
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        FakeVercel.deployments, FakeVercel.seen, FakeVercel.code = [], [], 200
+        self.conf = os.path.join(self.d, "etc") + "/"
+        os.makedirs(self.conf)
+        with open(self.conf + "paths.conf", "w") as f:
+            f.write("SANDBOX=1\nVERCEL_API=http://127.0.0.1:%d\nVERCEL_TEAM=team-slug\n" % self.srv.server_address[1])
+        src = open(os.path.join(HERE, "sbin", "subrosa-release-vercel")).read()
+        self.assertIn('"/etc/subrosa-release/vercel-token"', src)
+        self.w = os.path.join(self.d, "vercel")
+        with open(self.w, "w") as f:
+            f.write(src.replace("/etc/subrosa-release/", self.conf))
+
+    def tearDown(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+        shutil.rmtree(self.d, ignore_errors=True)
+
+    def save_token(self):
+        with open(self.conf + "vercel-token", "w") as f:
+            f.write("VERCEL_TOKEN=%s\n" % VTOKEN)
+
+    def run_w(self, *args):
+        p = subprocess.run([sys.executable, "-I", self.w, *args], capture_output=True, text=True, timeout=60)
+        self.assertNotIn(VTOKEN, p.stdout + p.stderr, "the Vercel token was printed")
+        return p
+
+    def test_no_token_exit_3(self):
+        p = self.run_w(self.SHA)
+        self.assertEqual(p.returncode, 3, p.stderr)
+        self.assertEqual(p.stdout, "")
+        self.assertEqual(FakeVercel.seen, [])
+
+    def test_ready_for_exactly_that_sha(self):
+        self.save_token()
+        FakeVercel.deployments = [{"uid": "d1", "readyState": "READY", "created": 2, "meta": {"githubCommitSha": self.SHA}}]
+        p = self.run_w(self.SHA)
+        self.assertEqual((p.returncode, p.stdout.strip()), (0, "READY"), p.stderr)
+        path, auth = FakeVercel.seen[0]
+        self.assertEqual(auth, "Bearer " + VTOKEN)
+        for q in ("sha=" + self.SHA, "target=production", "projectId=subrosa-site", "slug=team-slug"):
+            self.assertIn(q, path)
+
+    def test_states_and_newest_wins(self):
+        self.save_token()
+        cases = [("QUEUED", "BUILDING"), ("INITIALIZING", "BUILDING"), ("BUILDING", "BUILDING"), ("CANCELED", "ERROR"), ("ERROR", "ERROR")]
+        for raw, want in cases:
+            FakeVercel.deployments = [{"readyState": raw, "created": 1}]
+            self.assertEqual(self.run_w(self.SHA).stdout.strip(), want, raw)
+        FakeVercel.deployments = [{"readyState": "ERROR", "created": 1}, {"readyState": "READY", "created": 5}]
+        self.assertEqual(self.run_w(self.SHA).stdout.strip(), "READY")
+        FakeVercel.deployments = [{"readyState": "READY", "created": 5, "meta": {"githubCommitSha": "d" * 40}}]
+        self.assertEqual(self.run_w(self.SHA).stdout.strip(), "none")  # another commit's deployment never counts
+        FakeVercel.deployments = []
+        self.assertEqual(self.run_w(self.SHA).stdout.strip(), "none")
+
+    def test_api_refusal_exit_4_token_not_echoed(self):
+        self.save_token()
+        FakeVercel.code = 403
+        p = self.run_w(self.SHA)
+        self.assertEqual(p.returncode, 4)
+        self.assertIn("403", p.stderr)
+
+    def test_bad_arguments_refused(self):
+        self.save_token()
+        for args in ([], ["c" * 39], ["C" * 40], [self.SHA, "x"], ["; id"]):
+            self.assertEqual(self.run_w(*args).returncode, 2, args)
+        self.assertEqual(FakeVercel.seen, [])
+
+    def test_check_mode(self):
+        self.save_token()
+        p = self.run_w("--check")
+        self.assertEqual((p.returncode, p.stdout.strip()), (0, "token ok: project subrosa-site"), p.stderr)
+
+    def test_sandbox_refuses_the_real_api(self):
+        self.save_token()
+        with open(self.conf + "paths.conf", "w") as f:
+            f.write("SANDBOX=1\nVERCEL_API=https://api.vercel.com\n")
+        p = self.run_w(self.SHA)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertEqual(p.stdout, "")
+
+
+class OwnerTokenScript(unittest.TestCase):
+    """app/hosting/owner/save-vercel-read-token.sh: hidden prompt on the server, root 0600 file, token never echoed."""
+
+    def test_hidden_prompt_and_root_only_file(self):
+        p = os.path.join(HERE, "..", "..", "hosting", "owner", "save-vercel-read-token.sh")
+        src = open(p).read()
+        self.assertEqual(subprocess.run(["/bin/bash", "-n", p]).returncode, 0)
+        self.assertIn("read -rsp", src)
+        self.assertIn("umask 077", src)
+        self.assertIn("chmod 600", src)
+        self.assertIn("/etc/subrosa-release/vercel-token", src)
+        self.assertNotIn("set -x", src)
+        for leak in ('echo "$V"', "echo $V", "curl", "logger"):
+            self.assertNotIn(leak, src)
+        # the value goes only to the file (printf is a bash builtin: never on a process command line)
+        self.assertEqual(src.count('"$V"'), 2)  # the format check and the printf into the file
 
 
 if __name__ == "__main__":

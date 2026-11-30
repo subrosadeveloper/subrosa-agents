@@ -12,5 +12,8 @@ Cmnd_Alias SUBROSA_RESTART = /usr/local/sbin/subrosa-restart subrosa-relayer, \
                              /usr/local/sbin/subrosa-restart subrosa-mcp, \
                              /usr/local/sbin/subrosa-restart subrosa-token-listen
 subrosa-release ALL=(root) NOPASSWD: SUBROSA_DEPLOY, SUBROSA_RESTART, /usr/local/sbin/subrosa-release-status ""
+# Frontend live = the Vercel production deployment of the landed sha is READY: one argument, the 40-hex sha, which
+# the wrapper validates itself; it reads the owner-saved token (/etc/subrosa-release/vercel-token) and never prints it.
+subrosa-release ALL=(root) NOPASSWD: /usr/local/sbin/subrosa-release-vercel
 # The developer login: status, hold, resume, resolve, move-launch (each validates its own arguments).
 subrosa-ops ALL=(root) NOPASSWD: /usr/local/sbin/subrosa-release-status "", /usr/local/sbin/subrosa-release-resume, /usr/local/sbin/subrosa-release-hold, /usr/local/sbin/subrosa-release-resolve, /usr/local/sbin/subrosa-release-move-launch

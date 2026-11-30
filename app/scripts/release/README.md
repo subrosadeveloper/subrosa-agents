@@ -8,7 +8,7 @@ layout. Nothing here is installed or armed; see "Installing on the box" below.
 | `release.py` | the state machine: `tick` (one pass), `status`, `init`, `set-times`, `hold`, `resume`, `resolve` |
 | `paths.conf.example` | `/etc/subrosa-release/paths.conf` (no secrets) |
 | `needs.json` | declared dependencies from RELEASE-ORDER-ELYSIUM.md; same-file needs are derived by `init` |
-| `sbin/` | root wrappers in `/usr/local/sbin`: `-status`, `-hold`, `-resume`, `-resolve`, `-move-launch` (ops), `-notify`, `-ghrelease` (runner, stdin only, read the root-only tokens) |
+| `sbin/` | root wrappers in `/usr/local/sbin`: `-status`, `-hold`, `-resume`, `-resolve`, `-move-launch` (ops), `-notify`, `-ghrelease` (runner, stdin only, read the root-only tokens), `-vercel <sha>` (runner: the Vercel production state of that sha) |
 | `systemd/` | `subrosa-release.service` (oneshot, flock, nice, idle IO, MemoryMax, sets `SUBROSA_RELEASE_ARMED=1`) and `.timer` (every minute, installed disabled) |
 | `sudoers/subrosa-release` | literal rules for sudo-rs (Ubuntu 26.04); also `subrosa-deploy` and `subrosa-restart <unit>` (app/hosting/sbin), one literal unit name each, checked against the unit files by `app/hosting/test_service_names.py` |
 | `sandbox/` | Ubuntu 26.04 + sudo-rs + CI's Bun and Foundry; local bare remotes, fake GitHub/Telegram; `run-sandbox.sh clean|inject` |
@@ -17,6 +17,7 @@ layout. Nothing here is installed or armed; see "Installing on the box" below.
 ## One pass
 apply (cherry-pick -S onto private main) -> gate (typecheck + the touched tests; contracts/out rebuilt when the
 contracts tree changes; deps reinstalled when a lock file changes) -> push private main (the switch) -> check ->
+frontend (updates that change site/: Vercel READY for the landed sha) ->
 side channels: sync-public.py into the mirror + push public; GitHub Release `update-NN` with both posters; Telegram.
 
 - Before the switch: a fetch/push/install failure stays pending and is retried every pass (alert after 3 tries, keyed);
@@ -25,6 +26,13 @@ side channels: sync-public.py into the mirror + push public; GitHub Release `upd
   alerts, and leaves the slot `rollback_failed` (fix by hand, `subrosa-release-resolve N released|rolled_back`, then
   `subrosa-release-resume`).
 - A held update holds only the updates that need it; status prints `waits on slot N`. `subrosa-release-resume N` puts it back.
+- Frontend live (crypto-tech-updates "Before arming"): for an update that changes `site/`, `wait_frontend` asks
+  `sudo subrosa-release-vercel <landed sha>` (READY / BUILDING / ERROR / none) every `FRONTEND_POLL_SECONDS` for up to
+  `FRONTEND_WAIT_SECONDS` a pass. Still building: retried next pass (only this step, the deploy is not rerun). ERROR, or
+  not READY `FRONTEND_DEADLINE_MINUTES` (30) after the first wait: a failed post-release check (signed revert, held);
+  the revert's own deployment is never waited for, so there is no rollback loop. No token saved (wrapper exit 3): the
+  old site fingerprint check (`SITE_URL`, hashed `/_next/static` assets changed and stable twice) as the fallback,
+  which warns and never rolls back. Token: app/hosting/README.md.
 - Public CHANGELOG.md: before each public copy the runner adds one entry per released update to
   `STATE_DIR/changelog.json` (keyed by slot, written once, never for a held, failed or rolled-back update);
   sync-public.py (`SYNC_CHANGELOG`) puts `## Update N: <title>` (the GitHub Release title) with the date and the

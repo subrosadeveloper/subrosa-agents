@@ -1,0 +1,72 @@
+#!/usr/bin/env python3
+"""Root wrapper: print the state of the Vercel PRODUCTION deployment of one commit of the site project.
+  subrosa-release-vercel <40-hex sha>   prints one word: READY | BUILDING | ERROR | none   (exit 0)
+  subrosa-release-vercel --check        prints "token ok: project <name>" when the saved token can read the project
+Exit 3: no token saved (/etc/subrosa-release/vercel-token missing or empty): the runner falls back to the site
+fingerprint. Exit 4: the Vercel API failed or refused (the runner polls again). Exit 2: bad arguments.
+The token (VERCEL_TOKEN, saved by app/hosting/owner/save-vercel-read-token.sh, root 0600) is read here and never
+printed, logged or put on a command line. paths.conf (fixed path) names the project and team:
+  VERCEL_PROJECT (default subrosa-site), VERCEL_TEAM (team id team_... or team slug), VERCEL_API.
+States: BUILDING, INITIALIZING, QUEUED -> BUILDING; ERROR, CANCELED, BLOCKED, DELETED -> ERROR. When Vercel built the
+same commit more than once (a redeploy) the newest production deployment decides."""
+import json, os, re, sys, urllib.error, urllib.parse, urllib.request
+os.umask(0o022)
+CONF, TOKEN_FILE = "/etc/subrosa-release/paths.conf", "/etc/subrosa-release/vercel-token"  # fixed: sudo callers cannot move them
+args = sys.argv[1:]
+if len(args) != 1 or not (args[0] == "--check" or re.fullmatch(r"[0-9a-f]{40}", args[0])):
+    print("usage: subrosa-release-vercel <40-hex sha> | --check", file=sys.stderr)
+    sys.exit(2)
+def conf(p):
+    d = {}
+    if os.path.exists(p):
+        for l in open(p):
+            l = l.strip()
+            if l and not l.startswith("#") and "=" in l:
+                k, v = l.replace("export ", "", 1).split("=", 1); d[k.strip()] = v.strip().strip('"')
+    return d
+c = conf(CONF)
+api = c.get("VERCEL_API", "https://api.vercel.com").rstrip("/")
+project, team = c.get("VERCEL_PROJECT", "subrosa-site"), c.get("VERCEL_TEAM", "")
+if not re.fullmatch(r"[A-Za-z0-9._-]{1,100}", project) or (team and not re.fullmatch(r"[A-Za-z0-9._-]{1,100}", team)):
+    sys.exit("refused: VERCEL_PROJECT or VERCEL_TEAM in paths.conf is not a plain name")
+token = ""
+if os.path.exists(TOKEN_FILE):
+    for l in open(TOKEN_FILE):
+        l = l.strip()
+        if l and not l.startswith("#"):
+            token = l.split("=", 1)[1].strip().strip('"') if l.startswith("VERCEL_TOKEN=") else l
+            break
+if not token:
+    print("no Vercel token saved", file=sys.stderr)
+    sys.exit(3)
+# checked after the no-token exit: a sandbox without a token falls back like the box would
+if c.get("SANDBOX") == "1" and not re.match(r"^http://(127\.0\.0\.1|localhost)(:\d+)?$", api):
+    sys.exit("refused: sandbox with a real Vercel API")
+if not re.fullmatch(r"[A-Za-z0-9_-]{8,200}", token):
+    print("the saved Vercel token has an unexpected format; save it again", file=sys.stderr)
+    sys.exit(4)
+scope = {"teamId": team} if team.startswith("team_") else ({"slug": team} if team else {})
+def get(path, q):
+    url = f"{api}{path}?{urllib.parse.urlencode(dict(q, **scope))}"
+    r = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}", "Accept": "application/json"})
+    try:
+        with urllib.request.urlopen(r, timeout=30) as resp:
+            return json.loads(resp.read() or b"{}")
+    except urllib.error.HTTPError as x:
+        # the body may echo request details; print only the status code
+        print(f"Vercel API {x.code}", file=sys.stderr)
+    except (urllib.error.URLError, OSError, ValueError) as x:
+        print(f"Vercel API unreachable: {type(x).__name__}", file=sys.stderr)
+    sys.exit(4)
+if args[0] == "--check":
+    p = get(f"/v9/projects/{urllib.parse.quote(project)}", {})
+    print(f"token ok: project {p.get('name', project)}")
+    sys.exit(0)
+d = get("/v7/deployments", {"projectId": project, "target": "production", "sha": args[0], "limit": "20"})
+deps = [x for x in d.get("deployments", []) if (x.get("meta") or {}).get("githubCommitSha", args[0]) == args[0]]
+if not deps:
+    print("none")
+    sys.exit(0)
+newest = max(deps, key=lambda x: x.get("created") or x.get("createdAt") or 0)
+s = (newest.get("readyState") or newest.get("state") or "").upper()
+print("READY" if s == "READY" else "BUILDING" if s in ("BUILDING", "INITIALIZING", "QUEUED") else "ERROR" if s else "none")
