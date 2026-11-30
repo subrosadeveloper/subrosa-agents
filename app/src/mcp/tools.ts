@@ -1,5 +1,5 @@
 // The keyless tools. Read tools answer from contract views; prepare tools return UNSIGNED transactions for the vault
-// OWNER's wallet (simulated as the owner first). Nothing here holds or signs a key, and nothing is sent.
+// OWNER's wallet (simulated as the owner first), and fundVenue for the vault's AGENT key (B:67). Nothing here holds or signs a key, and nothing is sent.
 // Every failure is { error: NAME, message }: NAME is the contract's own error name for a revert, or one of
 // BAD_INPUT, NOT_DEPLOYED, DEPLOYMENT_MISMATCH, WRONG_CHAIN, RPC_UNAVAILABLE, RPC_BUDGET, REVERTED (and BUSY from
 // the HTTP layer). RPC text and stacks never leave.
@@ -159,12 +159,12 @@ export function makeTools(d: ToolDeps): ToolDef[] {
   };
 
   /** Simulates the call as `from`; returns the unsigned transaction. A revert answers with the contract's error name. */
-  const prepare = async (from: Address, to: Address, data: Hex, what: string) => {
+  const prepare = async (from: Address, to: Address, data: Hex, what: string, signer = "the vault owner's wallet") => {
     await rpc(() => client.call({ account: from, to, data }));
     let gas: string | null = null;
     try { gas = toHex(((await client.estimateGas({ account: from, to, data })) * 12n) / 10n); } catch { gas = null; }
-    return { chainId: cfg.chainId, from, to, data, value: "0x0", gas, signer: "the vault owner's wallet", what,
-      note: "Unsigned. Sign and send it from the owner's own wallet; this server holds no key and sends nothing." };
+    return { chainId: cfg.chainId, from, to, data, value: "0x0", gas, signer, what,
+      note: `Unsigned. Sign and send it from ${signer}; this server holds no key and sends nothing.` };
   };
 
   const json = async (u: string) => {
@@ -345,6 +345,37 @@ export function makeTools(d: ToolDeps): ToolDef[] {
           data = encodeFunctionData({ abi: VAULT_ABI, functionName: "withdraw", args: [token, to, amount] });
         }
         return { vault: x.vault, token: x.token, to, amount: x.amount, transaction: await prepare(owner, x.vault, data, "withdraw from the vault") };
+      },
+    },
+    {
+      name: "sbr_prepare_set_venue_account",
+      description: "Unsigned transaction for the OWNER's wallet: set where margin for a listed venue gateway lands (vault.setVenueAccount, B:71). account is 32 bytes (a 20-byte address left-padded for a deposit wallet); all zeros turns it off. Only the owner can set it; the agent can fund only this account.",
+      inputSchema: { type: "object", additionalProperties: false, required: ["vault", "venue", "account"], properties: { vault: { type: "string" }, venue: { type: "string", description: "the venue gateway address" }, account: { type: "string", description: "0x and 64 hex characters" } } },
+      run: async (a) => {
+        const x = parse(z.object({ vault: address, venue: address, account: bytes32 }).strict(), a);
+        const dep = await deployment();
+        const owner = await vaultOwner(dep, x.vault);
+        const current = await rpc(() => client.readContract({ address: x.vault, abi: VAULT_ABI, functionName: "venueAccount", args: [x.venue] }));
+        const data = encodeFunctionData({ abi: VAULT_ABI, functionName: "setVenueAccount", args: [x.venue, x.account] });
+        return { vault: x.vault, venue: x.venue, account: x.account, current, transaction: await prepare(owner, x.vault, data, "set the venue account") };
+      },
+    },
+    {
+      name: "sbr_prepare_fund_venue",
+      description: "Unsigned transaction for the vault's AGENT key (within its policy expiry): deposit margin through a listed venue gateway (vault.fundVenue, B:67), only into the account the owner set for that venue. Counts toward the per-trade and day caps. Errors carry the vault's own names (NotVenue, NoVenueAccount, TradeTooLarge, DayCapHit, NotAgent, AgentExpired).",
+      inputSchema: { type: "object", additionalProperties: false, required: ["vault", "venue", "token", "amount"], properties: { vault: { type: "string" }, venue: { type: "string", description: "the venue gateway address" }, token: { type: "string" }, amount: { type: "string", description: "decimal amount" } } },
+      run: async (a) => {
+        const x = parse(z.object({ vault: address, venue: address, token: address, amount: z.string().regex(/^\d{1,30}(\.\d{1,18})?$/, "a decimal amount") }).strict(), a);
+        const dep = await deployment();
+        await vaultOwner(dep, x.vault);
+        const p = await readPolicy(x.vault);
+        if (p.agent === zeroAddress) throw new ToolError("NotAgent", "this vault has no agent");
+        const account = await rpc(() => client.readContract({ address: x.vault, abi: VAULT_ABI, functionName: "venueAccount", args: [x.venue] }));
+        const dec = await rpc(() => client.readContract({ address: x.token, abi: ERC20_ABI, functionName: "decimals" }));
+        const amount = parseUnits(x.amount, dec);
+        const data = encodeFunctionData({ abi: VAULT_ABI, functionName: "fundVenue", args: [x.venue, x.token, amount] });
+        return { vault: x.vault, venue: x.venue, token: x.token, amount: x.amount, account,
+          transaction: await prepare(getAddress(p.agent), x.vault, data, "fund the venue account", "the vault's agent key") };
       },
     },
   ];

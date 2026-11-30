@@ -21,7 +21,7 @@ describe("JSON-RPC", () => {
     expect(r.headers.get("mcp-session-id")).toBeNull();
     expect((await r.json() as any).result).toMatchObject({ protocolVersion: "2025-06-18", serverInfo: { name: "subrosa-mcp" } });
     const names = ((await (await post(h, list())).json()) as any).result.tools.map((t: any) => t.name);
-    expect(names).toEqual(["sbr_version", "sbr_chain", "sbr_vault", "sbr_receipts", "sbr_status", "sbr_prepare_open_vault", "sbr_prepare_set_policy", "sbr_prepare_revoke_agent", "sbr_prepare_withdraw"]);
+    expect(names).toEqual(["sbr_version", "sbr_chain", "sbr_vault", "sbr_receipts", "sbr_status", "sbr_prepare_open_vault", "sbr_prepare_set_policy", "sbr_prepare_revoke_agent", "sbr_prepare_withdraw", "sbr_prepare_set_venue_account", "sbr_prepare_fund_venue"]);
     expect(((await (await post(h, { jsonrpc: "2.0", id: 2, method: "ping" })).json()) as any).result).toEqual({});
   });
   test("notifications get 202, unknown methods -32601, bad JSON 400, wrong content type 415", async () => {

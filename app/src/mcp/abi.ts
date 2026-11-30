@@ -42,6 +42,9 @@ export const VAULT_ABI = [
   { type: "function", name: "setPolicy", stateMutability: "nonpayable", inputs: [{ name: "p", ...POLICY }], outputs: [] },
   { type: "function", name: "revoke", stateMutability: "nonpayable", inputs: [], outputs: [] },
   { type: "function", name: "withdraw", stateMutability: "nonpayable", inputs: [{ name: "token", type: "address" }, { name: "to", type: "address" }, { name: "amount", type: "uint256" }], outputs: [] },
+  { type: "function", name: "venueAccount", stateMutability: "view", inputs: [{ name: "venue", type: "address" }], outputs: [{ type: "bytes32" }] },
+  { type: "function", name: "setVenueAccount", stateMutability: "nonpayable", inputs: [{ name: "venue", type: "address" }, { name: "account", type: "bytes32" }], outputs: [] },
+  { type: "function", name: "fundVenue", stateMutability: "nonpayable", inputs: [{ name: "venue", type: "address" }, { name: "token", type: "address" }, { name: "amount", type: "uint256" }], outputs: [] },
   { type: "function", name: "withdrawEth", stateMutability: "nonpayable", inputs: [{ name: "to", type: "address" }, { name: "amount", type: "uint256" }], outputs: [] },
 ] as const;
 
