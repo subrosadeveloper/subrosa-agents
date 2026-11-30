@@ -1,6 +1,6 @@
 #!/bin/bash
 # safe-batch.sh on a fresh local deploy (chain 31337): writes a Safe Transaction Builder JSON whose single call matches
-# the .txt line and is signed by the on-chain owner; sends nothing; refuses a venue action (D48), a call the Safe could not
+# the .txt line and is signed by the on-chain owner; sends nothing; queues, applies and removes a venue gateway (B:86-87), refuses a call the Safe could not
 # make (price above MAX_PRICE_USD6), a cancel that would remove a live item, and an unknown action.
 set -eu
 TL="$(cd "$(dirname "$0")/.." && pwd -P)"
@@ -39,13 +39,12 @@ SAFE="$("$CAST" call "$REG" 'owner()(address)' --rpc-url "$RPC")"
 grep -q '^ready:  no earlier than 20' "$WORK/o" || fail "no ready time printed"
 [ "$("$CAST" block-number --rpc-url "$RPC")" = "$blk" ] || fail "a transaction was sent"
 ok "queue-adapter: Transaction Builder JSON (Safe, to, value 0, calldata) matches the .txt line; ready time printed; 0 blocks mined"
-SB queue-venue UniswapV4Adapter && fail "a venue action was accepted (the registry has no venue list, D48)"
 SB queue-plan 1 20000000000 2592000 && fail "plan above MAX_PRICE_USD6 accepted"
 grep -q "the Safe's call would revert" "$WORK/o" || fail "revert reason: $(cat "$WORK/o")"
 SB nonsense && fail "unknown action accepted"
 SB queue-delay 3600 && fail "delay below MIN_DELAY accepted"
 n="$(ls "$WORK/tl/31337" | wc -l | tr -d ' ')"; [ "$n" = "2" ] || fail "refused actions wrote files ($n)"
-ok "a venue action, a reverting plan, a too-short delay and an unknown action are refused and write no batch"
+ok "a reverting plan, a too-short delay and an unknown action are refused and write no batch"
 "$CAST" rpc anvil_impersonateAccount "$SAFE" --rpc-url "$RPC" >/dev/null
 "$CAST" rpc anvil_setBalance "$SAFE" 0x56BC75E2D63100000 --rpc-url "$RPC" >/dev/null
 "$CAST" send --unlocked --from "$SAFE" --rpc-url "$RPC" "$REG" "$(awk '{print $2}' "$X")" >/dev/null
@@ -56,4 +55,27 @@ SB cancel-adapter UniswapV4Adapter; grep -q 'nothing to do' "$WORK/o" || fail "c
 SB remove-adapter UniswapV4Adapter || fail "remove: $(cat "$WORK/o")"
 grep -q 'PAUSE (instant)' "$WORK/o" || fail "remove label"
 ok "a live adapter: queue says 'already live', cancel says 'nothing to do', remove is labelled PAUSE (instant)"
+# B:86-87: a venue gateway is queued through the timelock, applied after the delay, and removed instantly
+GW_CODE="$("$JQ" -r '.bytecode.object' "$ROOT/contracts/out/DepositWalletGateway.sol/DepositWalletGateway.json")"
+DEPLOYER="$("$CAST" rpc eth_accounts --rpc-url "$RPC" | "$JQ" -r '.[0]')"
+GW="$("$CAST" send --unlocked --from "$DEPLOYER" --rpc-url "$RPC" --create "$GW_CODE" --json | "$JQ" -r '.contractAddress')"
+[ "${#GW}" = "42" ] || fail "gateway deploy"
+SB queue-venue "$GW" || fail "queue-venue: $(cat "$WORK/o")"
+J="$(grep '^batch:' "$WORK/o" | awk '{print $2}')"; X="${J%.json}.txt"
+[ "$("$JQ" -r '.transactions[0].data' "$J")" = "$("$CAST" calldata 'queueVenue(address)' "$GW")" ] || fail "queue-venue data"
+grep -q '^ready:  no earlier than 20' "$WORK/o" || fail "queue-venue: no ready time"
+"$CAST" send --unlocked --from "$SAFE" --rpc-url "$RPC" "$REG" "$(awk '{print $2}' "$X")" >/dev/null
+SB queue-venue "$GW"; grep -q 'already queued' "$WORK/o" || fail "re-queue of a pending venue: $(cat "$WORK/o")"
+/bin/bash "$TL/apply.sh" 31337 "$RPC" venue "$GW" > "$WORK/a" 2>&1; grep -qi 'too early\|not before\|ready' "$WORK/a" || fail "early apply: $(cat "$WORK/a")"
+[ "$("$CAST" call "$REG" 'isVenue(address)(bool)' "$GW" --rpc-url "$RPC")" = "false" ] || fail "venue live before the delay"
+"$CAST" rpc evm_increaseTime 172800 --rpc-url "$RPC" >/dev/null; "$CAST" rpc evm_mine --rpc-url "$RPC" >/dev/null
+/bin/bash "$TL/apply.sh" 31337 "$RPC" venue "$GW" > "$WORK/a" 2>&1 || fail "apply venue: $(cat "$WORK/a")"
+[ "$("$CAST" call "$REG" 'isVenue(address)(bool)' "$GW" --rpc-url "$RPC")" = "true" ] || fail "venue not live after apply"
+SB queue-venue "$GW"; grep -q 'already live' "$WORK/o" || fail "re-queue of a live venue: $(cat "$WORK/o")"
+SB cancel-venue "$GW"; grep -q 'nothing to do' "$WORK/o" || fail "cancel-venue with nothing pending"
+SB remove-venue "$GW" || fail "remove-venue: $(cat "$WORK/o")"
+grep -q 'PAUSE (instant)' "$WORK/o" || fail "remove-venue label"
+J="$(grep '^batch:' "$WORK/o" | awk '{print $2}')"
+[ "$("$JQ" -r '.transactions[0].data' "$J")" = "$("$CAST" calldata 'removeVenue(address)' "$GW")" ] || fail "remove-venue data"
+ok "a venue gateway: queue-venue writes queueVenue, apply venue waits the delay then lists it, remove-venue is removeVenue (instant)"
 printf 'PASS test_safe_batch\n'

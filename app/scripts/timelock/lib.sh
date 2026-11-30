@@ -36,17 +36,19 @@ addr_arg() {
   esac
 }
 
-# eta of a pending registry item: kind = asset | adapter (the registry has no venue list since D48)
+# eta of a pending registry item: kind = asset | adapter | venue (B:86 queueVenue/applyVenue)
 reg_eta() {
   if [ "$1" = "asset" ]; then
     "$CAST" call "$REG" "pendingAsset(address)((bool,bool,uint8,address),uint64)" "$2" \
       --rpc-url "$RPC" | tail -1 | awk '{print $1}'
+  elif [ "$1" = "venue" ]; then rd "$REG" 'pendingVenue(address)(uint64)' "$2"
   else rd "$REG" 'pendingAdapter(address)(uint64)' "$2"; fi
 }
 reg_live() {
   if [ "$1" = "asset" ]; then
     "$CAST" call "$REG" 'asset(address)((bool,bool,uint8,address))' "$2" --rpc-url "$RPC" \
       | sed 's/^(//' | cut -d, -f1
+  elif [ "$1" = "venue" ]; then rd "$REG" 'isVenue(address)(bool)' "$2"
   else rd "$REG" 'isAdapter(address)(bool)' "$2"; fi
 }
 plan_eta() { "$CAST" call "$ROUTER" 'pendingPlan(uint8)((uint96,uint32,bool),uint64)' "$1" --rpc-url "$RPC" | tail -1 | awk '{print $1}'; }

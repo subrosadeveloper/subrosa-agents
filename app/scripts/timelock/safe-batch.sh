@@ -7,8 +7,9 @@
 # signers import the JSON in the Safe app (Transaction Builder), check the "what" line, sign and execute.
 # Actions (NAME = a name in app/deployments/<chainId>.json, or an address):
 #   AgentRegistry  remove-adapter NAME | delist-asset NAME                            instant (a pause)
-#                  queue-adapter NAME                                                 apply after registry delay()
-#                  cancel-adapter NAME | cancel-asset NAME                            drops a PENDING item only
+#                  remove-venue NAME                                                  instant (B:87)
+#                  queue-adapter NAME | queue-venue NAME                              apply after registry delay() (B:86)
+#                  cancel-adapter NAME | cancel-asset NAME | cancel-venue NAME        drops a PENDING item only
 #                  queue-delay SECONDS | cancel-delay                                  (queue-asset: queue-listings.sh)
 #   SubscriptionRouter  queue-plan ID PRICE_USD6 PERIOD_SECS | cancel-plan ID | deactivate-plan ID
 #                       queue-payees OPS TREASURY PERKS BURN | cancel-payees
@@ -31,29 +32,32 @@ reg_setup() { REG="$(need_live AgentRegistry)"; FROM="$(rd "$REG" 'owner()(addre
 router_setup() { ROUTER="$(need_live SubscriptionRouter)"; FROM="$(rd "$ROUTER" 'owner()(address)')"; }
 
 case "$ACTION" in
-  remove-adapter|delist-asset|queue-adapter|cancel-adapter|cancel-asset)
+  remove-adapter|delist-asset|queue-adapter|cancel-adapter|cancel-asset|remove-venue|queue-venue|cancel-venue)
     nargs $# 1; reg_setup
     A="$(addr_arg "$1")"
-    case "$ACTION" in *adapter) K=adapter ;; *) K=asset ;; esac
+    case "$ACTION" in *adapter) K=adapter ;; *venue) K=venue ;; *) K=asset ;; esac
     LIVE="$(reg_live "$K" "$A")"; ETA="$(reg_eta "$K" "$A")"
     TO="$REG"; ARGS="$A"
     case "$ACTION" in
       remove-*|delist-*)
         [ "$LIVE" = "true" ] || [ "$ETA" != "0" ] || done_already "$K $1 is not listed and nothing is pending"
-        if [ "$K" = "asset" ]; then SIG='delistAsset(address)'; else SIG='removeAdapter(address)'; fi
+        case "$K" in asset) SIG='delistAsset(address)' ;; venue) SIG='removeVenue(address)' ;; *) SIG='removeAdapter(address)' ;; esac
         WHAT="PAUSE (instant): $K $1 off the registry" ;;
       queue-*)
         [ "$K" != "asset" ] || die "assets are queued from the listings file: app/scripts/deploy/queue-listings.sh"
         [ "$LIVE" != "true" ] || done_already "$K $1 is already live"
         [ "$ETA" = "0" ] || done_already "$K $1 is already queued, ready $(both_times "$ETA")"
-        case "$CHAIN" in 99901|99801) die "no adapter is queued on Elysium in W1 (D45: no oracle to bound a swap)" ;; esac
-        SIG='queueAdapter(address)'
+        if [ "$K" = "venue" ]; then SIG='queueVenue(address)'
+        else
+          case "$CHAIN" in 99901|99801) die "no adapter is queued on Elysium in W1 (D45: no oracle to bound a swap)" ;; esac
+          SIG='queueAdapter(address)'
+        fi
         READY=$((NOW + $(rd "$REG" 'delay()(uint64)')))
         WHAT="QUEUE: $K $1 (applies after the registry delay)" ;;
       cancel-*)
         [ "$ETA" != "0" ] || done_already "$K $1 has nothing pending"
         [ "$LIVE" != "true" ] || die "$K $1 is LIVE: the only cancel call also removes it (that is a pause: use remove-$K / delist-asset)"
-        if [ "$K" = "asset" ]; then SIG='delistAsset(address)'; else SIG='removeAdapter(address)'; fi
+        case "$K" in asset) SIG='delistAsset(address)' ;; venue) SIG='removeVenue(address)' ;; *) SIG='removeAdapter(address)' ;; esac
         WHAT="CANCEL: pending $K $1 (it is not live)" ;;
     esac ;;
   queue-delay)

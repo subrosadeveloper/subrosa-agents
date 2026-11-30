@@ -1,7 +1,7 @@
 #!/bin/bash
 # Applies ONE queued change once its eta has passed. Every apply function is permissionless: any funded key may send it.
 #   /bin/bash app/scripts/timelock/apply.sh <chainId> <rpcUrl> <what> [arg]
-#   what: adapter NAME | asset NAME | delay | plan ID | payees | rotation BOOK_SALT
+#   what: adapter NAME | asset NAME | venue NAME | delay | plan ID | payees | rotation BOOK_SALT
 # Reads the eta on chain first: nothing pending -> "nothing pending"; too early -> prints the ready time in UTC and the
 # owner's zone and sends nothing. Simulates before it sends. Safe to re-run.
 # Off 31337 nothing is broadcast unless SUBROSA_ARM=<chainId> (and, on 99901, the chain id typed again); the key is the
@@ -17,11 +17,11 @@ NOW="$(chain_now)"
 REG=""; ROUTER=""; BOARD=""
 
 case "$WHAT" in
-  adapter|asset)
+  adapter|asset|venue)
     [ -n "$ARG" ] || die "apply $WHAT needs a NAME"
     REG="$(need_live AgentRegistry)"; A="$(addr_arg "$ARG")"
     ETA="$(reg_eta "$WHAT" "$A")"; TO="$REG"; ARGS="$A"
-    if [ "$WHAT" = "asset" ]; then SIG='applyAsset(address)'; else SIG='applyAdapter(address)'; fi
+    case "$WHAT" in asset) SIG='applyAsset(address)' ;; venue) SIG='applyVenue(address)' ;; *) SIG='applyAdapter(address)' ;; esac
     check() { [ "$(reg_live "$WHAT" "$A")" = "true" ]; } ;;
   delay)
     REG="$(need_live AgentRegistry)"; ETA="$(rd "$REG" 'pendingDelayEta()(uint64)')"
@@ -45,7 +45,7 @@ case "$WHAT" in
     WANT="$("$CAST" call "$BOARD" 'pendingRotation(bytes32)(address,bytes32,uint64)' "$BID" --rpc-url "$RPC" | sed -n 1p)"
     TO="$BOARD"; SIG='applyRotation(bytes32)'; ARGS="$BID"
     check() { [ "$(lower "$("$CAST" call "$BOARD" 'books(bytes32)(address,address,bytes32,uint64,uint64)' "$BID" --rpc-url "$RPC" | sed -n 2p)")" = "$(lower "$WANT")" ]; } ;;
-  *) die "unknown item $WHAT (adapter | asset | delay | plan | payees | rotation)" ;;
+  *) die "unknown item $WHAT (adapter | asset | venue | delay | plan | payees | rotation)" ;;
 esac
 
 LABEL="$WHAT${ARG:+ $ARG}"

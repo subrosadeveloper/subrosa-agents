@@ -31,6 +31,7 @@ for n in $names; do
   a="$(deployed_addr "$CHAIN" "$n")"
   case "$n" in
     *Adapter) say "registry.isAdapter.$n $(reg_live adapter "$a")"; pend "adapter.$n" "$(reg_eta adapter "$a")" ;;
+    *Gateway) say "registry.isVenue.$n $(reg_live venue "$a")"; pend "venue.$n" "$(reg_eta venue "$a")" ;;
   esac
 done
 L="$LISTINGS_DIR/$CHAIN.json"
