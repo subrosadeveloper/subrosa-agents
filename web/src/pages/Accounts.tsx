@@ -6,12 +6,14 @@ import { useActions, errorText } from "../wiring/actions";
 import { brand } from "../sdk";
 import { isoDate } from "../format";
 import { WorkspaceDialog } from "../components/ui/adjustable-glass-dashboard";
+import { useDerive } from "../wiring/hooks";
 
 export function Accounts({ state }: { state: AppState }) {
   const act = useActions();
   const [msg, setMsg] = useState<{ text: string; err: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
   const [plan, setPlan] = useState(false);
+  const unlocked = useDerive().masters.length > 0; // a plan is paid for the derived accounts (subscriptionTag)
   const open = (i: number, selfSubmit: boolean) => () => {
     setMsg(null); setBusy(true);
     act?.openVault(i, selfSubmit).then(() => setMsg({ text: "The vault is open.", err: false }), (e) => setMsg({ text: errorText(e), err: true })).finally(() => setBusy(false));
@@ -51,7 +53,7 @@ export function Accounts({ state }: { state: AppState }) {
           </ul>
         </article>
       ))}
-      {state.accounts.length > 0 && (
+      {unlocked && (
         <section className="gw-panel wide" aria-labelledby="plan-h">
           <h2 id="plan-h">Your plan</h2>
           <p>A flat monthly subscription, settled in USDC on Elysium from a separate account than any strategy master.</p>

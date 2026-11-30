@@ -9,6 +9,8 @@ import { mocks } from "../src/mocks";
 import type { AppState } from "../src/types";
 import { ActionsContext, type Actions } from "../src/wiring/actions";
 import { SEALED_ROOT_ITEM } from "../src/wiring/passkey";
+import { clear, derive } from "../src/wiring/session";
+import { setup } from "../test/wiring/helpers";
 
 const NO_PRF = /This browser cannot keep your key with a passkey/;
 
@@ -35,12 +37,15 @@ beforeEach(() => {
     HTMLDialogElement.prototype.close = function (this: HTMLDialogElement) { this.removeAttribute("open"); };
   }
 });
-afterEach(() => { cleanup(); localStorage.clear(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); clear(); localStorage.clear(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
+/** The wallet signature has derived the accounts in this session (a throwaway test wallet). */
+async function unlock() { setup(); await derive(); }
 
 describe("Connect: passkeys", () => {
-  const unlocked = mocks.relayerDown; // accounts derived
+  const unlocked = mocks.relayerDown;
 
   it("after the wallet signature: Save with a passkey, then the saved note", async () => {
+    await unlock();
     const act = fakeActions();
     renderWith("/connect", unlocked, act);
     fireEvent.click(screen.getByRole("button", { name: "Save with a passkey" }));
@@ -49,12 +54,14 @@ describe("Connect: passkeys", () => {
   });
 
   it("a browser without PRF saves nothing and says so", async () => {
+    await unlock();
     renderWith("/connect", unlocked, fakeActions({ savePasskey: vi.fn(async () => "no_prf" as const) }));
     fireEvent.click(screen.getByRole("button", { name: "Save with a passkey" }));
     expect(await screen.findByRole("alert")).toHaveTextContent(NO_PRF);
   });
 
-  it("a saved passkey shows the note, not the save button", () => {
+  it("a saved passkey shows the note, not the save button", async () => {
+    await unlock();
     savedPasskey();
     renderWith("/connect", unlocked, fakeActions());
     expect(screen.queryByRole("button", { name: "Save with a passkey" })).toBeNull();
@@ -62,7 +69,7 @@ describe("Connect: passkeys", () => {
   });
 
   it("no save button before the accounts are unlocked", () => {
-    renderWith("/connect", mocks.disconnected, fakeActions());
+    renderWith("/connect", unlocked, fakeActions());
     expect(screen.queryByRole("button", { name: "Save with a passkey" })).toBeNull();
   });
 
@@ -84,6 +91,13 @@ describe("Connect: passkeys", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(NO_PRF);
   });
 
+  it("no unlock button once the accounts are unlocked", async () => {
+    savedPasskey();
+    await unlock();
+    renderWith("/connect", unlocked, fakeActions());
+    expect(screen.queryByRole("button", { name: "Unlock with your passkey" })).toBeNull();
+  });
+
   it("no unlock button without a saved passkey", () => {
     renderWith("/connect", mocks.disconnected, fakeActions());
     expect(screen.queryByRole("button", { name: "Unlock with your passkey" })).toBeNull();
@@ -94,6 +108,7 @@ describe("Accounts: plan pay", () => {
   const withAccounts = mocks.relayerDown;
 
   it("opens the plan dialog with Solo and Plus and pays the chosen plan id for one month", async () => {
+    await unlock();
     const act = fakeActions();
     renderWith("/accounts", withAccounts, act);
     fireEvent.click(screen.getByRole("button", { name: "Pay for a plan" }));
@@ -110,6 +125,7 @@ describe("Accounts: plan pay", () => {
   });
 
   it("a refused payment shows the reason", async () => {
+    await unlock();
     renderWith("/accounts", withAccounts, fakeActions({ payPlan: vi.fn(async () => { throw new Error("Pay from a different account than any strategy account. Switch your wallet to another account and try again."); }) }));
     fireEvent.click(screen.getByRole("button", { name: "Pay for a plan" }));
     const dialog = await screen.findByRole("dialog", { name: "Your plan" });
@@ -117,8 +133,8 @@ describe("Accounts: plan pay", () => {
     expect(await within(dialog).findByRole("alert")).toHaveTextContent(/different account than any strategy account/);
   });
 
-  it("no plan button before there is an account", () => {
-    renderWith("/accounts", mocks.disconnected, fakeActions());
+  it("no plan button before the accounts are unlocked", () => {
+    renderWith("/accounts", withAccounts, fakeActions());
     expect(screen.queryByRole("button", { name: "Pay for a plan" })).toBeNull();
   });
 });

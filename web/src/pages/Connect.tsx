@@ -5,6 +5,7 @@ import { useActions, errorText } from "../wiring/actions";
 import { WC_UNAVAILABLE, wcProjectId } from "../wiring/env";
 import { discoverWallets, type InstalledWallet, type WalletDiscovery } from "../wiring/eip6963";
 import { hasSavedPasskey, passkeySupported } from "../wiring/passkey";
+import { useDerive } from "../wiring/hooks";
 
 const NO_PRF = "This browser cannot keep your key with a passkey. Sign the message with your wallet: the same wallet re-derives everything on any device; nothing is stored server-side.";
 
@@ -19,6 +20,7 @@ function useInstalledWallets(): InstalledWallet[] {
 
 export function Connect({ state }: { state: AppState }) {
   const act = useActions();
+  const unlocked = useDerive().masters.length > 0; // the session holds the derived accounts (not a chain read)
   const [msg, setMsg] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
   const installed = useInstalledWallets();
@@ -28,7 +30,7 @@ export function Connect({ state }: { state: AppState }) {
     <>
       <section className="gw-panel">
         <p>Connect a wallet, then sign one message. The wallet is only used to sign; nothing is sent and nothing costs gas.</p>
-        {act && state.accounts.length === 0 && hasSavedPasskey() && (
+        {act && !unlocked && hasSavedPasskey() && (
           <p className="row"><button className="btn" onClick={run(async () => { const r = await act.unlockPasskey(); if (r !== "unlocked") throw new Error(NO_PRF); })}>Unlock with your passkey</button></p>
         )}
         <p className="row">
@@ -57,7 +59,7 @@ export function Connect({ state }: { state: AppState }) {
           </div>
         )}
         {act && state.wallet.connected && <p className="row"><button className="btn" onClick={run(() => act.derive())}>Sign the message</button><button className="btn secondary" onClick={() => act.lock()}>Lock</button></p>}
-        {act && state.accounts.length > 0 && <PasskeySave />}
+        {act && unlocked && <PasskeySave />}
         {msg && <p role="alert" className="err">{msg}</p>}
       </section>
       <section aria-labelledby="sig">
