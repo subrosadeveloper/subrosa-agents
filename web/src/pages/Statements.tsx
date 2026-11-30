@@ -9,9 +9,10 @@ export function Statements({ state }: { state: AppState }) {
   const toggle = (epoch: number) => { setOpen(open === epoch ? null : epoch); if (act && open !== epoch) act.decrypt(epoch).then((r) => setReal((o) => ({ ...o, [epoch]: r })), (e) => setReal((o) => ({ ...o, [epoch]: errorText(e) }))); };
   return (
     <>
-      <h1>Statements</h1>
-      <p>One statement per day. They are encrypted to you and decrypted in this browser.</p>
-      {state.statements.length === 0 && <p className="muted">No statements yet.</p>}
+      <section className="gw-panel">
+        <p>One statement per day. They are encrypted to you and decrypted in this browser.</p>
+        {state.statements.length === 0 && <p className="muted">No statements yet.</p>}
+      </section>
       <ul className="list">
         {state.statements.map((s) => (
           <li key={s.epoch} className="card">

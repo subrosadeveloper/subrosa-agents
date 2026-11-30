@@ -23,35 +23,36 @@ export function Connect({ state }: { state: AppState }) {
   const pick = (f: () => Promise<void>) => run(async () => { await f(); setOpen(false); });
   return (
     <>
-      <h1>Connect</h1>
-      <p>Connect a wallet, then sign one message. The wallet is only used to sign; nothing is sent and nothing costs gas.</p>
-      <p className="row">
-        <button className="btn" aria-expanded={open} aria-controls="wallet-picker" onClick={() => { setMsg(null); setOpen((o) => !o); }}>Connect wallet</button>
-      </p>
-      {open && (
-        <div id="wallet-picker" className="picker" role="group" aria-label="Choose a wallet">
-          {installed.length === 0 && <p className="muted">No browser wallet found on this device.</p>}
-          <ul>
-            {installed.map((w) => (
-              <li key={w.id}>
-                <button className="pick" onClick={act ? pick(() => act.connect(w.provider)) : undefined}>
-                  {w.icon ? <img src={w.icon} alt="" width={28} height={28} /> : <span className="pick-icon" aria-hidden="true">{w.name.slice(0, 1)}</span>}
-                  <span className="pick-name">{w.name}</span>
-                  <span className="tag">Installed</span>
+      <section className="gw-panel">
+        <p>Connect a wallet, then sign one message. The wallet is only used to sign; nothing is sent and nothing costs gas.</p>
+        <p className="row">
+          <button className="btn" aria-expanded={open} aria-controls="wallet-picker" onClick={() => { setMsg(null); setOpen((o) => !o); }}>Connect wallet</button>
+        </p>
+        {open && (
+          <div id="wallet-picker" className="picker" role="group" aria-label="Choose a wallet">
+            {installed.length === 0 && <p className="muted">No browser wallet found on this device.</p>}
+            <ul>
+              {installed.map((w) => (
+                <li key={w.id}>
+                  <button className="pick" onClick={act ? pick(() => act.connect(w.provider)) : undefined}>
+                    {w.icon ? <img src={w.icon} alt="" width={28} height={28} /> : <span className="pick-icon" aria-hidden="true">{w.name.slice(0, 1)}</span>}
+                    <span className="pick-name">{w.name}</span>
+                    <span className="tag">Installed</span>
+                  </button>
+                </li>
+              ))}
+              <li>
+                <button className="pick" onClick={wcProjectId() ? (act ? pick(() => act.connectWalletConnect()) : undefined) : () => setMsg(WC_UNAVAILABLE)}>
+                  <span className="pick-icon" aria-hidden="true">W</span>
+                  <span className="pick-name">WalletConnect<span className="muted pick-sub">QR code on a computer, wallet app on a phone</span></span>
                 </button>
               </li>
-            ))}
-            <li>
-              <button className="pick" onClick={wcProjectId() ? (act ? pick(() => act.connectWalletConnect()) : undefined) : () => setMsg(WC_UNAVAILABLE)}>
-                <span className="pick-icon" aria-hidden="true">W</span>
-                <span className="pick-name">WalletConnect<span className="muted pick-sub">QR code on a computer, wallet app on a phone</span></span>
-              </button>
-            </li>
-          </ul>
-        </div>
-      )}
-      {act && state.wallet.connected && <p className="row"><button className="btn" onClick={run(() => act.derive())}>Sign the message</button><button className="btn secondary" onClick={() => act.lock()}>Lock</button></p>}
-      {msg && <p role="alert" className="err">{msg}</p>}
+            </ul>
+          </div>
+        )}
+        {act && state.wallet.connected && <p className="row"><button className="btn" onClick={run(() => act.derive())}>Sign the message</button><button className="btn secondary" onClick={() => act.lock()}>Lock</button></p>}
+        {msg && <p role="alert" className="err">{msg}</p>}
+      </section>
       <section aria-labelledby="sig">
         <h2 id="sig">The one signature</h2>
         <p>This is the exact text your wallet will show. Your private strategy accounts are derived from the signature on your device. The signature never leaves your browser.</p>

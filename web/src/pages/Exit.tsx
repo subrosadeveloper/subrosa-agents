@@ -31,32 +31,35 @@ export function Exit({ state }: { state: AppState }) {
   const relayerDown = state.relayer === "down";
   return (
     <>
-      <h1>Exit and revoke</h1>
-      <p>This works in every state: with the relayer down, with the kill switch on, and with no mandate set.</p>
-      <p id="exit-time">Your vault on Elysium pays out to the address you type. If you then move those funds back from Elysium to HyperEVM over the canonical bridge, that takes about 24 hours. Nothing here can make it faster, and nothing here can stop it.</p>
-      <p id="exit-hl">The exit also checks Hyperliquid: your spot balance and every dex. USDC there moves to your main Hyperliquid account with your own signature, then Hyperliquid pays it out on Arbitrum. That leg does not wait for the bridge.</p>
-      {act && (
-        <section aria-labelledby="dest">
-          <h2 id="dest">Where your funds go</h2>
-          <div className="field">
-            <label htmlFor="dest-in">Send everything to this address</label>
-            <input id="dest-in" value={dest} onChange={(e) => { setDest(e.target.value); setOk(false); }} spellCheck={false} autoComplete="off" aria-invalid={dest !== "" && !valid ? true : undefined} />
-          </div>
-          {valid && (
-            <>
-              <p>Check every character. Your funds will go to:</p>
-              <pre className="msg" aria-label="Destination address">{dest.trim()}</pre>
-              <p><label><input type="checkbox" checked={ok} onChange={(e) => setOk(e.target.checked)} /> This is my address, and I checked it.</label></p>
-            </>
-          )}
-        </section>
-      )}
-      {relayerDown && <p role="status">Our relayer is not answering right now. Send it yourself from your wallet below; it does not need the relayer.</p>}
-      <p><button className="btn exit-btn" disabled={!!act && (!valid || !ok || busy)} onClick={() => go(false)}>Withdraw everything and revoke</button></p>
-      <p><button className="btn secondary" disabled={!!act && (!valid || !ok)} onClick={() => go(true)}>Send it myself from my wallet</button></p>
-      <p className="muted">{LINKAGE_WARNING} You can switch to this at any time, also during a run.</p>
-      <p className="muted">Your wallet will ask for each signature. Nothing here can delay or block it.</p>
-      {err && <p role="alert" className="err">{err}</p>}
+      <section className="gw-panel exit-guide">
+        <p>This works in every state: with the relayer down, with the kill switch on, and with no mandate set.</p>
+        <p id="exit-time">Your vault on Elysium pays out to the address you type. If you then move those funds back from Elysium to HyperEVM over the canonical bridge, that takes about 24 hours. Nothing here can make it faster, and nothing here can stop it.</p>
+        <p id="exit-hl">The exit also checks Hyperliquid: your spot balance and every dex. USDC there moves to your main Hyperliquid account with your own signature, then Hyperliquid pays it out on Arbitrum. That leg does not wait for the bridge.</p>
+      </section>
+      <div className="gw-panel exit-form">
+        {act && (
+          <section aria-labelledby="dest">
+            <h2 id="dest">Where your funds go</h2>
+            <div className="field">
+              <label htmlFor="dest-in">Send everything to this address</label>
+              <input id="dest-in" value={dest} onChange={(e) => { setDest(e.target.value); setOk(false); }} spellCheck={false} autoComplete="off" aria-invalid={dest !== "" && !valid ? true : undefined} />
+            </div>
+            {valid && (
+              <>
+                <p>Check every character. Your funds will go to:</p>
+                <pre className="msg" aria-label="Destination address">{dest.trim()}</pre>
+                <p><label><input type="checkbox" checked={ok} onChange={(e) => setOk(e.target.checked)} /> This is my address, and I checked it.</label></p>
+              </>
+            )}
+          </section>
+        )}
+        {relayerDown && <p role="status">Our relayer is not answering right now. Send it yourself from your wallet below; it does not need the relayer.</p>}
+        <p><button className="btn exit-btn" disabled={!!act && (!valid || !ok || busy)} onClick={() => go(false)}>Withdraw everything and revoke</button></p>
+        <p><button className="btn secondary" disabled={!!act && (!valid || !ok)} onClick={() => go(true)}>Send it myself from my wallet</button></p>
+        <p className="muted">{LINKAGE_WARNING} You can switch to this at any time, also during a run.</p>
+        <p className="muted">Your wallet will ask for each signature. Nothing here can delay or block it.</p>
+        {err && <p role="alert" className="err">{err}</p>}
+      </div>
       {steps.length > 0 && (
         <section aria-labelledby="prog">
           <h2 id="prog">Progress</h2>

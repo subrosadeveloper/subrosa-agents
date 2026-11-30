@@ -15,8 +15,7 @@ export function Fund({ state }: { state: AppState }) {
   }, [target, seed]);
   return (
     <>
-      <h1>Funding guide</h1>
-      <p>Moving money in is where most traces are left. Each strategy account is a fresh address derived from your signature, so fund that fresh address, never your main wallet. This page never asks for a private key and never shows your signature.</p>
+      <p className="gw-intro">Moving money in is where most traces are left. Each strategy account is a fresh address derived from your signature, so fund that fresh address, never your main wallet. This page never asks for a private key and never shows your signature.</p>
 
       <section aria-labelledby="path">
         <h2 id="path">Where the money goes</h2>

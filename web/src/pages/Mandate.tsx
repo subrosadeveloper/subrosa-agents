@@ -57,8 +57,7 @@ export function Mandate({ state }: { state: AppState }) {
   const [weekend, protect, quiet] = brand.templates;
   return (
     <>
-      <h1>Templates and limits</h1>
-      <p>Pick a template and set its numbers. The agent can only act inside the limits below, and the limits are checked again before every order.</p>
+      <p className="gw-intro">Pick a template and set its numbers. The agent can only act inside the limits below, and the limits are checked again before every order.</p>
       <section className="card" aria-labelledby="t1">
         <h2 id="t1">{weekend.title}</h2><p>{weekend.mandate}</p>
         <Field id="hedge" label="Hedge ratio" value={hedge} set={setHedge} hint={`From ${BOUNDS.hedgeRatio[0]} to ${BOUNDS.hedgeRatio[1]}`} error={e.hedge} />

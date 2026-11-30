@@ -19,7 +19,7 @@ export function Home() {
   return (
     <>
       <section className="hero">
-        <h1>Your private agent for stock and RWA perps on Hyperliquid.</h1>
+        <h2>Your private agent for stock and RWA perps on Hyperliquid.</h2>
         <p className="lead">Copy-proof by design, and your exit is always one signature away.</p>
         <p className="row">
           <Link className="btn" to="/connect">Connect a wallet</Link>

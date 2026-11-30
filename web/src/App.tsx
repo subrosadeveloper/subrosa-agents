@@ -1,6 +1,6 @@
 import { Route, Routes } from "react-router-dom";
-import { Layout } from "./components/Layout";
 import type { AppState } from "./types";
+import { DashboardShell } from "./components/DashboardShell";
 import { Home } from "./pages/Home";
 import { Connect } from "./pages/Connect";
 import { Accounts } from "./pages/Accounts";
@@ -10,14 +10,16 @@ import { Fund } from "./pages/Fund";
 import { Statements } from "./pages/Statements";
 import { Exit } from "./pages/Exit";
 import { Status } from "./pages/Status";
+import { Dashboard } from "./pages/Dashboard";
 
-export const ROUTES = ["/", "/connect", "/accounts", "/agents", "/mandate", "/fund", "/statements", "/exit", "/status"] as const;
+export const ROUTES = ["/", "/dashboard", "/connect", "/accounts", "/agents", "/mandate", "/fund", "/statements", "/exit", "/status"] as const;
 
 export function App({ state }: { state: AppState }) {
   return (
-    <Layout state={state}>
-      <Routes>
+    <Routes>
+      <Route element={<DashboardShell state={state} />}>
         <Route path="/" element={<Home />} />
+        <Route path="/dashboard" element={<Dashboard />} />
         <Route path="/connect" element={<Connect state={state} />} />
         <Route path="/accounts" element={<Accounts state={state} />} />
         <Route path="/agents" element={<Agents state={state} />} />
@@ -27,7 +29,7 @@ export function App({ state }: { state: AppState }) {
         <Route path="/exit" element={<Exit state={state} />} />
         <Route path="/status" element={<Status state={state} />} />
         <Route path="*" element={<Home />} />
-      </Routes>
-    </Layout>
+      </Route>
+    </Routes>
   );
 }

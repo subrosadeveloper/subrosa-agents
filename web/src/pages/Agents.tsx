@@ -20,11 +20,12 @@ export function Agents({ state }: { state: AppState }) {
   ];
   return (
     <>
-      <h1>Approve agent keys</h1>
-      <p>Each key lasts {brand.agentKeyDays.hyperliquid} days, then stops working. You can revoke it any time from Exit.</p>
-      {msg && <p role="alert" className="err">{msg}</p>}
-      {(state.service === "full" || state.service === "busy") && <p role="status" className="err">{SERVICE_COPY[state.service]}</p>}
-      {state.service === "seat" && <p className="muted">{SERVICE_COPY.seat}</p>}
+      <section className="gw-panel">
+        <p>Each key lasts {brand.agentKeyDays.hyperliquid} days, then stops working. You can revoke it any time from Exit.</p>
+        {msg && <p role="alert" className="err">{msg}</p>}
+        {(state.service === "full" || state.service === "busy") && <p role="status" className="err">{SERVICE_COPY[state.service]}</p>}
+        {state.service === "seat" && <p className="muted">{SERVICE_COPY.seat}</p>}
+      </section>
       {venues.map((v) => {
         const key = state.keys.find((k) => k.venue === v.name);
         const expired = key?.status === "expired";

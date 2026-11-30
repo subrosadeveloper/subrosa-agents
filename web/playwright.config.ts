@@ -10,9 +10,9 @@ export default defineConfig({
   testMatch: "**/*.e2e.ts",
   workers: 1,
   reporter: [["line"]],
-  use: { baseURL: `http://127.0.0.1:${port}`, viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true },
+  use: { channel: process.env.PW_CHANNEL || undefined, baseURL: `http://127.0.0.1:${port}`, viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true },
   webServer: {
-    command: `bunx vite build --outDir dist-e2e --emptyOutDir && bunx vite preview --outDir dist-e2e --host 127.0.0.1 --port ${port} --strictPort`,
+    command: `vite build --outDir dist-e2e --emptyOutDir && vite preview --outDir dist-e2e --host 127.0.0.1 --port ${port} --strictPort`,
     url: `http://127.0.0.1:${port}`,
     reuseExistingServer: false,
     timeout: 120_000,

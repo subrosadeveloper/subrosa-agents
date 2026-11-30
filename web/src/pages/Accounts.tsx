@@ -14,10 +14,11 @@ export function Accounts({ state }: { state: AppState }) {
   };
   return (
     <>
-      <h1>Strategy accounts</h1>
-      <p>You can have one to three accounts. Each is derived in your wallet and holds its own funds.</p>
-      {state.accounts.length === 0 && <p className="muted">No accounts yet. Connect a wallet to derive your account.</p>}
-      {msg && (msg.err ? <p role="alert" className="err">{msg.text}</p> : <p role="status">{msg.text}</p>)}
+      <section className="gw-panel wide">
+        <p>You can have one to three accounts. Each is derived in your wallet and holds its own funds.</p>
+        {state.accounts.length === 0 && <p className="muted">No accounts yet. Connect a wallet to derive your account.</p>}
+        {msg && (msg.err ? <p role="alert" className="err">{msg.text}</p> : <p role="status">{msg.text}</p>)}
+      </section>
       {state.accounts.map((a) => (
         <article key={a.index} className="card" aria-labelledby={`acc-${a.index}`}>
           <h2 id={`acc-${a.index}`}>{a.label}</h2>

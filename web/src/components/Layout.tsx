@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import type { AppState } from "../types";
 
 const NAV: [string, string][] = [
-  ["/", "Home"], ["/connect", "Connect"], ["/accounts", "Accounts"], ["/agents", "Agent keys"],
+  ["/", "Home"], ["/dashboard", "Dashboard"], ["/connect", "Connect"], ["/accounts", "Accounts"], ["/agents", "Agent keys"],
   ["/mandate", "Mandate"], ["/fund", "Funding"], ["/statements", "Statements"], ["/status", "Status"],
 ];
 
