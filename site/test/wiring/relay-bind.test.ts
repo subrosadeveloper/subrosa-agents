@@ -25,7 +25,7 @@ describe("relay kind bind", () => {
 
 describe("D51 Agents copy names exactly what the agent key signs", () => {
   it("place and cancel orders and set leverage; no order changes or isolated margin", async () => {
-    const src = (await import("node:fs")).readFileSync("src/app/dashboard/flows.tsx", "utf8");
+    const src = (await import("node:fs")).readFileSync("../web/src/pages/Agents.tsx", "utf8");
     expect(src).toContain("Place and cancel orders on Hyperliquid perps and HIP-3 markets, and set leverage");
     expect(src).not.toMatch(/change and cancel|isolated margin|change orders/i);
     expect(src).toContain("Withdraw or send funds out of your account");

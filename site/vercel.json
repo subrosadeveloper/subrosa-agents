@@ -1,6 +1,14 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "framework": "nextjs",
+  "framework": null,
   "installCommand": "npm ci --ignore-scripts --no-audit --no-fund",
-  "buildCommand": "npm run build"
+  "buildCommand": "npm run build && bash scripts/merge-app.sh",
+  "outputDirectory": "out",
+  "trailingSlash": true,
+  "rewrites": [
+    { "source": "/(dashboard|connect|accounts|agents|mandate|fund|statements|status|exit)/", "destination": "/app.html" }
+  ],
+  "headers": [
+    { "source": "/(dashboard|connect|accounts|agents|mandate|fund|statements|status|exit)/", "headers": [{ "key": "X-Robots-Tag", "value": "noindex, nofollow" }] }
+  ]
 }

@@ -1,4 +1,4 @@
-import Link from "next/link";
+import { SiteLink as Link } from "@/lib/app-link";
 import type { ReactNode } from "react";
 
 import { ButtonHoverFill } from "./button-hover-fill";

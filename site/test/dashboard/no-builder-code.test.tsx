@@ -12,7 +12,7 @@ function files(dir: string): string[] {
 describe("no builder code, referral tag or cloid prefix", () => {
   it("brand config has builderCode false", () => expect(brand.fees.builderCode).toBe(false));
   it("the wiring and dashboard sources set none", () => {
-    for (const f of [...files("src/wiring"), ...files("src/app/dashboard")]) {
+    for (const f of [...files("src/wiring"), ...files("../web/src")]) {
       const s = readFileSync(f, "utf8");
       expect(s, f).not.toMatch(/["']?builder["']?\s*:/);
       expect(s, f).not.toMatch(/referral|refCode|setReferrer/i);

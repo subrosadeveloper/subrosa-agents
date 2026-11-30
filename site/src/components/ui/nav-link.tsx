@@ -13,7 +13,7 @@
 // Motion off: plain text.
 
 import { animated, useSpring } from "@react-spring/web";
-import Link from "next/link";
+import { SiteLink as Link } from "@/lib/app-link";
 import { usePathname } from "next/navigation";
 import { useRef, useState } from "react";
 

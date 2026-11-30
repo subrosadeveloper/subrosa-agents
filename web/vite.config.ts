@@ -25,10 +25,11 @@ const nodeWebStorageOff = Number(process.versions.node.split(".")[0]) >= 25 ? ["
 export default defineConfig({
   plugins: [react()],
   resolve: { alias: [{ find: /^viem$/, replacement: viem("/_esm/index.js") }, { find: /^viem\/accounts$/, replacement: viem("/_esm/accounts/index.js") }] },
-  build: { modulePreload: { polyfill: false }, rollupOptions: { output: {
+  // Served inside the site build (site/scripts/merge-app.sh): app chunks live under /app-assets so they never meet the site's /assets.
+  build: { assetsDir: "app-assets", modulePreload: { polyfill: false }, rollupOptions: { output: {
     manualChunks: (id, { getModuleInfo }) => (id.includes("node_modules") && isEager(id, getModuleInfo) ? "vendor" : undefined),
     // lazy chunks made only of third-party code are named vendor-* too, so tests/dist.banned.test.ts can tell our copy from theirs
-    chunkFileNames: (c) => (c.moduleIds.length && c.moduleIds.every((m) => m.includes("node_modules")) && c.name !== "vendor" ? "assets/vendor-[name]-[hash].js" : "assets/[name]-[hash].js"),
+    chunkFileNames: (c) => (c.moduleIds.length && c.moduleIds.every((m) => m.includes("node_modules")) && c.name !== "vendor" ? "app-assets/vendor-[name]-[hash].js" : "app-assets/[name]-[hash].js"),
   } } },
   server: { fs: { allow: [".."] } },
   // Node 25+ ships a global localStorage that shadows jsdom's (and keeps nothing without a file): turn it off so the
