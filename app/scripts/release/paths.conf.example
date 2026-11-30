@@ -19,6 +19,10 @@ GH_REPO=<public-owner>/subrosa
 TG_API=https://api.telegram.org
 BUN=/var/lib/subrosa-release/.bun/bin/bun
 FORGE=/var/lib/subrosa-release/.foundry/bin/forge
+# site/ (the live app) is gated with Node, never skipped: npm ci --ignore-scripts when site's lock hash changes, then
+# npm exec tsc --noEmit, npm test, NEXT_PUBLIC_SITE_URL=$SITE_URL npm run build. Missing node/npm = retried (Transient).
+NODE=/opt/subrosa/bin/node
+NPM=/opt/subrosa/bin/npm
 # the app tests start their own postgres (initdb); Ubuntu keeps it off PATH
 PG_BIN=/usr/lib/postgresql/18/bin
 SLOT_MINUTES=60
@@ -37,7 +41,8 @@ VERCEL_TEAM=<team id or slug>
 FRONTEND_WAIT_SECONDS=300
 FRONTEND_POLL_SECONDS=15
 FRONTEND_DEADLINE_MINUTES=30
-# fallback only when no Vercel token is saved: the live site's hashed /_next/static assets must change (warns, never
-# rolls back); empty = no fallback check
+# the live site's origin (https://..., no trailing slash). Required by the site/ gate (NEXT_PUBLIC_SITE_URL for its
+# production build; empty = a site/ update is retried, never released untested). Also the fallback when no Vercel
+# token is saved: the live site's hashed /_next/static assets must change (warns, never rolls back)
 SITE_URL=
 SANDBOX=0

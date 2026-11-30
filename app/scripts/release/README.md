@@ -12,15 +12,18 @@ layout. Nothing here is installed or armed; see "Installing on the box" below.
 | `systemd/` | `subrosa-release.service` (oneshot, flock, nice, idle IO, MemoryMax, sets `SUBROSA_RELEASE_ARMED=1`) and `.timer` (every minute, installed disabled) |
 | `sudoers/subrosa-release` | literal rules for sudo-rs (Ubuntu 26.04); also `subrosa-deploy` and `subrosa-restart <unit>` (app/hosting/sbin), one literal unit name each, checked against the unit files by `app/hosting/test_service_names.py` |
 | `sandbox/` | Ubuntu 26.04 + sudo-rs + CI's Bun and Foundry; local bare remotes, fake GitHub/Telegram; `run-sandbox.sh clean|inject` |
-| `test_release.py` | unit tests for UTC, arming, local-target guard, dependants, gap, keyed alerts |
+| `test_release.py` | unit tests for UTC, arming, local-target guard, dependants, gap, keyed alerts, the site/ gate (fake npm) |
 
 ## One pass
 apply (cherry-pick -S onto private main) -> gate (typecheck + the touched tests; contracts/out rebuilt when the
-contracts tree changes; deps reinstalled when a lock file changes) -> push private main (the switch) -> check ->
+contracts tree changes; deps reinstalled when a lock file changes; an update that changes `site/` runs, with `NODE`/`NPM`
+from paths.conf, `npm ci --ignore-scripts` when site's lock hash changes, then `npm exec --no -- tsc --noEmit`,
+`npm test` and `NEXT_PUBLIC_SITE_URL=$SITE_URL npm run build`) -> push private main (the switch) -> check ->
 frontend (updates that change site/: Vercel READY for the landed sha) ->
 side channels: sync-public.py into the mirror + push public; GitHub Release `update-NN` with both posters; Telegram.
 
-- Before the switch: a fetch/push/install failure stays pending and is retried every pass (alert after 3 tries, keyed);
+- Before the switch: a fetch/push/install failure (and, for a `site/` update, node or npm missing or `SITE_URL` empty)
+  stays pending and is retried every pass (alert after 3 tries, keyed);
   a red gate retries 3 passes then holds; a conflict or unsigned queued commit holds at once. Nothing is reverted.
 - After the switch: a failed check rolls back with a signed revert and an alert; a rollback that fails writes PAUSE,
   alerts, and leaves the slot `rollback_failed` (fix by hand, `subrosa-release-resolve N released|rolled_back`, then

@@ -67,6 +67,10 @@ DEFAULTS = {
     "TG_API": "https://api.telegram.org",
     "BUN": "/var/lib/subrosa-release/.bun/bin/bun",
     "FORGE": "/var/lib/subrosa-release/.foundry/bin/forge",
+    # site/ (the live app, npm + vitest + next build) is gated with Node: npm runs as a node script, so NODE's folder
+    # goes first on PATH (the box links both into /opt/subrosa/bin, toolchain.sh)
+    "NODE": "/opt/subrosa/bin/node",
+    "NPM": "/opt/subrosa/bin/npm",
     "PG_BIN": "/usr/lib/postgresql/18/bin",
     "SLOT_MINUTES": "60",
     "MIN_GAP_MINUTES": "2",
@@ -86,6 +90,7 @@ DEFAULTS = {
     "SYNC_SCRIPT": ".github/scripts/sync/sync-public.py",  # relative to REPO (private main); the sandbox points it at the worktree
 }
 PKGS = ("sdk", "app", "web")
+SITE = "site"  # npm, not bun: its own lockfile (package-lock.json), gated by gate_site()
 # DR3-5: the gate installs exactly the lockfile and runs no package's install scripts (a dependency's postinstall
 # would run as the runner user, before any test has looked at the tree); subrosa-deploy uses the same two flags
 INSTALL_ARGS = ("install", "--frozen-lockfile", "--ignore-scripts")
@@ -414,7 +419,7 @@ def apply_commit(u, t):
 
 def lock_hash(g, p):
     h = hashlib.sha256()
-    for f in ("package.json", "bun.lock"):
+    for f in ("package.json", "bun.lock", "package-lock.json"):
         fp = os.path.join(g, p, f)
         if os.path.exists(fp):
             h.update(open(fp, "rb").read())
@@ -497,7 +502,45 @@ def gate(u, t):
         if code:
             raise Fail(f"gate: forge test failed: {out.strip()[-200:]}")
         ran.append("contracts:forge test")
+    if any(f.startswith(SITE + "/") for f in files) and os.path.exists(os.path.join(g, SITE, "package.json")):
+        ran += gate_site(u, g, env, installs)
     return ran or ["no package touched (docs only)"]
+
+
+def gate_site(u, g, env, installs):
+    """A slot that changes site/ (the live app) is built and tested as CI would before it ships ("No skipped tests"):
+    npm ci --ignore-scripts when its lock hash changes (or node_modules is gone), then tsc, npm test and a production
+    next build against the real origin. Node or npm missing, a failed install or no SITE_URL: Transient (retried, alert
+    after the cap). A red typecheck, test or build: Fail."""
+    node, npm = CFG["NODE"], CFG["NPM"]
+    for name, exe in (("node", node), ("npm", npm)):
+        if not os.access(exe, os.X_OK):
+            raise Transient(f"{name} is not installed at {exe} (install it; tests are never skipped)")
+    site_url = CFG.get("SITE_URL", "").strip().rstrip("/")
+    if not site_url:
+        raise Transient("SITE_URL is not set in paths.conf: the site/ production build needs NEXT_PUBLIC_SITE_URL")
+    env = dict(env, PATH=os.path.dirname(node) + ":" + os.path.dirname(npm) + ":" + env.get("PATH", ""),
+               NEXT_TELEMETRY_DISABLED="1")
+    d = os.path.join(g, SITE)
+    h = lock_hash(g, SITE)
+    if installs.get(SITE) != h or not os.path.isdir(os.path.join(d, "node_modules")):
+        code, out = run([npm, "ci", "--ignore-scripts"], cwd=d, env=env, timeout=1200)
+        if code:
+            raise Transient(f"npm ci in {SITE} failed (exit {code}): {out.strip()[-200:]}")
+        installs[SITE] = h
+        save("installs.json", installs)
+    ran = []
+    # `npm exec --no` is npx that never downloads: tsc must come from the lockfile's node_modules
+    for cmd, label, extra in (([npm, "exec", "--no", "--", "tsc", "--noEmit"], "typecheck", {}),
+                              ([npm, "test"], "npm test", {}),
+                              ([npm, "run", "build"], "build", {"NEXT_PUBLIC_SITE_URL": site_url})):
+        code, out = run(cmd, cwd=d, env=dict(env, **extra), timeout=1800)
+        with open(path(f"log/gate-{u['slot']:02d}.log"), "a") as f:
+            f.write(f"$ (cd {SITE}; {' '.join(cmd)})\n{out}\nexit {code}\n")
+        if code:
+            raise Fail(f"gate: {SITE} {label} failed (exit {code}): {out.strip().splitlines()[-1][:200] if out.strip() else ''}")
+        ran.append(f"{SITE}:{label}")
+    return ran
 
 
 def push_private(u, t):

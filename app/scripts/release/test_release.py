@@ -411,5 +411,106 @@ class Frontend(unittest.TestCase):
         self.assertIn("unchecked", t["frontend"])
 
 
+class SiteGate(unittest.TestCase):
+    """crypto-release-hardening "No skipped tests": a slot that changes site/ (the live app, npm + vitest + next build)
+    is installed, typechecked, tested and production-built with a fake npm before it ships."""
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        R.CFG = dict(R.DEFAULTS, STATE_DIR=self.d, SANDBOX="1", REPO=self.d)
+        os.makedirs(os.path.join(self.d, "log"))
+        self.g = os.path.join(self.d, "gate")
+        os.makedirs(os.path.join(self.g, ".git"))
+        os.makedirs(os.path.join(self.g, "site"))
+        for f, body in (("package.json", "{}"), ("package-lock.json", "{\"v\":1}")):
+            with open(os.path.join(self.g, "site", f), "w") as fh:
+                fh.write(body)
+        self.bin = os.path.join(self.d, "bin")
+        os.makedirs(self.bin)
+        self.calls = os.path.join(self.d, "npm-calls")
+        # fake npm: logs its args, the build origin and whether node is first on PATH; `npm ci` makes node_modules;
+        # a file named fail-<word> makes the subcommand <word> exit 1
+        self.exe("npm", f"""#!/bin/sh
+echo "$*|URL=${{NEXT_PUBLIC_SITE_URL:-}}|NODE=$(command -v node)" >> {self.calls}
+[ -e "{self.d}/fail-$1" ] && {{ echo "boom in $1"; exit 1; }}
+[ "$1" = ci ] && mkdir -p node_modules
+exit 0
+""")
+        self.exe("node", "#!/bin/sh\nexit 0\n")
+        self.exe("bun", "#!/bin/sh\nexit 0\n")
+        R.CFG.update(GATE_DIR=self.g, BUN=os.path.join(self.bin, "bun"), NODE=os.path.join(self.bin, "node"),
+                     NPM=os.path.join(self.bin, "npm"), SITE_URL="https://app.example.test/")
+        self.saved_git = R.git
+
+    def tearDown(self):
+        R.git = self.saved_git
+
+    def exe(self, name, body):
+        p = os.path.join(self.bin, name)
+        with open(p, "w") as f:
+            f.write(body)
+        os.chmod(p, 0o755)
+
+    def gate(self, files):
+        R.git = lambda *a, **k: "\n".join(files) if a[0] == "diff" else ""
+        return R.gate({"slot": 7}, {"landedSha": "b" * 40})
+
+    def npm_calls(self):
+        if not os.path.exists(self.calls):
+            return []
+        return [l.split("|") for l in open(self.calls).read().splitlines()]
+
+    def test_site_slot_installs_typechecks_tests_and_builds(self):
+        ran = self.gate(["site/src/app/page.tsx"])
+        calls = self.npm_calls()
+        self.assertEqual([c[0] for c in calls], ["ci --ignore-scripts", "exec --no -- tsc --noEmit", "test", "run build"])
+        self.assertEqual(calls[3][1], "URL=https://app.example.test")  # the build gets SITE_URL, trailing slash dropped
+        self.assertEqual(calls[1][1], "URL=")  # only the build gets it
+        self.assertTrue(all(c[2] == "NODE=" + R.CFG["NODE"] for c in calls), calls)
+        self.assertEqual(ran, ["site:typecheck", "site:npm test", "site:build"])
+        log = open(os.path.join(self.d, "log", "gate-07.log")).read()
+        self.assertIn("(cd site; ", log)
+
+    def test_install_only_when_the_lock_hash_changes(self):
+        self.gate(["site/src/a.ts"])
+        self.gate(["site/src/a.ts"])
+        self.assertEqual([c[0] for c in self.npm_calls()].count("ci --ignore-scripts"), 1)
+        with open(os.path.join(self.g, "site", "package-lock.json"), "w") as f:
+            f.write("{\"v\":2}")
+        self.gate(["site/package-lock.json"])
+        self.assertEqual([c[0] for c in self.npm_calls()].count("ci --ignore-scripts"), 2)
+
+    def test_red_test_or_build_fails_the_gate(self):
+        for word in ("test", "run", "exec"):
+            open(os.path.join(self.d, f"fail-{word}"), "w").close()
+            with self.assertRaises(R.Fail) as e:
+                self.gate(["site/src/a.ts"])
+            self.assertIn("gate: site", str(e.exception))
+            os.remove(os.path.join(self.d, f"fail-{word}"))
+
+    def test_failed_install_is_transient(self):
+        open(os.path.join(self.d, "fail-ci"), "w").close()
+        with self.assertRaises(R.Transient) as e:
+            self.gate(["site/src/a.ts"])
+        self.assertIn("npm ci in site failed", str(e.exception))
+
+    def test_missing_node_npm_or_site_url_is_transient_never_skipped(self):
+        for key, val, msg in (("NODE", "/nonexistent/node", "node is not installed"),
+                              ("NPM", "/nonexistent/npm", "npm is not installed"),
+                              ("SITE_URL", "", "SITE_URL is not set")):
+            keep = R.CFG[key]
+            R.CFG[key] = val
+            with self.assertRaises(R.Transient) as e:
+                self.gate(["site/src/a.ts"])
+            self.assertIn(msg, str(e.exception))
+            R.CFG[key] = keep
+        self.assertEqual(self.npm_calls(), [])
+
+    def test_slot_without_site_changes_never_needs_node(self):
+        R.CFG.update(NODE="/nonexistent/node", NPM="/nonexistent/npm", SITE_URL="")
+        self.assertEqual(self.gate(["docs/x.md"]), ["no package touched (docs only)"])
+        self.assertEqual(self.npm_calls(), [])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)
