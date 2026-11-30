@@ -13,7 +13,7 @@ export const subrosa: BrandConfig = {
   name: "Subrosa Agents",
   ticker: "", // left blank: no token exists yet (chain-facts.md); fill after an on-chain check
   audience: "retail",
-  promise: "Your private agent for stock, index and commodity perps. Copy-proof by design, and your exit is always one signature away.",
+  promise: "Your private agent for Hyperliquid perps and RWA markets.",
   venues: [
     { id: "hl-tradexyz", phase: 1, role: "trade.xyz HIP-3 equity, index and commodity perps via approveAgent (trade-only, expiring)" },
     { id: "hl-kinetiq", phase: 1, role: "Markets by Kinetiq HIP-3 perps via approveAgent (trade-only, expiring)" },

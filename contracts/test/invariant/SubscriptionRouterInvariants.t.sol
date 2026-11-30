@@ -79,16 +79,51 @@ contract RouterInvHandler {
     /// A payer pays a random plan for 0 to 13 periods; one try in five sets maxAmount one unit under the quote.
     /// The payer holds the quote plus a little and an open allowance, so an over-charge would show.
     function pay(uint256 who, uint256 t, uint8 id, uint8 periods, uint256 seed) external {
-        payTries++;
-        address payer = payers[who % 4];
-        bytes32 tg = tag(t);
         id = id % IDS;
         periods = periods % 14;
         uint256 quote = uint256(gPrice[id]) * periods;
         seed = _h(seed);
         uint256 maxAmount = (seed % 5 == 0 && quote > 0) ? quote - 1 : quote + seed % 3;
+        _pay(payers[who % 4], tag(t), id, periods, maxAmount, (seed >> 8) % 1_000);
+    }
+
+    /// A bounded payment that must go through, so no run is vacuous: it pays the first plan on sale from a random
+    /// start for 1 to 12 periods at exactly the quote. When every plan is off sale, the owner first puts one back on
+    /// sale by the public path (queue a valid plan, wait out DELAY, anyone applies). A refusal counts as stuck.
+    function payActive(uint256 who, uint256 t, uint8 start, uint8 periods, uint256 seed) external {
+        seed = _h(seed);
+        uint8 id = IDS;
+        for (uint8 k; k < IDS; k++) {
+            uint8 c = uint8((uint256(start) + k) % IDS);
+            if (gActive[c] && gPrice[c] > 0) {
+                id = c;
+                break;
+            }
+        }
+        if (id == IDS) id = _relist(uint8(start % IDS), seed);
+        periods = 1 + periods % 12;
+        uint256 quote = uint256(gPrice[id]) * periods;
+        _pay(payers[who % 4], tag(t), id, periods, quote, (seed >> 8) % 1_000);
+    }
+
+    /// Queue a valid plan on `id`, warp to its eta and apply it, keeping the model in step.
+    function _relist(uint8 id, uint256 seed) internal returns (uint8) {
+        _queuePlan(id, uint96(seed >> 8), uint32(seed >> 128), 5);
+        uint64 eta = gPlanEta[id];
+        if (block.timestamp < eta) vmx.warp(eta);
+        try router.applyPlan(id) {
+            (gPrice[id], gPeriod[id], gActive[id]) = (gPendPrice[id], gPendPeriod[id], true);
+            gPlanEta[id] = 0;
+        } catch {
+            stuck++;
+        }
+        return id;
+    }
+
+    function _pay(address payer, bytes32 tg, uint8 id, uint8 periods, uint256 maxAmount, uint256 extra) internal {
+        payTries++;
+        uint256 quote = uint256(gPrice[id]) * periods;
         bool allowed = gActive[id] && periods >= 1 && periods <= 12 && maxAmount >= quote;
-        uint256 extra = (seed >> 8) % 1_000;
         usdc.mint(payer, quote + extra);
         minted += quote + extra;
         gBal[payer] += quote + extra;
@@ -363,6 +398,8 @@ contract SubscriptionRouterInvariantTest is TestBase {
     SubscriptionRouter internal router;
     MockUSDC internal usdc;
     RouterInvHandler internal handler;
+    uint256 internal setupPays;
+    uint256 internal setupTries;
     address internal safe = address(0x5AFE);
     address[6] internal pool =
         [address(0x0905), address(0x7EA5), address(0x9E85), address(0xB024), address(0xA11), address(0xA12)];
@@ -379,6 +416,9 @@ contract SubscriptionRouterInvariantTest is TestBase {
         router.applyPlan(1);
         router.applyPlan(2);
         handler = new RouterInvHandler(router, usdc, pool, [safe, address(0x5AFE2), address(0x5AFE3)]);
+        handler.payActive(0, 0, 1, 0, 0); // one real payment before any run: plan 1, one period, exact quote
+        require(handler.pays() == 1 && handler.stuck() == 0, "setUp payment did not go through");
+        (setupPays, setupTries) = (handler.pays(), handler.payTries());
     }
 
     function targetContracts() public view returns (address[] memory t) {
@@ -453,8 +493,13 @@ contract SubscriptionRouterInvariantTest is TestBase {
         assertEq(router.burn(), handler.gPayees(3), "burn off the model");
     }
 
-    /// @notice Not vacuous: a run with 30 or more payment tries made at least one payment.
+    /// @notice Not vacuous: every run starts from one real payment (made in setUp through the handler, so the
+    ///         accounting invariant always checks a non-zero split), and a run with 30 or more payment tries made at
+    ///         least one more payment of its own (payActive always pays, so this holds on every seed).
     function afterInvariant() public view {
-        if (handler.payTries() >= 30) assertGt(handler.pays(), 0, "vacuous: no payment went through");
+        assertGt(handler.paidTotal(), 0, "vacuous: no payment went through");
+        if (handler.payTries() - setupTries >= 30) {
+            assertGt(handler.pays(), setupPays, "vacuous: no payment went through in the run");
+        }
     }
 }
