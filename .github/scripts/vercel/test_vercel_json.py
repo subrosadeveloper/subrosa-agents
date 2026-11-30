@@ -52,6 +52,14 @@ def main():
           "web: X-Robots-Tag noindex, nofollow on every path (pre-launch)")
     check(site.get("installCommand", "").startswith("npm ci --ignore-scripts"), "site: install is npm ci --ignore-scripts")
 
+    # The glass workspace app (../web) ships inside the site build (owner 2026-11-30: the new dashboard replaces the
+    # old one): merge-app.sh adds web/dist as out/app.html, and every app route is rewritten to it.
+    app = "dashboard|connect|accounts|agents|mandate|fund|statements|status|exit"
+    check("scripts/merge-app.sh" in site.get("buildCommand", "") and site.get("outputDirectory") == "out",
+          "site: build merges the app into out/")
+    check(any(r.get("source") == f"/({app})/" and r.get("destination") == "/app.html" for r in site.get("rewrites", [])),
+          "site: the nine app routes rewrite to /app.html")
+
     # No ignoreCommand (2026-11-28): Vercel's VERCEL_GIT_PREVIOUS_SHA is the last ATTEMPTED deploy, not the last
     # READY one, so one skipped commit hid every earlier site change for good (e79115e was cancelled as "ignored
     # build step" by push, API and redeploy while site/ had changed since the last READY deploy df43921, and the

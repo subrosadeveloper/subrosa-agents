@@ -7,7 +7,9 @@ here="$(cd "$(dirname "$0")/.." && pwd)"
 web="$here/../web"
 out="$here/out"
 [ -d "$out" ] || { echo "merge-app: run next build first (no out/)" >&2; exit 1; }
-( cd "$web" && bun install --frozen-lockfile --ignore-scripts && bun run build )
+# web/ pins Bun 1.4.4 (bun.lock); use the machine's Bun when it has one, else fetch that exact version through npm.
+if command -v bun >/dev/null 2>&1; then BUN=bun; else BUN="npx --yes bun@1.4.4"; fi
+( cd "$web" && $BUN install --frozen-lockfile --ignore-scripts && $BUN run build )
 dist="$web/dist"
 cp "$dist/index.html" "$out/app.html"
 ( cd "$dist" && find . -type f ! -name index.html ) | while read -r f; do

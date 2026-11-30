@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { SiteLink, isAppPath } from "../../src/lib/app-link";
 
 describe("links to the app pages", () => {
-  it("knows the ten app routes and nothing else", () => {
+  it("knows the nine app routes and nothing else", () => {
     for (const p of ["/dashboard", "/dashboard/", "/connect", "/accounts/", "/agents", "/mandate", "/fund", "/statements", "/status", "/exit?x=1"]) expect(isAppPath(p), p).toBe(true);
     for (const p of ["/", "/changelog", "/roadmap/", "/contracts", "/dashboards", "/exit-without-website"]) expect(isAppPath(p), p).toBe(false);
   });
