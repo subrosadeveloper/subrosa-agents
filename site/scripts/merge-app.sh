@@ -7,8 +7,9 @@ here="$(cd "$(dirname "$0")/.." && pwd)"
 web="$here/../web"
 out="$here/out"
 [ -d "$out" ] || { echo "merge-app: run next build first (no out/)" >&2; exit 1; }
-# web/ pins Bun 1.4.4 (bun.lock); use the machine's Bun when it has one, else fetch that exact version through npm.
-if command -v bun >/dev/null 2>&1; then BUN=bun; else BUN="npx --yes bun@1.4.4"; fi
+# web/ pins Bun 1.4.4 (bun.lock is lockfile v2). Vercel's image ships Bun 1.3.14, which cannot read it (2026-11-30):
+# use the machine's Bun only when it is exactly 1.4.4, else fetch that exact version through npm.
+if [ "$(bun --version 2>/dev/null || true)" = "1.4.4" ]; then BUN=bun; else BUN="npx --yes bun@1.4.4"; fi
 ( cd "$web" && $BUN install --frozen-lockfile --ignore-scripts && $BUN run build )
 dist="$web/dist"
 cp "$dist/index.html" "$out/app.html"
