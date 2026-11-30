@@ -50,5 +50,16 @@ export const bindHyperCoreTypedData = (factory: Address, chainId: number, vault:
   message: { vault, hlAccount, registrar, nonce, deadline },
 });
 
+/** B:71/B:80: the owner names where venue margin for `venue` lands (bytes32(0) clears it); a relayer submits it, so the
+ *  owner needs no gas. Matches the factory's setVenueAccountBySig(vault, venue, account, deadline, sig),
+ *  SET_VENUE_ACCOUNT_TYPEHASH SetVenueAccount(address vault,address venue,bytes32 account,uint256 nonce,uint256 deadline),
+ *  on the owner nonce. Venue and account are both signed, so nobody else can redirect margin. */
+export const setVenueAccountTypedData = (factory: Address, chainId: number, vault: Address, venue: Address, account: Hex, nonce: bigint, deadline: bigint) => ({
+  domain: domain(factory, chainId),
+  types: { SetVenueAccount: [{ name: "vault", type: "address" }, { name: "venue", type: "address" }, { name: "account", type: "bytes32" }, { name: "nonce", type: "uint256" }, { name: "deadline", type: "uint256" }] },
+  primaryType: "SetVenueAccount" as const,
+  message: { vault, venue, account, nonce, deadline },
+});
+
 /** Elysium chain ids (live-checked 2026-11-27): mainnet 99901, testnet 99801. Gas is native HYPE. */
 export const ELYSIUM_CHAIN_ID = { mainnet: 99901, testnet: 99801 } as const;

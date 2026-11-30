@@ -8,7 +8,7 @@ import path from "node:path";
 import { spawnAnvil, type AnvilProc } from "../support/spawn-anvil";
 import { createPublicClient, createWalletClient, encodeAbiParameters, http, keccak256, toHex, type Address, type Hex, type LocalAccount } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { bindHyperCoreTypedData, openTypedData, revokeTypedData, withdrawTypedData, type Policy } from "../../../sdk/src/vault";
+import { bindHyperCoreTypedData, openTypedData, revokeTypedData, setVenueAccountTypedData, withdrawTypedData, type Policy } from "../../../sdk/src/vault";
 import { encryptKeystore } from "../../src/relayer/keystore";
 import { createRelayer, type RelayerConfig } from "../../src/relayer/service";
 import type { RegionConfig } from "../../src/region/index";
@@ -161,9 +161,9 @@ export function relayer(ch: Chain, s: Stack, over: Partial<RelayerConfig> = {}) 
  *  of other rules meet the value precondition. `postBare` skips it. */
 export async function post(r: { app: any }, body: any, headers: Record<string, string> = { "CF-IPCountry": "DE" }, env: any = PEER) {
   const st = stackOf.get(r);
-  if (st && (body?.kind === "open" || body?.kind === "bind")) {
+  if (st && (body?.kind === "open" || body?.kind === "bind" || body?.kind === "venueAccount")) {
     try {
-      const v = body.kind === "bind" ? (body.args.vault as Address) : await vaultOf(st.ch, st.s, body.args.owner, body.args.salt);
+      const v = body.kind !== "open" ? (body.args.vault as Address) : await vaultOf(st.ch, st.s, body.args.owner, body.args.salt);
       // Written straight into MockERC20's balanceOf slot (mapping at slot 3): no transaction, so tests that turn
       // automine off or race two posts see no extra tx and no deployer nonce clash.
       const key = keccak256(encodeAbiParameters([{ type: "address" }, { type: "uint256" }], [v, 3n]));
@@ -204,6 +204,11 @@ export async function signRevoke(o: LocalAccount, s: Stack, vault: Address, nonc
 export async function signBind(o: LocalAccount, s: Stack, vault: Address, hlAccount: Address, registrar: Address, nonce: bigint, dl: bigint) {
   const sig = await o.signTypedData(bindHyperCoreTypedData(s.factory, 31337, vault, hlAccount, registrar, nonce, dl) as any);
   return { kind: "bind", args: { vault, hlAccount, registrar, deadline: dl }, sig };
+}
+
+export async function signVenueAccount(o: LocalAccount, s: Stack, vault: Address, venue: Address, account: Hex, nonce: bigint, dl: bigint) {
+  const sig = await o.signTypedData(setVenueAccountTypedData(s.factory, 31337, vault, venue, account, nonce, dl) as any);
+  return { kind: "venueAccount", args: { vault, venue, account, deadline: dl }, sig };
 }
 
 /** Opens a vault for `o` directly (deployer pays) so exit tests start from a live vault. Returns the vault. */

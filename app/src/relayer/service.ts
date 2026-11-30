@@ -69,14 +69,14 @@ export interface RelayerConfig {
   autoStart?: boolean;
 }
 
-const GATED: ReadonlySet<Kind> = new Set<Kind>(["open", "bind"]);
+const GATED: ReadonlySet<Kind> = new Set<Kind>(["open", "bind", "venueAccount"]);
 // Most gas the relayer pays for one action (estimate x1.2). A listed token's transfer is far below the withdraw cap; a
 // token that burns gas is refused and left to the owner, who can always send the same signature themselves.
 // r2-relayer-L03: the caps bound the action's own execution gas. On an Arbitrum Orbit chain (Elysium) the gas
 // estimate also carries the chain's L1 data charge, which moves with L1 prices and is no measure of what the call runs;
 // it is read from the chain (NodeInterface) and left out of the cap check. The relayer's spending stays bounded by the
 // full estimate: that is the transaction's gas limit and what the hourly/daily pools and the allowance ceiling charge.
-export const GAS_CAPS: Record<Kind, bigint> = { open: 1_500_000n, withdraw: 300_000n, revoke: 150_000n, bind: 200_000n };
+export const GAS_CAPS: Record<Kind, bigint> = { open: 1_500_000n, withdraw: 300_000n, revoke: 150_000n, bind: 200_000n, venueAccount: 200_000n };
 /** When the chain's L1 share cannot be read, an EXIT may use this much on top of its cap (opens get nothing extra), so a
  *  failed read never refuses an exit for the L1 data charge alone. */
 export const L1_FALLBACK_GAS = 1_000_000n;
@@ -106,6 +106,7 @@ const VAULT_ABI = [
     { name: "maxTradeUsd6", type: "uint64" }, { name: "maxSlippageBps", type: "uint16" }] },
   { type: "function", name: "hyperCoreBinding", stateMutability: "view", inputs: [], outputs: [
     { name: "account", type: "address" }, { name: "registrar", type: "address" }] },
+  { type: "function", name: "venueAccount", stateMutability: "view", inputs: [{ type: "address" }], outputs: [{ type: "bytes32" }] },
 ] as const;
 export const RESIGN_MESSAGE = "sign again; your earlier action did not go through";
 export const DEFAULT_GUIDE = "app/scripts/exit/README.md"; // the public self-submit guide that ships in the repo (todo 18)
@@ -440,6 +441,16 @@ export function createRelayer(cfg: RelayerConfig) {
           return { code: "no_value", detail: "the vault already has this binding; nothing would change" };
       }
       if (!(await holdsValue(vault))) return { code: "not_relayed", detail: `the relayer binds only vaults that hold value: deposit to ${vault} first, or send this signature yourself` };
+    }
+    if (kind === "venueAccount") {
+      // B:80 relayed like bind: it must change something and the vault must hold value (the R2 rule), so an empty
+      // vault cannot have the relayer pay for venue-account writes over and over. The owner can always send it.
+      const vault = getAddress(a.vault);
+      if (full) {
+        const cur = (await pub.readContract({ address: vault, abi: VAULT_ABI, functionName: "venueAccount", args: [getAddress(a.venue)] })) as Hex;
+        if (cur.toLowerCase() === String(a.account).toLowerCase()) return { code: "no_value", detail: "the vault already has this venue account; nothing would change" };
+      }
+      if (!(await holdsValue(vault))) return { code: "not_relayed", detail: `the relayer sets venue accounts only for vaults that hold value: deposit to ${vault} first, or send this signature yourself` };
     }
     if (kind === "revoke") {
       c.vault = getAddress(a.vault); c.slot = "revoke";
