@@ -12,11 +12,13 @@ out="$here/out"
 if [ "$(bun --version 2>/dev/null || true)" = "1.4.4" ]; then BUN=bun; else BUN="npx --yes bun@1.4.4"; fi
 ( cd "$web" && $BUN install --frozen-lockfile --ignore-scripts && $BUN run build )
 dist="$web/dist"
+# Vercel's build image has no cmp (2026-11-30): compare bytes with node, which every build has.
+same() { node -e 'const f=require("fs");process.exit(f.readFileSync(process.argv[1]).equals(f.readFileSync(process.argv[2]))?0:1)' "$1" "$2"; }
 cp "$dist/index.html" "$out/app.html"
 ( cd "$dist" && find . -type f ! -name index.html ) | while read -r f; do
   dest="$out/${f#./}"
   if [ -e "$dest" ]; then
-    cmp -s "$dist/$f" "$dest" || { echo "merge-app: $f differs from the site's copy" >&2; exit 1; }
+    same "$dist/$f" "$dest" || { echo "merge-app: $f differs from the site's copy" >&2; exit 1; }
   else
     mkdir -p "$(dirname "$dest")"; cp "$dist/$f" "$dest"
   fi
