@@ -17,6 +17,11 @@
   ],
   "redirects": [
     {
+      "source": "/",
+      "destination": "https://subrosa-agents.com/dashboard/",
+      "permanent": true
+    },
+    {
       "source": "/:path*",
       "destination": "https://subrosa-agents.com/dashboard/",
       "permanent": true

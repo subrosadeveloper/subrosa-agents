@@ -41,6 +41,8 @@ def main():
     check(web.get("installCommand", "").startswith("bun install --frozen-lockfile"), "web: install uses Vercel's Bun with the frozen lockfile (npx is not on Vercel's Bun image: exit 127, 2026-11-28)")
     check(web.get("buildCommand", "") == "bun run build", "web: build runs bun run build")
     check(web.get("outputDirectory") == "dist", "web: output is dist")
+    check(any(r.get("source") == "/" and r.get("destination") == "https://subrosa-agents.com/dashboard/" and r.get("permanent")
+              for r in web.get("redirects", [])), "web: retired, the root / also redirects (/:path* misses it, 2026-11-29)")
     check(any(r.get("source") == "/:path*" and r.get("destination") == "https://subrosa-agents.com/dashboard/" and r.get("permanent")
               for r in web.get("redirects", [])) and not web.get("rewrites"),
           "web: retired, every path redirects to https://subrosa-agents.com/dashboard/ (owner 2026-11-29)")
