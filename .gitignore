@@ -57,3 +57,4 @@ __pycache__/
 !app/src/mandate/test/proposer.env.test.ts
 !app/test/usage/fixtures/*.log
 !site/.npmrc
+app/scripts/staging/out/

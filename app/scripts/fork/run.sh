@@ -6,6 +6,10 @@
 #                the fork stays up afterwards (pid in app/scripts/fork/out/anvil.pid; stop it with app/scripts/fork/down.sh)
 #     --again    reuse the running fork: revert to the snapshot taken right after deploy + listing, run every step again
 #     --stop     stop the fork (by its recorded pid) when the run ends
+#     --setup-only  fork, deploy and list, then stop before the exercise (app/scripts/staging/up.sh uses it)
+#   env SUBROSA_FORK_REAL_SAFE=1: the owner is a real Safe made on the fork by the real ProxyFactory from the 99901
+#     safeOwners and threshold (saltNonce 0), not an impersonated address; owner calls still go out as that address.
+#   env SUBROSA_FORK_REPORTER=<address>: the receipt book's reporter (staging gives the statements service's own).
 # Safety: anvil runs with --chain-id 31337 (signatures made here cannot be replayed on 99901); every send goes to that
 # local anvil only (need_fork); every sender is a fresh impersonated address or a throwaway key made for this run and
 # kept in shell variables only. Anvil's default accounts are never used (they carry sweepers on live chains).
@@ -14,11 +18,12 @@
 # HyperEVM deposit arrives; every step is a real transaction or an eth_call check.
 set -eu
 . "$(cd "$(dirname "$0")" && pwd -P)/lib.sh"
-AGAIN=0; STOP=0; REPORT_DIR="$FORK_OUT"
+AGAIN=0; STOP=0; SETUP_ONLY=0; REPORT_DIR="$FORK_OUT"
 while [ $# -gt 0 ]; do
   case "$1" in
     --again) AGAIN=1; shift ;;
     --stop) STOP=1; shift ;;
+    --setup-only) SETUP_ONLY=1; shift ;;
     --report-dir) REPORT_DIR="${2:-}"; shift 2 ;;
     -h|--help) sed -n '2,15p' "$0"; exit 0 ;;
     *) die "unknown option $1" ;;
@@ -63,7 +68,8 @@ setup() {
   step_check "fork up: chain 31337, 99901 state at block $FORK_BLOCK" \
     '[ "$("$CAST" codesize $USDC --rpc-url $RPC)" != 0 ] && [ "$(rd $USDC "decimals()(uint8)")" = 6 ] && [ "$("$CAST" codesize $POOL_MANAGER --rpc-url $RPC)" != 0 ] && [ "$("$CAST" codesize $MULTICALL3 --rpc-url $RPC)" != 0 ] && echo "USDC (6 decimals), PoolManager, Multicall3 have code; pid $(cat $PID_FILE), $RPC"'
 
-  SAFE="$(new_actor)"; DEP="$(new_actor)"; REPORTER="$(new_actor)"
+  SAFE="$(new_actor)"; DEP="$(new_actor)"; REPORTER="${SUBROSA_FORK_REPORTER:-$(new_actor)}"
+  if [ "${SUBROSA_FORK_REAL_SAFE:-0}" = 1 ]; then SAFE="$(real_safe "$DEP" 0)" || die "owner Safe: $SAFE"; impersonate "$SAFE"; fi
   OPS="$(new_actor)"; TREAS="$(new_actor)"; PERKS="$(new_actor)"
   BURN="$(jget "$CONTRACTS/script/config/99901.json" .payees.burn)" # the burn escrow Safe (D74), created by deploy.sh
   "$JQ" --arg s "$SAFE" --arg o "$OPS" --arg t "$TREAS" --arg p "$PERKS" --arg b "$BURN" \
@@ -108,6 +114,19 @@ setup() {
     for v in SAFE DEP REPORTER OPS TREAS PERKS BURN BOOK; do eval "echo $v=\$$v"; done; } > "$ENV_FILE"
 }
 D_SCRIPTS="$LIB_DIR"
+
+# real_safe <sender> <saltNonce>: a Safe 1.4.1 (L2 singleton) made by the chain's real ProxyFactory with the 99901
+# safeOwners, safeThreshold and fallback handler; prints its address once it has code. CREATE2: the sender does not matter.
+real_safe() {
+  local C="$CONTRACTS/script/config/99901.json" owners init addr
+  owners="[$("$JQ" -r '.safeOwners | join(",")' "$C")]"
+  init="$("$CAST" calldata 'setup(address[],uint256,address,bytes,address,address,uint256,address)' "$owners" "$(jget "$C" .safeThreshold)" "$ZERO" 0x "$(jget "$C" .safeFallbackHandler)" "$ZERO" 0 "$ZERO")"
+  addr="$("$CAST" call --from "$1" "$(jget "$C" .safeProxyFactory)" 'createProxyWithNonce(address,bytes,uint256)(address)' "$(jget "$C" .safeSingletonL2)" "$init" "$2" --rpc-url "$RPC")" || { echo "createProxyWithNonce call failed"; return 1; }
+  tx "$1" "$(jget "$C" .safeProxyFactory)" 'createProxyWithNonce(address,bytes,uint256)' "$(jget "$C" .safeSingletonL2)" "$init" "$2" || { echo "createProxyWithNonce: $LAST_ERR"; return 1; }
+  [ "$("$CAST" codesize "$addr" --rpc-url "$RPC")" != 0 ] || { echo "no code at $addr"; return 1; }
+  [ "$(rd "$addr" 'getThreshold()(uint256)')" = "$(jget "$C" .safeThreshold)" ] || { echo "threshold mismatch at $addr"; return 1; }
+  "$CAST" to-check-sum-address "$addr"
+}
 
 deploy_gas() { # total gas of the deploy broadcast (forge's receipts on the fork)
   local f="$CONTRACTS/broadcast/Deploy.s.sol/31337/run-latest.json" g t=0
@@ -469,6 +488,7 @@ if [ "$AGAIN" = 1 ]; then
 else
   setup
 fi
+if [ "$SETUP_ONLY" = 1 ]; then say ""; say "setup only: $PASS of $TOTAL passed; fork $RPC (env $ENV_FILE)"; [ "$PASS" = "$TOTAL" ]; exit $?; fi
 exercise
 report
 say ""
