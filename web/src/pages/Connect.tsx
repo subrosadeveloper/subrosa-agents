@@ -4,6 +4,9 @@ import { DERIVE_MESSAGE, brand } from "../sdk";
 import { useActions, errorText } from "../wiring/actions";
 import { WC_UNAVAILABLE, wcProjectId } from "../wiring/env";
 import { discoverWallets, type InstalledWallet, type WalletDiscovery } from "../wiring/eip6963";
+import { hasSavedPasskey, passkeySupported } from "../wiring/passkey";
+
+const NO_PRF = "This browser cannot keep your key with a passkey. Sign the message with your wallet: the same wallet re-derives everything on any device; nothing is stored server-side.";
 
 const NONE: InstalledWallet[] = [];
 
@@ -25,6 +28,9 @@ export function Connect({ state }: { state: AppState }) {
     <>
       <section className="gw-panel">
         <p>Connect a wallet, then sign one message. The wallet is only used to sign; nothing is sent and nothing costs gas.</p>
+        {act && state.accounts.length === 0 && hasSavedPasskey() && (
+          <p className="row"><button className="btn" onClick={run(async () => { const r = await act.unlockPasskey(); if (r !== "unlocked") throw new Error(NO_PRF); })}>Unlock with your passkey</button></p>
+        )}
         <p className="row">
           <button className="btn" aria-expanded={open} aria-controls="wallet-picker" onClick={() => { setMsg(null); setOpen((o) => !o); }}>Connect wallet</button>
         </p>
@@ -51,6 +57,7 @@ export function Connect({ state }: { state: AppState }) {
           </div>
         )}
         {act && state.wallet.connected && <p className="row"><button className="btn" onClick={run(() => act.derive())}>Sign the message</button><button className="btn secondary" onClick={() => act.lock()}>Lock</button></p>}
+        {act && state.accounts.length > 0 && <PasskeySave />}
         {msg && <p role="alert" className="err">{msg}</p>}
       </section>
       <section aria-labelledby="sig">
@@ -59,6 +66,21 @@ export function Connect({ state }: { state: AppState }) {
         <pre className="msg" aria-label="Message to sign">{DERIVE_MESSAGE(brand.name)}</pre>
         <p className="muted">If the text in your wallet differs from the text above, do not sign.</p>
       </section>
+    </>
+  );
+}
+
+/** Web app with passkeys (Overview W1): the derived root stays on this device, sealed under the passkey. */
+function PasskeySave() {
+  const act = useActions();
+  const [msg, setMsg] = useState("");
+  const [saved, setSaved] = useState(() => hasSavedPasskey());
+  if (!passkeySupported()) return null;
+  if (saved) return <p className="muted">A passkey on this device unlocks your accounts. Nothing is stored server-side.</p>;
+  return (
+    <>
+      <p className="row"><button className="btn secondary" onClick={() => { setMsg(""); act?.savePasskey().then((r) => { if (r === "saved") setSaved(true); else setMsg(NO_PRF); }, (e) => setMsg(errorText(e))); }}>Save with a passkey</button></p>
+      {msg && <p role="alert" className="err">{msg}</p>}
     </>
   );
 }
