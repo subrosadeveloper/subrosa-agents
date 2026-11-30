@@ -1,23 +1,26 @@
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import { siApple, siNvidia, siTesla, siGoogle, siMeta, siAmd } from "simple-icons";
 import { Icon } from "../components/Icon";
 import { Link } from "react-router-dom";
+import { useAccount, useCandles, useQuotes, useSparks, type Point, type Range } from "../markets-live";
 
+const price = (n: number) => n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const money = (n: number) => "$" + n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
-type Range = "Live · seconds" | "1 hour" | "1 day" | "1 week" | "1 month" | "1 year";
 const RANGES: Range[] = ["Live · seconds", "1 hour", "1 day", "1 week", "1 month", "1 year"];
 
-type Market = { symbol: string; name: string; units: number; mid: number; prev: number };
+type Market = { symbol: string; name: string };
 const MARKETS: Market[] = [
-  { symbol: "AAPL",  name: "Apple",   units: 6,  mid: 234.52, prev: 231.10 },
-  { symbol: "NVDA",  name: "NVIDIA",  units: 4,  mid: 182.18, prev: 184.44 },
-  { symbol: "TSLA",  name: "Tesla",   units: 3,  mid: 356.90, prev: 348.72 },
-  { symbol: "SP500", name: "S&P 500", units: 0,  mid: 6124.3, prev: 6098.8 },
-  { symbol: "GOOGL", name: "Alphabet",units: 0,  mid: 198.44, prev: 201.10 },
-  { symbol: "META",  name: "Meta",    units: 0,  mid: 712.33, prev: 705.14 },
-  { symbol: "AMD",   name: "AMD",     units: 0,  mid: 141.22, prev: 138.80 },
+  { symbol: "AAPL",  name: "Apple" },
+  { symbol: "NVDA",  name: "NVIDIA" },
+  { symbol: "TSLA",  name: "Tesla" },
+  { symbol: "SP500", name: "S&P 500" },
+  { symbol: "GOOGL", name: "Alphabet" },
+  { symbol: "META",  name: "Meta" },
+  { symbol: "AMD",   name: "AMD" },
 ];
+const SYMBOLS = MARKETS.map((m) => m.symbol);
+const NO_QUOTE = "No quote";
 
 const companyIcons: Record<string, { path: string } | undefined> = {
   AAPL: siApple, NVDA: siNvidia, TSLA: siTesla, GOOGL: siGoogle, META: siMeta, AMD: siAmd,
@@ -38,18 +41,8 @@ function CompanyLogo({ symbol, large = false }: { symbol: string; large?: boolea
   );
 }
 
-function pseudoSpark(seed: number): number[] {
-  const out: number[] = [];
-  let x = seed;
-  for (let i = 0; i < 24; i++) {
-    x = (x * 9301 + 49297) % 233280;
-    out.push(0.4 + (x / 233280) * 0.6);
-  }
-  return out;
-}
-
 function Spark({ points, negative = false }: { points: number[]; negative?: boolean }) {
-  if (!points.length) return <svg aria-hidden="true" />;
+  if (points.length < 2) return <svg aria-hidden="true" />;
   const w = 74, h = 32;
   const max = Math.max(...points), min = Math.min(...points);
   const range = max - min || 1;
@@ -62,24 +55,12 @@ function Spark({ points, negative = false }: { points: number[]; negative?: bool
   );
 }
 
-function PortfolioChart({ symbol, range }: { symbol: string; range: Range }) {
-  const data = useMemo(() => {
-    const seed = symbol.charCodeAt(0) + symbol.charCodeAt(symbol.length - 1) + RANGES.indexOf(range) * 11;
-    const pts: number[] = [];
-    let x = seed;
-    let y = 0.5;
-    for (let i = 0; i < 90; i++) {
-      x = (x * 9301 + 49297) % 233280;
-      y = Math.max(0.05, Math.min(0.95, y + ((x / 233280) - 0.5) * 0.06));
-      pts.push(y);
-    }
-    return pts;
-  }, [symbol, range]);
-
+function PortfolioChart({ symbol, range, points }: { symbol: string; range: Range; points: Point[] }) {
+  const data = points.map((p) => p.price);
   const w = 760, h = 300, pad = 8;
-  const max = Math.max(...data), min = Math.min(...data);
+  const max = data.length ? Math.max(...data) : 0, min = data.length ? Math.min(...data) : 0;
   const rangeY = max - min || 1;
-  const stepX = (w - pad * 2) / (data.length - 1);
+  const stepX = (w - pad * 2) / Math.max(1, data.length - 1);
   const pricePath = data
     .map((p, i) => `${i === 0 ? "M" : "L"} ${(pad + i * stepX).toFixed(1)} ${(pad + h - pad * 2 - ((p - min) / rangeY) * (h - pad * 2)).toFixed(1)}`)
     .join(" ");
@@ -96,9 +77,9 @@ function PortfolioChart({ symbol, range }: { symbol: string; range: Range }) {
   return (
     <div className="chart-wrap">
       <div className="chart-axis">
-        <span>{(max * 100).toFixed(0)}</span>
-        <span>{(((max + min) / 2) * 100).toFixed(0)}</span>
-        <span>{(min * 100).toFixed(0)}</span>
+        <span>{data.length ? price(max) : ""}</span>
+        <span>{data.length ? price((max + min) / 2) : ""}</span>
+        <span>{data.length ? price(min) : ""}</span>
       </div>
       <svg role="img" aria-label={symbol + " price chart, " + range} className="main-chart" viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none">
         <defs>
@@ -110,9 +91,9 @@ function PortfolioChart({ symbol, range }: { symbol: string; range: Range }) {
         {[0.25, 0.5, 0.75].map((f) => (
           <line key={f} x1={pad} y1={pad + f * (h - pad * 2)} x2={w - pad} y2={pad + f * (h - pad * 2)} stroke="#ffffff" strokeOpacity="0.04" strokeWidth="1" />
         ))}
-        <path d={areaPath} fill="url(#fillOrange)" />
-        <path d={pricePath} fill="none" stroke="#ff6900" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
-        <circle cx={pad + (data.length - 1) * stepX} cy={pad + h - pad * 2 - ((data[data.length - 1] - min) / rangeY) * (h - pad * 2)} r="4" fill="#ff6900" />
+        {data.length > 0 && <path d={areaPath} fill="url(#fillOrange)" />}
+        {data.length > 0 && <path d={pricePath} fill="none" stroke="#ff6900" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />}
+        {data.length > 0 && <circle cx={pad + (data.length - 1) * stepX} cy={pad + h - pad * 2 - ((data[data.length - 1] - min) / rangeY) * (h - pad * 2)} r="4" fill="#ff6900" />}
       </svg>
       <div className="chart-months">{labels[range].map((m) => <span key={m}>{m}</span>)}</div>
     </div>
@@ -128,15 +109,27 @@ export function Dashboard() {
     document.getElementById("market-chart")?.scrollIntoView({ block: "nearest" });
   }
 
-  const holdings = MARKETS.filter((x) => x.units > 0);
-  const invested = holdings.reduce((s, x) => s + x.units * x.mid, 0);
-  const available = 1600;
-  const total = invested + available;
+  const { quotes, status: quoteStatus, live } = useQuotes(SYMBOLS, symbol, range);
+  const history = useCandles(symbol, range);
+  const sparks = useSparks(SYMBOLS);
+  const account = useAccount(SYMBOLS);
+  const chartPoints = range === "Live · seconds" ? live : history.points;
+  const changeOf = (s: string): number | null => {
+    const q = quotes[s];
+    return q && q.prev ? (q.mid / q.prev - 1) * 100 : null;
+  };
+
+  const holdings = account.holdings
+    .map((h) => ({ ...h, ...MARKETS.find((m) => m.symbol === h.symbol)! }))
+    .sort((a, b) => b.value - a.value);
+  const invested = account.invested;
+  const available = account.available;
+  const total = account.total;
 
   const performance = MARKETS
-    .map((m) => ({ ...m, change: (m.mid / m.prev - 1) * 100 }))
-    .sort((a, b) => b.change - a.change);
-  const current = MARKETS.find((m) => m.symbol === symbol)!;
+    .map((m) => ({ ...m, change: changeOf(m.symbol) }))
+    .sort((a, b) => (b.change ?? -Infinity) - (a.change ?? -Infinity));
+  const current = quotes[symbol];
 
   return (
     <>
@@ -150,7 +143,7 @@ export function Dashboard() {
           <dl>
             <div><dt>Positions</dt><dd>{money(invested)}</dd></div>
             <div><dt>Available</dt><dd>{money(available)} <span>USDC</span></dd></div>
-            <div><dt>Agent</dt><dd>Active <span>●</span></dd></div>
+            <div><dt>Agent</dt><dd>{account.agentActive ? <>Active <span>●</span></> : "None"}</dd></div>
           </dl>
           <Link className="primary-agent" to="/agents">Manage agent <Icon name="arrow" size={16} /></Link>
         </aside>
@@ -169,10 +162,10 @@ export function Dashboard() {
             </div>
           </div>
           <div className="quote-line">
-            <b>{money(current.mid)}</b>
+            <b>{current ? money(current.mid) : quoteStatus === "loading" ? "Loading" : NO_QUOTE}</b>
             <span>Mid price · Portfolio snapshot</span>
           </div>
-          <PortfolioChart symbol={symbol} range={range} />
+          <PortfolioChart symbol={symbol} range={range} points={chartPoints} />
           <div className="chart-caption">trade[XYZ] on Hyperliquid · {range} · portfolio snapshot</div>
         </section>
 
@@ -187,16 +180,16 @@ export function Dashboard() {
           </div>
           <div className="asset-cards">
             {holdings.slice(0, 3).map((x) => {
-              const change = (x.mid / x.prev - 1) * 100;
+              const change = changeOf(x.symbol) ?? 0, known = changeOf(x.symbol) !== null, q = quotes[x.symbol];
               return (
                 <button className="asset-card" key={x.symbol} onClick={() => selectChart(x.symbol)}>
                   <div className="asset-card-top">
                     <CompanyLogo symbol={x.symbol} />
-                    <span className={`asset-pct ${change < 0 ? "negative" : ""}`}>{change > 0 ? "+" : ""}{change.toFixed(2)}%</span>
+                    <span className={`asset-pct ${change < 0 ? "negative" : ""}`}>{known ? `${change > 0 ? "+" : ""}${change.toFixed(2)}%` : ""}</span>
                   </div>
                   <div className="asset-card-body">
-                    <span className="asset-copy"><b>{x.symbol}</b><small>{money(x.mid)}</small></span>
-                    <span className="asset-card-spark"><Spark points={pseudoSpark(x.symbol.charCodeAt(0))} negative={change < 0} /></span>
+                    <span className="asset-copy"><b>{x.symbol}</b><small>{q ? money(q.mid) : NO_QUOTE}</small></span>
+                    <span className="asset-card-spark"><Spark points={sparks[x.symbol] ?? []} negative={change < 0} /></span>
                   </div>
                 </button>
               );
@@ -204,18 +197,18 @@ export function Dashboard() {
           </div>
           <div className="asset-rows" id="holdings" tabIndex={-1}>
             {holdings.map((x) => {
-              const change = (x.mid / x.prev - 1) * 100;
-              const value = x.units * x.mid;
+              const change = changeOf(x.symbol) ?? 0;
+              const value = x.value;
               return (
                 <button className="asset-row" key={x.symbol} onClick={() => selectChart(x.symbol)}>
                   <CompanyLogo symbol={x.symbol} large />
                   <span className="asset-name"><b>{x.name}</b><small>{x.symbol === "SP500" ? "Index perpetual" : "Stock perpetual"}</small></span>
                   <span className="row-symbol">{x.symbol}<small>trade[XYZ]</small></span>
                   <span className={`row-spark ${change < 0 ? "negative" : ""}`}>
-                    <Spark points={pseudoSpark(x.symbol.charCodeAt(1) || 65)} negative={change < 0} />
+                    <Spark points={sparks[x.symbol] ?? []} negative={change < 0} />
                   </span>
                   <span className="row-value">{money(value)}<small>Position value</small></span>
-                  <span className="row-value">{(value / invested * 100).toFixed(1)}%<small>Allocation</small></span>
+                  <span className="row-value">{(invested ? value / invested * 100 : 0).toFixed(1)}%<small>Allocation</small></span>
                 </button>
               );
             })}
@@ -235,7 +228,7 @@ export function Dashboard() {
                 aria-label={`View ${m.name} chart`}
               >
                 <span>{m.symbol}</span>
-                <b className={m.change < 0 ? "negative" : ""}>{m.change > 0 ? "+" : ""}{m.change.toFixed(2)}%</b>
+                <b className={m.change !== null && m.change < 0 ? "negative" : ""}>{m.change === null ? NO_QUOTE : `${m.change > 0 ? "+" : ""}${m.change.toFixed(2)}%`}</b>
               </button>
             ))}
           </div>
