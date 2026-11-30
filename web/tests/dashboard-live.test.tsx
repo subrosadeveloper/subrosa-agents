@@ -89,3 +89,14 @@ describe("portfolio view with venue answers", () => {
     expect(container.querySelector(".asset-row")?.textContent).toContain("100.0%");
   });
 });
+
+describe("vault USDC counts toward the balance", () => {
+  it("sums only USDC across the user's vaults", async () => {
+    const { vaultUsdc } = await import("../src/pages/Dashboard");
+    expect(vaultUsdc(undefined)).toBe(0);
+    expect(vaultUsdc({ accounts: [
+      { index: 0, label: "Account 1", master: "0x1", vault: "0x2", balances: [{ token: "USDC", amount: "12.5" }, { token: "PAXG", amount: "3" }] },
+      { index: 1, label: "Account 2", master: "0x3", vault: "0x4", balances: [{ token: "USDC", amount: "7.5" }] },
+    ] })).toBe(20);
+  });
+});

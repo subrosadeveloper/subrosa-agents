@@ -2,6 +2,7 @@ import { useState } from "react";
 import { siApple, siNvidia, siTesla, siGoogle, siMeta, siAmd } from "simple-icons";
 import { Icon } from "../components/Icon";
 import { Link } from "react-router-dom";
+import type { AppState } from "../types";
 import { useAccount, useCandles, useQuotes, useSparks, type Point, type Range } from "../markets-live";
 
 const price = (n: number) => n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -100,7 +101,13 @@ function PortfolioChart({ symbol, range, points }: { symbol: string; range: Rang
   );
 }
 
-export function Dashboard() {
+// USDC held in the user's own vaults (read on chain by wiring/live.tsx) counts toward Available and Total.
+export function vaultUsdc(state?: Pick<AppState, "accounts">): number {
+  return (state?.accounts ?? []).flatMap((a) => a.balances).filter((b) => b.token === "USDC")
+    .reduce((s, b) => s + (Number.isFinite(Number(b.amount)) ? Number(b.amount) : 0), 0);
+}
+
+export function Dashboard({ state }: { state?: AppState } = {}) {
   const [range, setRange] = useState<Range>("1 month");
   const [symbol, setSymbol] = useState<string>("AAPL");
 
@@ -123,8 +130,9 @@ export function Dashboard() {
     .map((h) => ({ ...h, ...MARKETS.find((m) => m.symbol === h.symbol)! }))
     .sort((a, b) => b.value - a.value);
   const invested = account.invested;
-  const available = account.available;
-  const total = account.total;
+  const inVaults = vaultUsdc(state);
+  const available = account.available + inVaults;
+  const total = account.total + inVaults;
 
   const performance = MARKETS
     .map((m) => ({ ...m, change: changeOf(m.symbol) }))

@@ -19,7 +19,7 @@ export function App({ state }: { state: AppState }) {
     <Routes>
       <Route element={<DashboardShell state={state} />}>
         <Route path="/" element={<Home />} />
-        <Route path="/dashboard" element={<Dashboard />} />
+        <Route path="/dashboard" element={<Dashboard state={state} />} />
         <Route path="/connect" element={<Connect state={state} />} />
         <Route path="/accounts" element={<Accounts state={state} />} />
         <Route path="/agents" element={<Agents state={state} />} />
