@@ -1,4 +1,5 @@
-// D67: the live wiring asks no region service; the app state has no region field.
+// The live refresh asks no region service and the app state has no region field: the region answer is asked only by
+// the agent setup and deposit pages (components/RegionCheck.tsx, spec B10 restored by D77).
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LiveProvider } from "../../src/wiring/live";

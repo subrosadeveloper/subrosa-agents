@@ -127,3 +127,30 @@ export function parseHlState(j: unknown): HlDexState {
   if (usdUnits(w) === null || usdUnits(av) === null) throw new Error("the venue answer could not be read");
   return { withdrawable: w as string, accountValue: av as string };
 }
+
+// Spec B§3: `revoke()` "also triggers an off-chain revoke of the HyperCore `approveAgent` approval". Hyperliquid has
+// no separate revoke action. Its docs (Nonces and API wallets, "API wallet pruning", read 2026-11-30): a named agent
+// "is deregistered ... when an ApproveAgent action is sent with a matching name". So the exit reads the account's
+// named agents (info `extraAgents`, fields name / address / validUntil per hyperliquid-python-sdk Info.extra_agents)
+// and, signed by the master, approves a throwaway address under each name. The throwaway is 20 random bytes: no key
+// exists for it, so nothing can ever sign as it.
+export interface HlAgent { name: string; address: Address; validUntil: number | null }
+
+/** The answer to info {type:"extraAgents"}. Throws on anything that is not a list of named agents. */
+export function parseExtraAgents(j: unknown): HlAgent[] {
+  if (!Array.isArray(j)) throw new Error("venue unreachable");
+  return j.map((a) => {
+    const o = a as { name?: unknown; address?: unknown; validUntil?: unknown };
+    if (typeof o?.name !== "string" || typeof o.address !== "string" || !/^0x[0-9a-fA-F]{40}$/.test(o.address)) throw new Error("venue unreachable");
+    return { name: agentBaseName(o.name), address: o.address as Address, validUntil: typeof o.validUntil === "number" && Number.isFinite(o.validUntil) ? o.validUntil : null };
+  });
+}
+
+/** The name part of an agent name, without a " valid_until <ms>" suffix. */
+export const agentBaseName = (n: string): string => n.replace(/\s*valid_until\s+\d+\s*$/, "").trim();
+
+/** 20 random bytes as an address: an approval target nobody holds a key for. */
+export function throwawayAddress(rand: (b: Uint8Array) => Uint8Array = (b) => crypto.getRandomValues(b)): Address {
+  const b = rand(new Uint8Array(20));
+  return `0x${Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("")}` as Address;
+}

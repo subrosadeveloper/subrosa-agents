@@ -1,5 +1,5 @@
 // One-click exit (R5, R6, R7). Order: (1) revokeBySig for every vault, (2) withdrawBySig of every token balance to the
-// address the user typed, (3) venue close and withdrawals signed by the master, (4) venue key revokes. Each step is
+// address the user typed, (3) venue close and withdrawals signed by the master, (4) the Hyperliquid agent key removal (spec B§3). Each step is
 // independent: a failure is reported and the next step still runs. Nothing here reads the enclave's
 // state, the statements API or the kill switch to decide anything; the exit needs the chain, the master keys, and
 // either the relayer or the user's own wallet. One best-effort call is left out when it could only be refused: the
@@ -8,8 +8,8 @@
 // (seats.ts) only words its refusal. Neither touches a withdrawal.
 import { isAddress, type Address, type Hex } from "viem";
 import { revokeTypedData, withdrawTypedData } from "../../../sdk/src/vault";
-import { withdraw3TypedData } from "../../../sdk/src/venues/hyperliquid";
-import { HL_DEX_NAME, HL_EXIT_DEXES, HL_SPOT_USDC_TOKEN, exitDexes, parseHlState, parsePerpDexs, parseSpot, sendAssetTypedData, usdClassTransferTypedData, usdUnits, type HlDexState, type SpotBalance } from "./exit-hl";
+import { approveAgent, withdraw3TypedData } from "../../../sdk/src/venues/hyperliquid";
+import { HL_DEX_NAME, HL_EXIT_DEXES, HL_SPOT_USDC_TOKEN, exitDexes, parseExtraAgents, parseHlState, parsePerpDexs, parseSpot, sendAssetTypedData, throwawayAddress, usdClassTransferTypedData, usdUnits, type HlAgent, type HlDexState, type SpotBalance } from "./exit-hl";
 import { ChainMismatch, contractsFor, tokensFor } from "./contracts";
 import { callData, ownerNonce, publicClient, tokenBalance, vaultAgent, vaultsOf } from "./factory";
 import { seatState, type SeatState } from "./seats";
@@ -50,6 +50,10 @@ export interface ExitDeps {
   hlSpot(master: Address): Promise<SpotBalance[]>;
   /** P-I-01: usdClassTransfer of spot USDC to perp, signed by the master (same account, toPerp only). */
   hlToPerp(m: Master, amountUsd: string): Promise<void>;
+  /** Spec B§3: the named Hyperliquid agents approved on the master. Throws when they cannot be read. */
+  hlAgents(master: Address): Promise<HlAgent[]>;
+  /** Spec B§3: deregisters the named agent: a master-signed approveAgent of a throwaway address under the same name. */
+  hlRevokeAgent(m: Master, name: string): Promise<void>;
   /** P-I-02: the native HYPE balance of a vault, in wei. Throws when it cannot be read. */
   vaultHype(chainId: number, vault: Address): Promise<bigint>;
   nowMs(): number;
@@ -84,6 +88,7 @@ const RECEIPT_TIMEOUT_MS = 180_000;
 export const RELAYER_CODE_CLASS: Readonly<Record<string, "step" | "own_step" | "relayer">> = {
   bad_sig: "step", expired: "step", nonce_used: "step", sim_revert: "step", bad_args: "step", resign_needed: "step",
   dust: "own_step", no_value: "own_step", not_relayed: "own_step", too_costly: "own_step", reverted: "own_step",
+  region: "own_step", // the region gate refuses opens only (never an exit route); classed here so it can never stall an exit
   busy: "relayer", rpc_down: "relayer", runway_empty: "relayer", rpc_error: "relayer", send_error: "relayer",
   not_found: "relayer", timeout: "relayer", unreachable: "relayer", error: "relayer",
 };
@@ -108,6 +113,9 @@ async function venueJson(url: string, init: RequestInit): Promise<{ ok: boolean;
   } catch { throw new Error("venue unreachable"); } finally { clearTimeout(t); }
 }
 const ZERO = "0x0000000000000000000000000000000000000000";
+/** Hyperliquid nonces must differ per signer: two removals in the same millisecond take the next one. */
+let lastHlNonce = 0;
+const hlNonce = () => (lastHlNonce = Math.max(Date.now(), lastHlNonce + 1));
 const short = (a: string) => `${a.slice(0, 6)}...${a.slice(-4)}`;
 /** wei -> "5" / "0.25" HYPE (18 decimals, trailing zeros dropped). */
 const hype = (w: bigint) => { const f = (w % 10n ** 18n).toString().padStart(18, "0").replace(/0+$/, ""); return `${w / 10n ** 18n}${f ? `.${f}` : ""}`; };
@@ -179,6 +187,21 @@ const defaults: ExitDeps = {
     const res = await venueJson(`${hlApi()}/exchange`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action, nonce: time, signature: { r: `0x${r}`, s: `0x${s}`, v } }), credentials: "omit" });
     const j = res.j as { status?: string };
     if (!res.ok || j.status !== "ok") throw new Error("the venue refused the move");
+  },
+  async hlAgents(master) {
+    const r = await venueJson(`${hlApi()}/info`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ type: "extraAgents", user: master }), credentials: "omit" });
+    if (!r.ok) throw new Error("venue unreachable");
+    return parseExtraAgents(r.j);
+  },
+  async hlRevokeAgent(m, name) {
+    const time = hlNonce();
+    // a short expiry on the throwaway: it has no key, and the approval lapses a day later in any case
+    const { action, typedData } = approveAgent({ agentAddress: throwawayAddress(), agentName: name, validUntilMs: time + 86_400_000, nonce: time, mainnet: hlMainnet() }, time);
+    const sig = await masterSigner(m).signTypedData(typedData as never);
+    const r = sig.slice(2, 66), s = sig.slice(66, 130), v = parseInt(sig.slice(130, 132), 16);
+    const res = await venueJson(`${hlApi()}/exchange`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action, nonce: time, signature: { r: `0x${r}`, s: `0x${s}`, v } }), credentials: "omit" });
+    const j = res.j as { status?: string };
+    if (!res.ok || j.status !== "ok") throw new Error("Hyperliquid refused the removal");
   },
   async vaultHype(_chainId, vault) { return publicClient().getBalance({ address: vault }); },
   nowMs: () => Date.now(),
@@ -309,9 +332,26 @@ export async function* exitAll(ms: Master[], opts: ExitOpts): AsyncGenerator<Exi
     yield* hlSteps(d, m, opts.destination);
   }
 
-  // (4) venue key revokes. No revoke call is recorded for either venue yet (docs/research/venues.md), so show the expiry.
-  for (const k of opts.keyExpiries ?? []) {
-    yield { id: `keyrevoke:${k.venue}`, group: "revoke", label: `${k.venue} agent key`, status: "skipped", detail: `Expires on ${new Date(k.expiresAtMs).toISOString().slice(0, 10)}. It cannot withdraw funds; remove it on the venue's own page if you want it gone sooner.` };
+  // (4) Spec B§3: the vault revoke "also triggers an off-chain revoke of the HyperCore approveAgent approval". Run
+  // after every withdrawal, so it never holds one up; a failure here is reported and nothing else depends on it.
+  const hlExpiry = (opts.keyExpiries ?? []).find((k) => /hyperliquid/i.test(k.venue))?.expiresAtMs;
+  const day = (ms: number | null | undefined) => (ms ? ` on ${new Date(ms).toISOString().slice(0, 10)}` : "");
+  const after = "Your withdrawal did not wait for this. Run the exit again to try once more.";
+  for (const m of ms) {
+    if (opts.signal?.aborted) return;
+    const acct = `(account ${m.index + 1})`, label = `Remove the Hyperliquid agent key ${acct}`;
+    let agents: HlAgent[];
+    try { agents = await d.hlAgents(m.address); } catch {
+      yield { id: `agentrevoke:${m.address}`, group: "revoke", label, status: "failed", detail: `Hyperliquid could not be read, so the agent key was not removed. It cannot withdraw funds, and it expires by itself${day(hlExpiry)}. ${after}` };
+      continue;
+    }
+    if (!agents.length) { yield { id: `agentrevoke:${m.address}`, group: "revoke", label, status: "skipped", detail: "No Hyperliquid agent key is approved on this account." }; continue; }
+    for (const a of agents) {
+      const id = `agentrevoke:${a.name}:${m.address}`;
+      yield { id, group: "revoke", label, status: "running" };
+      try { await d.hlRevokeAgent(m, a.name); yield { id, group: "revoke", label, status: "ok", detail: `Hyperliquid no longer accepts orders from key ${short(a.address)}.` }; }
+      catch { yield { id, group: "revoke", label, status: "failed", detail: `Hyperliquid did not take the removal. Key ${short(a.address)} cannot withdraw funds, and it expires by itself${day(a.validUntil ?? hlExpiry)}. ${after}` }; }
+    }
   }
 }
 

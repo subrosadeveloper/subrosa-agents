@@ -57,7 +57,7 @@ describe("R4 statements", () => {
     // flip the IV's last character to a different one (replacing it with a fixed "A" was a no-op when it already was "A")
     const items = bundle.items.map((i) => ({ ...i, sealed: { ...i.sealed, iv: i.sealed.iv.replace(/.$/, (c: string) => (c === "A" ? "B" : "A")) } }));
     const r = await loadStatements(m, 7, { chainId: 31337, bundle: { ...bundle, items } });
-    expect(r).toEqual({ statement: null, proofOk: false, day: "2026-11-10" });
+    expect(r).toMatchObject({ statement: null, proofOk: false, day: "2026-11-10" }); expect(r.file.statement).toBeNull();
   });
   it("contracts are read for the board address", () => { expect(contractsFor(31337).board).toMatch(/^0x/); });
 });

@@ -12,9 +12,10 @@ import { REQUEST_EPOCH_UNKNOWN, newcomerSignMessage, requestMacMessage } from ".
 import { currentMasters, masterSigner, requestMacFor, subscribeSession, type Master } from "./session";
 import { service } from "./env";
 import { noteSeat } from "./seats";
+import { REGION_REFUSAL, isRegionRefusal } from "./region";
 
 export class ApiError extends Error {
-  constructor(readonly status: number, readonly code: string, readonly body?: unknown) { super(`${code} (${status})`); }
+  constructor(readonly status: number, readonly code: string, readonly body?: unknown, text?: string) { super(text ?? `${code} (${status})`); }
 }
 
 export const sha256Hex = (s: string): `0x${string}` => `0x${bytesToHex(sha256(utf8ToBytes(s)))}`;
@@ -69,6 +70,8 @@ export async function enclaveCall<T>(m: Master, method: "GET" | "POST", path: st
     }
     // a seat route refused with no seat: remember it, so the page stops asking (seats.ts)
     if (res.status === 401 && !agents && j.error === "unauthorized") noteSeat(m, "none");
+    // spec B§10: the region gate's 403 {allowed:false} carries no code; say it plainly, never "error (403)"
+    if (isRegionRefusal(res.status, j)) throw new ApiError(403, "region", j, REGION_REFUSAL);
     // on the agents routes the venue's own code sits beside the error; everywhere else `error` is the code
     throw new ApiError(res.status, j.error ?? j.code ?? "error", j);
   }

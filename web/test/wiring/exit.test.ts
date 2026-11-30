@@ -15,7 +15,7 @@ describe("R5 exit.order", () => {
     const w = await world();
     const steps = finals(await collect(exitAll(w.ms, opts({ deps: w.deps(), keyExpiries: [{ venue: "Hyperliquid", expiresAtMs: 1_800_000_000_000 + 86_400_000 }] }))));
     const groupsInOrder = steps.map((s) => s.id.split(":")[0]);
-    expect(groupsInOrder).toEqual(["revoke", "revoke", "withdraw", "withdraw", "close", "hl", "close", "hl", "keyrevoke"]);
+    expect(groupsInOrder).toEqual(["revoke", "revoke", "withdraw", "withdraw", "close", "hl", "close", "hl", "agentrevoke", "agentrevoke"]);
     expect(w.log.filter((l) => l.startsWith("relay"))).toEqual(["relay:revoke", "relay:revoke", "relay:withdraw", "relay:withdraw"]);
     expect(steps.every((s) => s.status === "ok" || s.status === "skipped")).toBe(true);
   });

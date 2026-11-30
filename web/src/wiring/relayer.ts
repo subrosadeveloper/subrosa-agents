@@ -2,6 +2,7 @@
 // and resign_needed, which means an earlier action in the queue failed and this one was not sent.
 import type { Address, Hex } from "viem";
 import { service } from "./env";
+import { REGION_REFUSAL, isRegionRefusal } from "./region";
 
 export const RESIGN_MESSAGE = "sign again; your earlier action did not go through";
 
@@ -56,6 +57,7 @@ export async function relay(kind: RelayKind, args: unknown, sig: Hex, opts: { ti
     return { ok: false, code: "unreachable", message: "The relayer is not reachable.", selfSubmit: true };
   }
   if (res.ok) return { ok: true, id: j.id, state: j.state, txHash: j.txHash, selfSubmit: j.hint === "self-submit" };
+  if (isRegionRefusal(res.status, j)) return { ok: false, code: "region", message: REGION_REFUSAL, selfSubmit: false }; // spec B§10, open only
   return { ok: false, code: j.code ?? "error", message: describeCode(j.code), selfSubmit: j.hint === "self-submit" || res.status >= 500 };
 }
 

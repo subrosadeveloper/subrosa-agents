@@ -1,4 +1,5 @@
-// D67: no country is blocked. No page shows a region notice, and the new-risk actions are not disabled by one.
+// D77 restored the region gate (spec B10; test/wiring/region.test.tsx). With no region service in the build (these
+// mocks), no page shows a region notice and the new-risk actions are not disabled by one.
 import { describe, it, expect } from "vitest";
 import { cleanup, screen } from "@testing-library/react";
 import { mocks, renderAt } from "./util";

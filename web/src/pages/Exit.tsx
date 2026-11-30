@@ -4,8 +4,8 @@ import { useActions, errorText } from "../wiring/actions";
 import type { ExitStep } from "../wiring/exit";
 import { LINKAGE_WARNING } from "../wiring/exit";
 
-// The no-website guide is todo 18. Until it is published this points at the guide's planned path.
-export const EXIT_GUIDE_URL = "/exit-without-website";
+// The no-website guide: a static site page (site/src/app/exit-without-website), served when this app is down.
+export const EXIT_GUIDE_URL = "/exit-without-website/";
 
 const GROUPS: [string, string][] = [["vault", "Vault withdrawals"], ["venue", "Venue withdrawals"], ["revoke", "Key revokes"]];
 

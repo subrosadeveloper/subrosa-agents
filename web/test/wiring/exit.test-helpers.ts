@@ -32,6 +32,8 @@ export async function world(chainId = 31337) {
     hlCollateral: async () => 0,
     hlSpot: async () => [],
     hlToPerp: async () => { log.push("hltoperp"); },
+    hlAgents: async () => [],
+    hlRevokeAgent: async () => { log.push("hlrevoke"); },
     vaultHype: async () => 0n,
     nowMs: () => 1_800_000_000_000,
     ...over,

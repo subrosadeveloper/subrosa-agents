@@ -11,6 +11,7 @@ import { Statements } from "./pages/Statements";
 import { Exit } from "./pages/Exit";
 import { Status } from "./pages/Status";
 import { Dashboard } from "./pages/Dashboard";
+import { RegionCheck } from "./components/RegionCheck";
 
 export const ROUTES = ["/", "/dashboard", "/connect", "/accounts", "/agents", "/mandate", "/fund", "/statements", "/exit", "/status"] as const;
 
@@ -21,10 +22,12 @@ export function App({ state }: { state: AppState }) {
         <Route path="/" element={<Home />} />
         <Route path="/dashboard" element={<Dashboard state={state} />} />
         <Route path="/connect" element={<Connect state={state} />} />
-        <Route path="/accounts" element={<Accounts state={state} />} />
-        <Route path="/agents" element={<Agents state={state} />} />
-        <Route path="/mandate" element={<Mandate state={state} />} />
-        <Route path="/fund" element={<Fund state={state} />} />
+        <Route element={<RegionCheck />}>
+          <Route path="/accounts" element={<Accounts state={state} />} />
+          <Route path="/agents" element={<Agents state={state} />} />
+          <Route path="/mandate" element={<Mandate state={state} />} />
+          <Route path="/fund" element={<Fund state={state} />} />
+        </Route>
         <Route path="/statements" element={<Statements state={state} />} />
         <Route path="/exit" element={<Exit state={state} />} />
         <Route path="/status" element={<Status state={state} />} />
