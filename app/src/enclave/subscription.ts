@@ -1,6 +1,7 @@
 // Plan limits where strategy accounts and mandates are opened (Overview §7, Backend §9). The enclave already holds
 // every master's keys, so grouping a user's masters under their subscription tag here links nothing new; the tag is
 // never posted next to a master. Exits never come here: closes, revokes and withdrawals read no plan.
+import { getAddress, parseAbiItem, toEventSelector, type Address, type Hex, type PublicClient } from "viem";
 import { activePlan, accountAllowed, mandateAllowed, type Payment, type PlanSpec } from "../../../sdk/src/subscription";
 
 /** The user's subscription for a master: its tag and the `Paid` events (with payer) for that tag. Null = none known. */
@@ -25,5 +26,32 @@ export function planGate(plans: readonly PlanSpec[], templates: readonly string[
       }
       return null;
     },
+  };
+}
+
+// ---- the Paid-event half of the ClaimReader (Backend §9: SubscriptionRouter on Elysium) ----
+// Paid(bytes32 indexed accountTag, uint8 planId, uint8 periods, uint64 paidUntil, uint256 amount). The payer is not in
+// the event: pay() moves USDC with transferFrom(msg.sender, ...), so the payer is the `from` of the USDC Transfer logs
+// the same call wrote just before Paid. Any RPC failure or a Paid without its Transfer throws; planGate turns a throw
+// into "no_plan", so openings fail closed and nothing else (exits never read a plan) is touched.
+
+const PAID = parseAbiItem("event Paid(bytes32 indexed accountTag, uint8 planId, uint8 periods, uint64 paidUntil, uint256 amount)");
+const TRANSFER_TOPIC = toEventSelector("Transfer(address,address,uint256)");
+
+/** Every `Paid` for `tag` on the router, each with the wallet that paid it. */
+export function routerPayments(pub: Pick<PublicClient, "getLogs" | "getTransactionReceipt">, router: Address, usdc: Address, fromBlock = 0n) {
+  const r = getAddress(router), u = getAddress(usdc);
+  return async (tag: Hex): Promise<Payment[]> => {
+    const logs = await pub.getLogs({ address: r, event: PAID, args: { accountTag: tag }, fromBlock, toBlock: "latest" });
+    const out: Payment[] = [];
+    for (const l of logs) {
+      if (l.removed || l.transactionHash === null || l.logIndex === null) throw new Error("pending Paid log");
+      const rc = await pub.getTransactionReceipt({ hash: l.transactionHash });
+      const t = rc.logs.filter((x) => getAddress(x.address) === u && x.topics[0] === TRANSFER_TOPIC && x.logIndex !== null && x.logIndex < l.logIndex!).pop();
+      if (!t || !t.topics[1]) throw new Error("Paid without its USDC transfer");
+      const payer = getAddress(`0x${t.topics[1].slice(26)}`);
+      out.push({ planId: Number(l.args.planId), paidUntil: Number(l.args.paidUntil), payer });
+    }
+    return out;
   };
 }
