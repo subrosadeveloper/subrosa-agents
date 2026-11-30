@@ -1,6 +1,6 @@
 // Pure mapping from the services' and the chain's answers to the page state (todo 29). No I/O here, so every rule is
 // testable without a wallet, a chain or a service.
-import type { ServiceState, Statement, VenueKey } from "../types";
+import type { Position, ServiceState, Statement, VenueKey } from "../types";
 
 export interface StatusKey { venue: string; state: "pending" | "active" | "expired"; validUntilMs: number | null; expiresSoon: boolean }
 
@@ -53,4 +53,23 @@ export function statementRows(latest: number, checked: Record<number, CheckedSta
     out.push({ epoch: e, period: c ? c.day : "not read yet", proof: c ? (c.proofOk ? "verified" : "failed") : "pending", encrypted: true });
   }
   return out;
+}
+
+/** The enclave status `positions`: signed USD notional per market across the account's venues (a short is negative).
+ *  Zero entries are closed positions and are not listed. */
+export function positionsFromStatus(p: Record<string, number> | undefined): Position[] {
+  const out: Position[] = [];
+  for (const [market, usd] of Object.entries(p ?? {})) {
+    if (typeof usd !== "number" || !Number.isFinite(usd) || usd === 0) continue;
+    const n = Math.abs(usd).toLocaleString("en-US", { maximumFractionDigits: 2 });
+    out.push({ market, side: usd < 0 ? "short" : "long", notional: `${n} USDC`, venue: "Hyperliquid" });
+  }
+  return out;
+}
+
+/** The enclave status `nextRunAt` (ms) as a UTC time, or null when nothing is scheduled. */
+export function nextRunText(atMs: number | null | undefined): string | null {
+  if (typeof atMs !== "number" || !Number.isFinite(atMs) || atMs <= 0) return null;
+  const iso = new Date(atMs).toISOString();
+  return `${iso.slice(0, 10)} ${iso.slice(11, 16)} UTC`;
 }

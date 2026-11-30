@@ -23,9 +23,7 @@ describe("R5 limits form", () => {
     fireEvent.change(screen.getByLabelText(/Per order/), { target: { value: "5" } });
     expect(screen.getByText(/minimum is 10/)).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText(/Per order/), { target: { value: "100" } });
-    fireEvent.change(screen.getByLabelText(/Gross exposure/), { target: { value: "30000" } });
-    expect(save).toBeDisabled();
-    fireEvent.change(screen.getByLabelText(/Gross exposure/), { target: { value: "25000" } });
+    fireEvent.change(screen.getByLabelText(/Daily limit/), { target: { value: "10000" } });
     expect(save).toBeEnabled();
   });
   it("template bounds mirror the parser", () => {

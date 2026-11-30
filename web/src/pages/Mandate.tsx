@@ -1,10 +1,11 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { hlMainnet } from "../wiring/env";
 import { PERP_VENUES, VENUE_LABEL, indexMarkets, marketLabel, refusal, stockMarkets, type Network, type PerpVenue } from "../markets";
 import type { AppState } from "../types";
 import { brand } from "../sdk";
 import { useActions, errorText } from "../wiring/actions";
-import { BOUNDS, MAX_GROSS_USD, MAX_ORDER_USD, MIN_ORDER_USD, checkLimit, checkRange } from "../limits";
+import { BOUNDS, MAX_DAY_USD, MAX_GROSS_USD, MAX_ORDER_USD, MIN_ORDER_USD, checkDay, checkLimit, checkRange } from "../limits";
+import { AccountPick } from "./Accounts";
 
 function Field({ id, label, value, set, hint, error }: { id: string; label: string; value: string; set: (v: string) => void; hint: string; error: string | null }) {
   return (
@@ -33,14 +34,17 @@ export function Mandate({ state }: { state: AppState }) {
   const act = useActions();
   const [msg, setMsg] = useState<string | null>(null);
   const save = (t: "weekend-hedge" | "protect" | "quiet-dip", params: unknown) => () => { setMsg(null); act?.saveMandate(t, params).then(() => setMsg("Saved.")).catch((x) => setMsg(errorText(x))); };
-  const [order, setOrder] = useState(String(state.mandate?.perOrderUsd ?? 500));
-  const [gross, setGross] = useState(String(state.mandate?.grossUsd ?? 5000));
+  const [order, setOrder] = useState(String(state.limits?.perOrderUsd ?? state.mandate?.perOrderUsd ?? 500));
+  const [day, setDay] = useState(String(state.limits?.dayUsd ?? state.mandate?.dayUsd ?? 5000));
+  // the limits shown follow the selected account: what this browser saved for it
+  const savedOrder = state.limits?.perOrderUsd, savedDay = state.limits?.dayUsd;
+  useEffect(() => { if (savedOrder !== undefined && savedDay !== undefined) { setOrder(String(savedOrder)); setDay(String(savedDay)); } }, [state.selected, savedOrder, savedDay]);
   const [hedge, setHedge] = useState("0.5");
   const [drop, setDrop] = useState("10");
   const [dip, setDip] = useState("8");
   const [weekly, setWeekly] = useState("500");
   const e = {
-    order: checkLimit("order", order), gross: checkLimit("gross", gross),
+    order: checkLimit("order", order), day: checkDay(day, order),
     hedge: checkRange(hedge, BOUNDS.hedgeRatio), drop: checkRange(drop, BOUNDS.dropPct), dip: checkRange(dip, BOUNDS.dipPct),
     weekly: checkLimit("gross", weekly),
   };
@@ -55,8 +59,10 @@ export function Mandate({ state }: { state: AppState }) {
   const dipRefusal = refusal(network, dipVenue, dipStock);
   const protectRefusal = PERP_VENUES.some((v) => refusal(network, v, protectStock) === null) ? null : `${protectStock} is not listed on any venue here.`;
   const [weekend, protect, quiet] = brand.templates;
+  const p = brand.policy;
   return (
     <>
+      <AccountPick state={state} />
       <p className="gw-intro">Pick a template and set its numbers. The agent can only act inside the limits below, and the limits are checked again before every order.</p>
       <section className="card" aria-labelledby="t1">
         <h2 id="t1">{weekend.title}</h2><p>{weekend.mandate}</p>
@@ -86,8 +92,14 @@ export function Mandate({ state }: { state: AppState }) {
       <section className="card" aria-labelledby="lim">
         <h2 id="lim">Limits</h2>
         <Field id="order" label="Per order (USDC)" value={order} set={setOrder} hint={`From ${MIN_ORDER_USD} to ${MAX_ORDER_USD.toLocaleString("en-US")}`} error={e.order} />
-        <Field id="gross" label="Gross exposure (USDC)" value={gross} set={setGross} hint={`From ${MIN_ORDER_USD} to ${MAX_GROSS_USD.toLocaleString("en-US")}`} error={e.gross} />
-        <button className="btn" disabled={Object.values(e).some(Boolean)} onClick={() => { setMsg(null); act?.saveLimits(Number(order), Number(gross)).then(() => setMsg(state.accounts.some((a) => a.opened !== false) ? "Saved. A vault that is already open keeps the limits it opened with." : "Saved. These limits go into your vault when it opens.")).catch((x) => setMsg(errorText(x))); }}>Save mandate</button>
+        <Field id="day" label="Daily limit (USDC)" value={day} set={setDay} hint={`From ${MIN_ORDER_USD} to ${MAX_DAY_USD.toLocaleString("en-US")}`} error={e.day} />
+        <dl>
+          <dt>Maximum leverage</dt><dd>{p.regimes.rth.maxLeverage}×</dd>
+          <dt>Liquidation buffer</dt><dd>{p.minLiqBufferPct * 100}%</dd>
+          <dt>Drawdown stop</dt><dd>{p.drawdownKillPct * 100}%</dd>
+        </dl>
+        <p className="muted">Maximum leverage {p.regimes.rth.maxLeverage}×, liquidation buffer {p.minLiqBufferPct * 100}%, drawdown stop {p.drawdownKillPct * 100}% and gross exposure {MAX_GROSS_USD.toLocaleString("en-US")} USDC are enforced by the policy gate for every account.</p>
+        <button className="btn" disabled={Object.values(e).some(Boolean)} onClick={() => { setMsg(null); act?.saveLimits(Number(order), Number(day)).then(() => setMsg(state.accounts.some((a) => a.opened !== false) ? "Saved. A vault that is already open keeps the limits it opened with." : "Saved. These limits go into your vault when it opens.")).catch((x) => setMsg(errorText(x))); }}>Save mandate</button>
       </section>
     </>
   );

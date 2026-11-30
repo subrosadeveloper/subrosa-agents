@@ -11,15 +11,20 @@ import { contractsFor, tokensFor } from "./contracts";
 import { service, wcProjectId } from "./env";
 import { exitAll } from "./exit";
 import { vaultBalances, vaultsOf } from "./factory";
-import { clear, currentMasters, derive, sessionVersion, subscribeSession } from "./session";
-import { keysFromStatus, serviceStateOf, SERVICE_COPY, statementRows, type CheckedStatement, type StatusKey } from "./live-map";
+import { clear, currentMasters, derive, sessionVersion, subscribeSession, type Master } from "./session";
+import { keysFromStatus, nextRunText, positionsFromStatus, serviceStateOf, SERVICE_COPY, statementRows, type CheckedStatement, type StatusKey } from "./live-map";
 import { loadStatements } from "./statements";
-import { shouldAskStatus } from "./seats";
-import { ACCOUNT_SALT, openPolicy, openVault, predictedVault } from "./vault";
+import { accountNote, addedAccounts, noteAccount, setAddedAccounts, shouldAskStatus } from "./seats";
+import { ACCOUNT_SALT, bindHyperCore, isBound, openPolicy, openVault, predictedVault, setVenueAccount } from "./vault";
 import { savePasskey, unlockPasskey } from "./passkey";
-import { paidUntil, payPlan } from "./subscription";
+import { paidUntil, payPlan, planAccounts } from "./subscription";
+import { brand } from "../sdk";
 import { getWallet, injectedWallet, setWallet, subscribeWallet } from "./wallet";
 import { useSyncExternalStore } from "react";
+
+/** The vault limits used when none were saved for an account (the form's starting values). */
+export const DEFAULT_LIMITS = { perOrderUsd: 500, dayUsd: 5000 };
+const LOCKED = "Sign the message on the Connect page before this.";
 
 const EMPTY: AppState = { nowMs: Date.now(), wallet: { connected: false }, relayer: "up", killSwitch: false, accounts: [], keys: [], statements: [], positions: [], mandate: null, nextRun: null, exitSteps: [] };
 
@@ -35,7 +40,18 @@ export function LiveProvider({ children, render }: { children?: ReactNode; rende
   const chainRef = useRef<number | null>(null);
   const bundles = useRef(new Map<number, true>());
   const checked = useRef<Record<number, CheckedStatement>>({});
-  const limits = useRef({ perOrderUsd: 500, grossUsd: 5000 });
+  const [selected, setSelected] = useState(0);
+  const selRef = useRef(0);
+  const accountsRef = useRef<Account[]>([]);
+  /** The vault of account i as the chain has it (opened), else its fixed address. */
+  const vaultOfAccount = (i: number, chainId: number, m: Master): Address => (accountsRef.current.find((a) => a.index === i)?.vault as Address | undefined) ?? predictedVault(chainId, m.address);
+  selRef.current = selected;
+  /** The master the pages act on: the selected account, else account 1. */
+  const pick = (i: number = selRef.current): Master => {
+    const ms = currentMasters(), m = ms[i] ?? ms[0];
+    if (!m) throw new Error(LOCKED);
+    return m;
+  };
 
   const refresh = useCallback(async () => {
     const wallet = getWallet(), masters = currentMasters();
@@ -50,39 +66,58 @@ export function LiveProvider({ children, render }: { children?: ReactNode; rende
       relayerUrl ? getJson<{ ok: boolean }>(`${relayerUrl}/v1/health`) : null,
       statementsUrl ? getJson<{ epoch: number }>(`${statementsUrl}/v1/epochs/latest`) : null,
     ]);
-    next.relayer = relayerUrl && !health ? "down" : "up";
+    // an unset relayer URL is not a running relayer: Status says "Not configured" and the exit sends things itself
+    next.relayer = relayerUrl && health ? "up" : "down";
+    if (!relayerUrl) next.relayerUnset = true;
     if (latest?.epoch) {
       next.statements = statementRows(latest.epoch, checked.current);
     }
     if (masters.length && chainId !== null) {
+      try { next.planAccounts = await planAccounts(chainId); } catch { /* no router or no answer: treated as 1 account */ }
+      // Accounts shown: the ones the user added on this device (up to the plan's count), plus any that has a vault.
+      // An account with a vault is never hidden, whatever the plan says.
+      const shown = Math.min(masters.length, Math.max(1, Math.min(addedAccounts(), next.planAccounts || 1)));
       try {
-        const c = contractsFor(chainId), toks = tokensFor(chainId);
+        contractsFor(chainId);
+        const toks = tokensFor(chainId);
         const accounts: Account[] = [];
         for (const m of masters) {
           const vs = await vaultsOf(chainId, m.address);
-          // todo 29 gap 2: account 1 with no vault yet shows the address to fund (fixed before the vault exists)
-          if (!vs.length && (m.index !== 0 || accounts.length)) continue;
+          // todo 29 gap 2: an added account with no vault yet shows the address to fund (fixed before the vault exists)
+          if (!vs.length && m.index >= shown) continue;
           const vault = vs[0] ?? predictedVault(chainId, m.address);
           const balances = await vaultBalances(vault, toks);
-          accounts.push({ index: m.index, label: `Account ${m.index + 1}`, master: m.address, vault, opened: vs.length > 0, balances: balances.filter((b) => b.amount !== "0" && b.amount !== "0.0") });
+          const bound = vs.length ? await isBound(vault, m.address).catch(() => undefined) : undefined;
+          accounts.push({ index: m.index, label: `Account ${m.index + 1}`, master: m.address, vault, opened: vs.length > 0, balances: balances.filter((b) => b.amount !== "0" && b.amount !== "0.0"), ...(bound === undefined ? {} : { bound }) });
         }
         next.accounts = accounts;
-        void c;
+        accountsRef.current = accounts;
       } catch { /* chain unreadable: accounts stay empty, Exit still works */ }
-      // enclave status for the first account that has one; unreachable means no key list, nothing else
+      const sel = next.accounts.some((a) => a.index === selRef.current) ? selRef.current : (next.accounts[0]?.index ?? 0);
+      next.selected = sel;
+      const note = masters[sel] ? accountNote(masters[sel]) : {};
+      if (note.perOrderUsd && note.dayUsd) next.limits = { perOrderUsd: note.perOrderUsd, dayUsd: note.dayUsd };
+      // enclave status per account: keys for every account; the brake, mandate, positions and next run of the selected one
       const keys: VenueKey[] = [];
       for (const a of next.accounts) {
         const m = masters[a.index];
         if (!shouldAskStatus(m)) continue; // the enclave already said this account has no seat (seats.ts)
         try {
-          const s = await enclaveCall<{ killed: boolean; mandateHash: string | null; nextRunAt: number | null; keys?: StatusKey[] }>(m, "GET", `/v1/masters/${m.address.toLowerCase()}/status`);
-          next.killSwitch ||= s.killed;
-          if (s.mandateHash) next.mandate = { template: "Saved", summary: "A mandate is set.", perOrderUsd: limits.current.perOrderUsd, grossUsd: limits.current.grossUsd };
+          const s = await enclaveCall<{ killed: boolean; mandateHash: string | null; nextRunAt: number | null; positions?: Record<string, number>; keys?: StatusKey[] }>(m, "GET", `/v1/masters/${m.address.toLowerCase()}/status`);
           keys.push(...keysFromStatus(a.index, s.keys));
-          if (a.index === 0 || next.service === undefined) next.service = "seat";
+          if (a.index !== sel) continue;
+          next.service = "seat";
+          next.killSwitch = s.killed;
+          next.positions = positionsFromStatus(s.positions);
+          if (s.mandateHash) {
+            // the enclave keeps only the hash: the template is named when it matches the one this browser saved
+            const t = note.mandateHash === s.mandateHash ? brand.templates.find((x) => x.id === note.template) : undefined;
+            next.mandate = { template: t ? t.title : "Saved", summary: t ? t.mandate : "A mandate is set.", ...(next.limits ?? {}) };
+            next.nextRun = nextRunText(s.nextRunAt);
+          }
         } catch (e) {
           // no seat is an answer (401), not an outage
-          if (a.index === 0 || next.service === undefined) next.service = e instanceof ApiError ? serviceStateOf(e.status, e.code) : "down";
+          if (a.index === sel) next.service = e instanceof ApiError ? serviceStateOf(e.status, e.code) : "down";
         }
       }
       next.keys = keys;
@@ -116,7 +151,7 @@ export function LiveProvider({ children, render }: { children?: ReactNode; rende
     },
     async approve(venue, i) {
       const m = currentMasters()[i];
-      if (!m) throw new Error("Sign the message on the Connect page before this.");
+      if (!m) throw new Error(LOCKED);
       try { if (venue !== "hl") throw new Error("Only Hyperliquid keys can be approved."); await approveHl(m); }
       catch (e) {
         // a refusal for capacity is a state of the service, said in plain words on the page
@@ -127,27 +162,61 @@ export function LiveProvider({ children, render }: { children?: ReactNode; rende
       }
       setTick((n) => n + 1);
     },
-    async saveLimits(perOrderUsd, grossUsd) {
-      limits.current = { perOrderUsd, grossUsd };
-      setState((s) => (s.mandate ? { ...s, mandate: { ...s.mandate, perOrderUsd, grossUsd } } : s));
+    async saveLimits(perOrderUsd, dayUsd) {
+      noteAccount(pick(), { perOrderUsd, dayUsd });
+      setState((s) => ({ ...s, limits: { perOrderUsd, dayUsd }, mandate: s.mandate ? { ...s.mandate, perOrderUsd, dayUsd } : s.mandate }));
+    },
+    async brake(on) {
+      // the user's own reduce-only brake (enclave route "reduce-only"); closing and reducing stay open either way
+      const m = pick();
+      await enclaveCall(m, "POST", `/v1/masters/${m.address.toLowerCase()}/reduce-only`, { on });
+      setTick((n) => n + 1);
+    },
+    selectAccount(i) {
+      if (!currentMasters()[i]) return;
+      if (i !== selRef.current) checked.current = {}; // statements are per account
+      selRef.current = i;
+      setSelected(i);
+      setTick((n) => n + 1);
+    },
+    addAccount() {
+      setAddedAccounts(Math.min(currentMasters().length, addedAccounts() + 1));
+      setTick((n) => n + 1);
     },
     async openVault(i, selfSubmit) {
       const m = currentMasters()[i];
-      if (!m) throw new Error("Sign the message on the Connect page before this.");
+      if (!m) throw new Error(LOCKED);
       const chainId = chainRef.current ?? (await getWallet()?.chainId());
       if (chainId === undefined) throw new Error("Connect a wallet before this.");
-      await openVault(m, ACCOUNT_SALT, openPolicy(limits.current), { chainId, selfSubmit });
+      const n = accountNote(m);
+      await openVault(m, ACCOUNT_SALT, openPolicy(n.perOrderUsd && n.dayUsd ? { perOrderUsd: n.perOrderUsd, dayUsd: n.dayUsd } : DEFAULT_LIMITS), { chainId, selfSubmit });
+      setTick((n) => n + 1);
+    },
+    async bindHyperCore(i, selfSubmit) {
+      const m = currentMasters()[i];
+      if (!m) throw new Error(LOCKED);
+      const chainId = chainRef.current ?? (await getWallet()?.chainId());
+      if (chainId === undefined) throw new Error("Connect a wallet before this.");
+      await bindHyperCore(m, vaultOfAccount(i, chainId, m), { chainId, selfSubmit });
+      setTick((n) => n + 1);
+    },
+    async setVenueAccount(i, selfSubmit) {
+      const m = currentMasters()[i];
+      if (!m) throw new Error(LOCKED);
+      const chainId = chainRef.current ?? (await getWallet()?.chainId());
+      if (chainId === undefined) throw new Error("Connect a wallet before this.");
+      await setVenueAccount(m, vaultOfAccount(i, chainId, m), { chainId, selfSubmit });
       setTick((n) => n + 1);
     },
     async saveMandate(template, params) {
-      const m = currentMasters()[0];
-      if (!m) throw new Error("Sign the message on the Connect page before this.");
-      await setMandate(m, template, params);
+      const m = pick();
+      const mandateHash = await setMandate(m, template, params);
+      noteAccount(m, { mandateHash, template });
       setTick((n) => n + 1);
     },
     async telegramCode(i) {
       const m = currentMasters()[i];
-      if (!m) throw new Error("Sign the message on the Connect page before this.");
+      if (!m) throw new Error(LOCKED);
       return (await enclaveCall<{ code: string }>(m, "POST", `/v1/masters/${m.address.toLowerCase()}/tg-link`, {})).code;
     },
     async runExit(o, onStep) {
@@ -163,8 +232,7 @@ export function LiveProvider({ children, render }: { children?: ReactNode; rende
       setTick((n) => n + 1);
     },
     async decrypt(epoch) {
-      const m = currentMasters()[0];
-      if (!m) throw new Error("Sign the message on the Connect page before this.");
+      const m = pick();
       const chainId = chainRef.current ?? (await getWallet()?.chainId());
       if (chainId === undefined) throw new Error("Connect a wallet before this.");
       bundles.current.set(epoch, true);

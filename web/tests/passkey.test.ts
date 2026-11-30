@@ -98,7 +98,7 @@ describe("passkey with PRF keeps the root on this device only", () => {
     expect(await unlockPasskey()).toBe("none");
     await derive();
     expect(f.calls.sign).toBe(2);
-    expect(currentMasters()).toHaveLength(10);
+    expect(currentMasters()).toHaveLength(3);
   });
 
   it("refuses to save while locked, before any passkey prompt", async () => {

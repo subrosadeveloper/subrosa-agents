@@ -7,6 +7,25 @@ import { brand } from "../sdk";
 import { isoDate } from "../format";
 import { WorkspaceDialog } from "../components/ui/adjustable-glass-dashboard";
 import { useDerive } from "../wiring/hooks";
+import { ACCOUNT_SLOTS } from "../wiring/session";
+import { NOT_CONFIGURED, hyperCoreGateway, keeperRegistrar } from "../wiring/vault";
+
+/** The account the other pages act on; shown only when there is more than one. */
+export function AccountPick({ state }: { state: AppState }) {
+  const act = useActions();
+  if (state.accounts.length < 2) return null;
+  return (
+    <div className="field">
+      <label htmlFor="account-pick">Account</label>
+      <select id="account-pick" value={state.selected ?? state.accounts[0].index} onChange={(e) => act?.selectAccount(Number(e.target.value))}>
+        {state.accounts.map((a) => <option key={a.index} value={a.index}>{a.label}</option>)}
+      </select>
+    </div>
+  );
+}
+
+/** How many accounts the user may have now: the plan's count (Solo 1, Plus 3), never more than the derived slots. */
+export const allowedAccounts = (state: AppState): number => Math.min(ACCOUNT_SLOTS, Math.max(1, state.planAccounts ?? 1));
 
 export function Accounts({ state }: { state: AppState }) {
   const act = useActions();
@@ -14,20 +33,32 @@ export function Accounts({ state }: { state: AppState }) {
   const [busy, setBusy] = useState(false);
   const [plan, setPlan] = useState(false);
   const unlocked = useDerive().masters.length > 0; // a plan is paid for the derived accounts (subscriptionTag)
-  const open = (i: number, selfSubmit: boolean) => () => {
+  const run = (p: Promise<void> | undefined, ok: string) => {
     setMsg(null); setBusy(true);
-    act?.openVault(i, selfSubmit).then(() => setMsg({ text: "The vault is open.", err: false }), (e) => setMsg({ text: errorText(e), err: true })).finally(() => setBusy(false));
+    p?.then(() => setMsg({ text: ok, err: false }), (e) => setMsg({ text: errorText(e), err: true })).finally(() => setBusy(false));
   };
+  const open = (i: number, selfSubmit: boolean) => () => run(act?.openVault(i, selfSubmit), "The vault is open.");
+  const bind = (i: number, selfSubmit: boolean) => () => run(act?.bindHyperCore(i, selfSubmit), "The vault now names your Hyperliquid account.");
+  const venue = (i: number, selfSubmit: boolean) => () => run(act?.setVenueAccount(i, selfSubmit), "Margin for Hyperliquid now lands only in your own account there.");
+  const selected = state.selected ?? state.accounts[0]?.index;
+  const allowed = allowedAccounts(state);
+  const registrar = keeperRegistrar(), gateway = hyperCoreGateway();
   return (
     <>
       <section className="gw-panel wide">
         <p>You can have one to three accounts. Each is derived in your wallet and holds its own funds.</p>
         {state.accounts.length === 0 && <p className="muted">No accounts yet. Connect a wallet to derive your account.</p>}
         {msg && (msg.err ? <p role="alert" className="err">{msg.text}</p> : <p role="status">{msg.text}</p>)}
+        {unlocked && state.accounts.length > 0 && (state.accounts.length < allowed
+          ? <p className="row"><button className="btn secondary" onClick={() => act?.addAccount()}>Add account</button></p>
+          : <p className="muted">Your plan allows {allowed} {allowed === 1 ? "account" : "accounts"}.</p>)}
       </section>
       {state.accounts.map((a) => (
         <article key={a.index} className="card" aria-labelledby={`acc-${a.index}`}>
           <h2 id={`acc-${a.index}`}>{a.label}</h2>
+          {state.accounts.length > 1 && (a.index === selected
+            ? <p className="muted">In use on Agents, Mandate and Status.</p>
+            : <p className="row"><button className="btn secondary" onClick={() => act?.selectAccount(a.index)}>Use this account</button></p>)}
           <dl>
             <dt>Master address</dt><dd className="addr">{a.master}</dd>
             <dt>{a.opened === false ? "Vault address to fund" : "Vault address"}</dt><dd className="addr">{a.vault}</dd>
@@ -43,6 +74,25 @@ export function Accounts({ state }: { state: AppState }) {
               </p>
               {a.balances.length === 0 && <p className="muted">The relayer opens a vault only after a deposit arrives.</p>}
             </section>
+          )}
+          {a.opened !== false && (
+            <div>
+              <h3>Set up trading</h3>
+              <p>Bind the Hyperliquid account</p>
+              {a.bound ? <p className="muted">Done.</p> : !registrar ? <p className="muted">{NOT_CONFIGURED}</p> : (
+                <p className="row">
+                  <button className="btn" disabled={busy || a.balances.length === 0} onClick={bind(a.index, false)}>Bind with the relayer</button>
+                  <button className="btn secondary" disabled={busy} onClick={bind(a.index, true)}>Bind and pay the gas myself</button>
+                </p>
+              )}
+              <p>Set where margin lands</p>
+              {!gateway ? <p className="muted">{NOT_CONFIGURED}</p> : (
+                <p className="row">
+                  <button className="btn" disabled={busy || a.balances.length === 0} onClick={venue(a.index, false)}>Set with the relayer</button>
+                  <button className="btn secondary" disabled={busy} onClick={venue(a.index, true)}>Set and pay the gas myself</button>
+                </p>
+              )}
+            </div>
           )}
           <h3>Venue keys</h3>
           <ul>

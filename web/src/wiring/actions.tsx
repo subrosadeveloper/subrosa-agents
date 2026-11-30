@@ -20,13 +20,25 @@ export interface Actions {
   /** Unix seconds the plan is paid until (0 = never paid). */
   paidUntil(): Promise<number>;
   approve(venue: "hl", accountIndex: number): Promise<void>;
-  /** Per-order and gross limits (USDC); they go into the vault policy when the vault opens. */
-  saveLimits(perOrderUsd: number, grossUsd: number): Promise<void>;
+  /** Per-trade and daily limits (USDC) for the selected account; they go into the vault policy (maxTrade, dayCap)
+   *  when the vault opens, and are kept with the account's mandate in this browser. */
+  saveLimits(perOrderUsd: number, dayUsd: number): Promise<void>;
+  /** The user's reduce-only brake for the selected account: on stops new risk, off lifts it. Exits never wait on it. */
+  brake(on: boolean): Promise<void>;
+  /** Pick the account the pages act on. */
+  selectAccount(accountIndex: number): void;
+  /** Add the next derived account, up to the plan's count. */
+  addAccount(): void;
+  /** Vault setup step (a): the vault names the account's own HyperCore account and the keeper as registrar. */
+  bindHyperCore(accountIndex: number, selfSubmit: boolean): Promise<void>;
+  /** Vault setup: where venue margin lands for the listed HyperCore gateway (the account's own HyperCore account). */
+  setVenueAccount(accountIndex: number, selfSubmit: boolean): Promise<void>;
   /** Open account i's vault: by the relayer (selfSubmit false, the vault must hold funds) or from the wallet. */
   openVault(accountIndex: number, selfSubmit: boolean): Promise<void>;
   saveMandate(template: "weekend-hedge" | "protect" | "quiet-dip", params: unknown): Promise<void>;
   runExit(o: { destination: string; confirmed: string; selfSubmit: boolean; signal?: AbortSignal }, onStep: (s: ExitStep) => void): Promise<void>;
   telegramCode(accountIndex: number): Promise<string>;
+  /** Decrypts the selected account's statement for an epoch. */
   decrypt(epoch: number): Promise<{ statement: unknown; proofOk: boolean; day?: string }>;
 }
 

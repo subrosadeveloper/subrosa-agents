@@ -4,11 +4,13 @@ import { useState } from "react";
 import { isoDate, timeLeft } from "../format";
 import { useActions, errorText } from "../wiring/actions";
 import { SERVICE_COPY } from "../wiring/live-map";
+import { AccountPick } from "./Accounts";
 
 export function Agents({ state }: { state: AppState }) {
   const act = useActions();
   const [msg, setMsg] = useState<string | null>(null);
-  const approve = () => () => { setMsg(null); act?.approve("hl", 0).catch((e) => setMsg(errorText(e))); };
+  const sel = state.selected ?? state.accounts[0]?.index ?? 0;
+  const approve = () => () => { setMsg(null); act?.approve("hl", sel).catch((e) => setMsg(errorText(e))); };
   // W1 has one venue: Hyperliquid perps and HIP-3 markets (trade.xyz, Markets by Kinetiq), reached through the Hyperliquid
   // API (D46). The agent key signs only HL_AGENT_ACTIONS: order, cancel, cancelByCloid and updateLeverage (D51).
   const venues: { name: "Hyperliquid"; can: string; cannot: string }[] = [
@@ -21,13 +23,14 @@ export function Agents({ state }: { state: AppState }) {
   return (
     <>
       <section className="gw-panel">
+        <AccountPick state={state} />
         <p>Each key lasts {brand.agentKeyDays.hyperliquid} days, then stops working. You can revoke it any time from Exit.</p>
         {msg && <p role="alert" className="err">{msg}</p>}
         {(state.service === "full" || state.service === "busy") && <p role="status" className="err">{SERVICE_COPY[state.service]}</p>}
         {state.service === "seat" && <p className="muted">{SERVICE_COPY.seat}</p>}
       </section>
       {venues.map((v) => {
-        const key = state.keys.find((k) => k.venue === v.name);
+        const key = state.keys.find((k) => k.venue === v.name && k.account === sel);
         const expired = key?.status === "expired";
         const renew = expired || (key?.status === "active" && key.expiresSoon === true);
         const approved = key?.status === "active" || expired;

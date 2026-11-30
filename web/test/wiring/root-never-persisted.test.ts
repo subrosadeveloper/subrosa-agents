@@ -13,7 +13,7 @@ describe("R1 derive once, keep in memory", () => {
     await Promise.all([derive(), derive(), derive()]);
     await derive();
     expect(f.calls.sign).toBe(1);
-    expect(currentMasters().length).toBe(10);
+    expect(currentMasters().length).toBe(3); // Backend §4: 1-3 masters per user
   });
 
   it("never writes the root, a key or the signature to storage, cookies or the network", async () => {

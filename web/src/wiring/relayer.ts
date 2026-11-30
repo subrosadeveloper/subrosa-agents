@@ -44,7 +44,7 @@ async function timedJson(url: string, init: RequestInit, ms: number): Promise<{ 
 
 /** The relayer's kinds (app/src/relayer/calls.ts). `bind` submits bindHyperCoreAccountBySig: the owner names the vault's
  *  HyperCore account and its registrar (D47, store-only); args { vault, hlAccount, registrar, deadline }. */
-export type RelayKind = "open" | "withdraw" | "revoke" | "bind";
+export type RelayKind = "open" | "withdraw" | "revoke" | "bind" | "venueAccount";
 export interface BindArgs { vault: Address; hlAccount: Address; registrar: Address; deadline: bigint }
 export const relayBind = (args: BindArgs, sig: Hex, opts: { timeoutMs?: number } = {}) => relay("bind", args, sig, opts);
 

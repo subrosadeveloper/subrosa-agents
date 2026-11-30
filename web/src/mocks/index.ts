@@ -24,7 +24,7 @@ const base: AppState = {
     { market: "SPX", side: "short", notional: "800 USDC", venue: "Hyperliquid" },
     { market: "TSLA", side: "short", notional: "450 USDC", venue: "Hyperliquid" },
   ],
-  mandate: { template: "Weekend hedge", summary: "Hedge stock perp exposure with an index perp over the weekend.", perOrderUsd: 500, grossUsd: 5000 },
+  mandate: { template: "Weekend hedge", summary: "Hedge stock perp exposure with an index perp over the weekend.", perOrderUsd: 500, dayUsd: 5000 },
   nextRun: "2026-11-13 21:00 UTC",
   exitSteps: [
     { id: "s1", group: "vault", label: "Withdraw from the vault on Account 1" },

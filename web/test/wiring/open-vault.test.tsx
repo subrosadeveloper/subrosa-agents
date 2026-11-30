@@ -38,7 +38,7 @@ describe("todo 29 gap 2: open a vault", () => {
     const m = currentMasters()[0];
     _setClientForTests({ readContract: async () => 0n } as never);
     const { seen } = mockFetch(() => { throw new Error("no service call expected"); });
-    const policy = openPolicy({ perOrderUsd: 500, grossUsd: 5000 });
+    const policy = openPolicy({ perOrderUsd: 500, dayUsd: 5000 });
     expect(policy).toMatchObject({ maxTradeUsd6: 500_000_000n, dayCapUsd6: 5_000_000_000n, agent: "0x0000000000000000000000000000000000000000" });
     const v = await openVault(m, ACCOUNT_SALT, policy, { chainId: 31337, selfSubmit: true });
     expect(v).toBe(predictedVault(31337, m.address));

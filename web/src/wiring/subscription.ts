@@ -2,11 +2,11 @@
 // SubscriptionRouter (it splits 80/10/5/5 in the same call) from a different account than any strategy master. The
 // payer is the connected wallet; a wallet that is one of the user's own derived masters is refused before anything is
 // signed. Plans gate only opening new accounts and mandates: nothing here touches a vault, a key or the exit.
-import { encodeFunctionData, parseAbi, type Address, type Hex } from "viem";
+import { encodeFunctionData, parseAbi, parseAbiItem, type Address, type Hex } from "viem";
 import json from "../generated/contracts.json";
 import { brand } from "../sdk";
 import type { PlanSpec } from "../../../sdk/src/subscription";
-import { ChainMismatch } from "./contracts";
+import { ChainMismatch, deployBlock } from "./contracts";
 import { publicClient } from "./factory";
 import { currentMasters, subscriptionTag } from "./session";
 import { getWallet } from "./wallet";
@@ -63,4 +63,40 @@ export async function payPlan(planId: number, periods = 1, o: { waitMined?: (h: 
 export async function paidUntil(chainId: number): Promise<number> {
   const { router } = routerFor(chainId);
   return Number(await publicClient().readContract({ address: router, abi: ROUTER_ABI, functionName: "paidUntil", args: [subscriptionTag()] }));
+}
+
+const PAID = parseAbiItem("event Paid(bytes32 indexed accountTag, uint8 planId, uint8 periods, uint64 paidUntil, uint256 amount)");
+
+/** How many strategy accounts the plan in force allows (Overview §7: Solo 1, Plus up to 3), from the router's Paid
+ *  events for this user's subscription tag; 0 when no plan is paid up. The enclave applies the same limit to new
+ *  accounts; nothing here hides an account that already has a vault, and the exit never reads it. The scan goes in
+ *  chunks from the router's deploy block and resumes where it stopped (Elysium makes several blocks a second). */
+const paidSeen = new Map<string, { next: bigint; paid: { planId: number; paidUntil: number }[] }>();
+export const _resetPlanScanForTests = () => paidSeen.clear();
+export async function planAccounts(chainId: number, nowMs: number = Date.now()): Promise<number> {
+  const { router } = routerFor(chainId);
+  const tag = subscriptionTag(), key = `${chainId}:${tag}`;
+  const st = paidSeen.get(key) ?? { next: deployBlock(chainId, "SubscriptionRouter"), paid: [] };
+  const latest = await publicClient().getBlockNumber();
+  let chunk = 50_000n;
+  while (st.next <= latest) {
+    const to = st.next + chunk - 1n < latest ? st.next + chunk - 1n : latest;
+    let logs;
+    try {
+      logs = await publicClient().getLogs({ address: router, event: PAID, args: { accountTag: tag }, fromBlock: st.next, toBlock: to });
+    } catch (e) {
+      if (chunk > 1_000n) { chunk /= 2n; continue; }
+      paidSeen.set(key, st);
+      throw e;
+    }
+    for (const l of logs) st.paid.push({ planId: Number(l.args.planId), paidUntil: Number(l.args.paidUntil) });
+    st.next = to + 1n;
+  }
+  paidSeen.set(key, st);
+  let best = 0;
+  for (const x of st.paid) {
+    const p = plans().find((q) => q.id === x.planId);
+    if (p && x.paidUntil * 1000 > nowMs) best = Math.max(best, p.maxAccounts);
+  }
+  return best;
 }
