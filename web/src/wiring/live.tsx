@@ -16,6 +16,8 @@ import { keysFromStatus, serviceStateOf, SERVICE_COPY, statementRows, type Check
 import { loadStatements } from "./statements";
 import { shouldAskStatus } from "./seats";
 import { ACCOUNT_SALT, openPolicy, openVault, predictedVault } from "./vault";
+import { savePasskey, unlockPasskey } from "./passkey";
+import { paidUntil, payPlan } from "./subscription";
 import { getWallet, injectedWallet, setWallet, subscribeWallet } from "./wallet";
 import { useSyncExternalStore } from "react";
 
@@ -104,6 +106,14 @@ export function LiveProvider({ children, render }: { children?: ReactNode; rende
     },
     async derive() { await derive(); },
     lock() { clear(); },
+    savePasskey: () => savePasskey(),
+    unlockPasskey: () => unlockPasskey(),
+    async payPlan(planId, periods) { await payPlan(planId, periods); setTick((n) => n + 1); },
+    async paidUntil() {
+      const w = getWallet();
+      if (!w) throw new Error("connect a wallet before this");
+      return paidUntil(await w.chainId());
+    },
     async approve(venue, i) {
       const m = currentMasters()[i];
       if (!m) throw new Error("Sign the message on the Connect page before this.");

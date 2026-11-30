@@ -11,6 +11,14 @@ export interface Actions {
   connectWalletConnect(): Promise<void>;
   derive(): Promise<void>;
   lock(): void;
+  /** Seal the derived root on this device under a passkey (WebAuthn PRF); "no_prf" = nothing saved. */
+  savePasskey(): Promise<"saved" | "no_prf">;
+  /** Unlock with this device's passkey instead of a new wallet signature; "none"/"no_prf" = sign with the wallet. */
+  unlockPasskey(): Promise<"unlocked" | "no_prf" | "none">;
+  /** Pay a plan in USDC on Elysium from the connected wallet (never a strategy master). */
+  payPlan(planId: number, periods: number): Promise<void>;
+  /** Unix seconds the plan is paid until (0 = never paid). */
+  paidUntil(): Promise<number>;
   approve(venue: "hl", accountIndex: number): Promise<void>;
   /** Per-order and gross limits (USDC); they go into the vault policy when the vault opens. */
   saveLimits(perOrderUsd: number, grossUsd: number): Promise<void>;

@@ -2,7 +2,7 @@
 // sessionStorage, IndexedDB, cookies or the URL, and no function returns the root or a private key: callers get a
 // Master (index + address), a viem signer for it, or values derived for one purpose (statement key, receipt secret).
 import { privateKeyToAccount, type PrivateKeyAccount } from "viem/accounts";
-import type { Address, Hex } from "viem";
+import { concat, keccak256, toHex, type Address, type Hex } from "viem";
 import { DERIVE_MESSAGE, brand } from "../sdk";
 import { hmac } from "@noble/hashes/hmac.js";
 import { sha256 } from "@noble/hashes/sha2.js";
@@ -35,18 +35,28 @@ export function derive(): Promise<void> {
   if (!w) return Promise.reject(new Error("connect a wallet before this"));
   inflight = (async () => {
     const sig = await w.signMessage(DERIVE_MESSAGE(brand.name));
-    const r = rootFromSignature(sig);
-    const list: Master[] = [];
-    for (let i = 0; i < ACCOUNT_SLOTS; i++) {
-      const m = deriveMaster(r, i);
-      keys.set(m.address.toLowerCase(), m.privateKey);
-      list.push(Object.freeze({ index: i, address: m.address }));
-    }
-    root = r;
-    masters = Object.freeze(list);
-    emit();
+    install(rootFromSignature(sig));
   })().finally(() => { inflight = null; });
   return inflight;
+}
+
+/** Backend §4 steps 3-4 from a root: the same masters on every path (wallet signature or passkey unlock). */
+function install(r: Hex): void {
+  const list: Master[] = [];
+  for (let i = 0; i < ACCOUNT_SLOTS; i++) {
+    const m = deriveMaster(r, i);
+    keys.set(m.address.toLowerCase(), m.privateKey);
+    list.push(Object.freeze({ index: i, address: m.address }));
+  }
+  root = r;
+  masters = Object.freeze(list);
+  emit();
+}
+
+/** Passkey unlock: passkey.ts decrypts the root this device saved and hands it here; it is never returned. */
+export function unlockWithRoot(r: Hex): void {
+  if (!/^0x[0-9a-f]{64}$/i.test(r)) throw new Error("that saved key is not valid; sign with your wallet instead");
+  install(r);
 }
 
 /** Lock: forget the root and every key. Also run on tab close. */
@@ -74,6 +84,12 @@ export function requestKeyFor(m: Master): Hex {
 /** HMAC-SHA256 under the master's request key (lowercase hex), the enclave's x-subrosa-mac. */
 export function requestMacFor(m: Master, message: string): string {
   return bytesToHex(hmac(sha256, hexToBytes(requestKeyFor(m).slice(2)), utf8ToBytes(message)));
+}
+/** The subscription's opaque tag for the SubscriptionRouter (Backend §9). Domain-separated from every master and
+ *  from the receipt tags a statement leaf carries, so the Paid event names no strategy account. */
+export function subscriptionTag(): Hex {
+  if (!root) throw new Error("locked: derive your accounts again");
+  return keccak256(concat([toHex("subscription/v1"), root]));
 }
 export function withRoot<T>(fn: (root: Hex) => T): T {
   if (!root) throw new Error("locked: derive your accounts again");
