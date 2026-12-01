@@ -2,6 +2,8 @@
 # phala-deploy.sh with a stub Phala CLI (npx -y phala@<pin>) and a stub curl on PATH: nothing reaches Phala Cloud.
 # Checks: logged out is refused, no deploy record is refused, the dry run sends nothing, apply deploys with the right
 # flags and only an encrypted env, a health mismatch fails, and no secret value reaches the output or the CLI's argv.
+# D83: apply reads the gateway URLs of ports 8787 (enclave api) and 8790 (statements), health-checks both and records
+# them as enclaveUrl and statementsUrl; a missing or malformed URL or a statements book mismatch writes no record.
 . "$(cd "$(dirname "$0")" && pwd -P)/helpers.sh"
 SCRIPT="$D_DIR/phala-deploy.sh"
 [ -f "$SCRIPT" ] || fail "phala-deploy.sh missing"
@@ -9,6 +11,9 @@ PIN="$(/usr/bin/sed -n 's/^PHALA_PIN="\(.*\)"$/\1/p' "$SCRIPT")"
 [ -n "$PIN" ] || fail "no PHALA_PIN line"
 APP_DIR="$(cd "$D_DIR/../.." && pwd -P)"
 HASH_OK="c0ffee$(printf '%058d' 1)"
+BOOK_OK="0x$(printf '%064d' 1)"
+# the statements URL first: apply must pick each port's URL, never public_urls[0]
+URLS_OK='[{"app":"https://stub-8790.example/","instance":""},{"app":"https://stub-8787.example","instance":""}]'
 VERSION="$(/usr/bin/jq -r .version "$APP_DIR/package.json")"
 # leak markers, built at runtime from short pieces so no fixture line looks like a credential
 MARK="sent""inel"
@@ -35,7 +40,7 @@ case "\$1 \${2:-}" in
                   printf 'e1e2e3e4'; exit 0 ;;
   "envs update") touch "$STATE/env-updated"; echo "updated"; exit 0 ;;
   "cvms get") [ -f "$STATE/deployed" ] || { echo "CVM not found" >&2; exit 1; }
-              printf '{"name":"subrosa-enclave","status":"running","compose_hash":"%s","public_urls":[{"app":"https://stub-8787.example","instance":""}]}\n' "\${STUB_CVM_HASH:-$HASH_OK}"; exit 0 ;;
+              printf '{"name":"subrosa-enclave","status":"running","compose_hash":"%s","app_id":"%s","gateway_domain":"%s","public_urls":%s}\n' "\${STUB_CVM_HASH:-$HASH_OK}" "\${STUB_APP_ID:-}" "\${STUB_GW_DOMAIN:-}" "\$STUB_PUBLIC_URLS"; exit 0 ;;
   "cvms attestation") printf '{"app_compose_hash":"%s","quote":"00"}\n' "\${STUB_CVM_HASH:-$HASH_OK}"; exit 0 ;;
   *) echo "stub: unexpected \$*" >&2; exit 3 ;;
 esac
@@ -43,6 +48,7 @@ EOF
 cat > "$BIN/curl" <<EOF
 #!/bin/bash
 printf '%s\n' "\$*" >> "$STATE/curl.log"
+case "\$*" in *-8790.*/v1/epochs/latest*) printf '{"bookId":"%s","epoch":null}\n' "\${STUB_BOOK:-$BOOK_OK}"; exit 0 ;; esac
 printf '{"ok":true,"version":"%s","composeHash":"%s","now":1}\n' "\${STUB_HEALTH_VERSION:-$VERSION}" "\${STUB_HEALTH_HASH:-$HASH_OK}"
 EOF
 chmod 755 "$BIN/npx" "$BIN/curl"
@@ -64,7 +70,7 @@ setup_inputs() { # fresh deploy record, books env and operator env
 }
 run() { # run <outfile> <args...>; never fails the shell
   local out="$1"; shift
-  env PATH="$BIN:/usr/bin:/bin" PHALA_NPX="$BIN/npx" PHALA_CURL="$BIN/curl" SUBROSA_PHALA_DIR="$WORK/phala" \
+  env PATH="$BIN:/usr/bin:/bin" STUB_PUBLIC_URLS="${STUB_PUBLIC_URLS:-$URLS_OK}" PHALA_NPX="$BIN/npx" PHALA_CURL="$BIN/curl" SUBROSA_PHALA_DIR="$WORK/phala" \
     SUBROSA_PHALA_COMPOSE="${T_COMPOSE:-$COMPOSE}" PHALA_IMAGE_REPO="registry.example/subrosa/subrosa-enclave" \
     PHALA_HEALTH_TRIES=2 PHALA_HEALTH_SLEEP=0 /bin/bash "$SCRIPT" "$@" > "$out" 2>&1
 }
@@ -178,7 +184,53 @@ grep -q 'https://stub-8787.example/v1/health' "$STATE/curl.log" || fail "health 
 REC="$DEPLOY_DIR/99901.enclave.json"
 [ "$(/usr/bin/jq -r .url "$REC")" = "https://stub-8787.example" ] || fail "record url"
 [ "$(/usr/bin/jq -r .composeHash "$REC")" = "$HASH_OK" ] || fail "record composeHash"
+[ "$(/usr/bin/jq -r .enclaveUrl "$REC")" = "https://stub-8787.example" ] || fail "record enclaveUrl: $(cat "$REC")"
+[ "$(/usr/bin/jq -r .statementsUrl "$REC")" = "https://stub-8790.example" ] || fail "record statementsUrl: $(cat "$REC")"
+grep -q 'https://stub-8790.example/v1/epochs/latest' "$STATE/curl.log" || fail "statements not health-checked at its gateway URL"
+grep -q 'stub-8790.example/v1/health' "$STATE/curl.log" && fail "the enclave health was read at the statements URL"
 ok "apply deploys tdx.medium 20G with private logs, seals the env by encryption and records url and compose hash"
+ok "D83: apply picks each port's gateway URL, health-checks both and records enclaveUrl and statementsUrl"
+
+# 7b. D83: no public_urls entry: the URLs are built from app_id and gateway_domain (https://<app_id>-<port>.<gateway>)
+setup_inputs; rm -f "$REC"
+run "$WORK/out-dry4.txt" || fail "dry run failed"
+STUB_PUBLIC_URLS='[]' STUB_APP_ID="app_0a1b2c" STUB_GW_DOMAIN="dstack-stub.example" run "$WORK/out-built.txt" --apply \
+  || fail "apply with app_id and gateway_domain failed: $(cat "$WORK/out-built.txt")"
+[ "$(/usr/bin/jq -r .enclaveUrl "$REC")" = "https://0a1b2c-8787.dstack-stub.example" ] || fail "built enclaveUrl: $(cat "$REC")"
+[ "$(/usr/bin/jq -r .statementsUrl "$REC")" = "https://0a1b2c-8790.dstack-stub.example" ] || fail "built statementsUrl: $(cat "$REC")"
+ok "D83: without public_urls the gateway URLs come from app_id and gateway_domain"
+
+# 7c. D83: the statements port missing, a plain-http or pathful URL, or a wrong book: apply fails and writes no record
+for case_ in 'nostmt|[{"app":"https://stub-8787.example","instance":""}]|no gateway URL for port 8790' \
+    'http|[{"app":"http://stub-8790.example","instance":""},{"app":"https://stub-8787.example","instance":""}]|no gateway URL for port 8790' \
+    'path|[{"app":"https://stub-8790.example/x","instance":""},{"app":"https://stub-8787.example","instance":""}]|no gateway URL for port 8790' \
+    'inject|[{"app":"https://stub-8790.example {","instance":""},{"app":"https://stub-8787.example","instance":""}]|no gateway URL for port 8790' \
+    'newline|[{"app":"https://stub-8790.example\nrespond 200","instance":""},{"app":"https://stub-8787.example","instance":""}]|no gateway URL for port 8790' \
+    'noencl|[{"app":"https://stub-8790.example","instance":""}]|no gateway URL for port 8787'; do
+  name="${case_%%|*}"; rest="${case_#*|}"; urls="${rest%|*}"; want="${rest##*|}"
+  setup_inputs; rm -f "$REC"
+  run "$WORK/out-dry5.txt" || fail "dry run failed"
+  STUB_PUBLIC_URLS="$urls" run "$WORK/out-url-$name.txt" --apply && fail "apply passed with $name"
+  grep -q "$want" "$WORK/out-url-$name.txt" || fail "$name: '$want' missing: $(cat "$WORK/out-url-$name.txt")"
+  [ ! -f "$REC" ] || fail "record written in case $name"
+done
+setup_inputs; rm -f "$REC"
+run "$WORK/out-dry6.txt" || fail "dry run failed"
+STUB_BOOK="0x$(printf '%064d' 5)" run "$WORK/out-book.txt" --apply && fail "apply passed with a statements book mismatch"
+grep -q 'statements health mismatch' "$WORK/out-book.txt" || fail "book mismatch message missing: $(cat "$WORK/out-book.txt")"
+[ ! -f "$REC" ] || fail "record written after a statements mismatch"
+ok "D83: a missing, plain-http, pathful or malformed gateway URL or a wrong statements book writes no record"
+
+# 7d. D83: a compose that publishes no statements port is refused at the dry run
+setup_inputs
+NOPORT="$WORK/compose-noport.yaml"
+/usr/bin/grep -v '"8790:8790"' "$APP_DIR/compose.yaml" > "$NOPORT"
+T_COMPOSE="$NOPORT" run "$WORK/out-noport.txt" && fail "compose without the statements port passed"
+grep -q 'does not publish port 8790' "$WORK/out-noport.txt" || fail "port blocker not named: $(cat "$WORK/out-noport.txt")"
+ok "D83: a compose without the published statements port is refused"
+
+# back to the state test 8 expects: a deployed CVM named subrosa-enclave
+setup_inputs; run "$WORK/out-dry7.txt" || fail "dry run failed"; run "$WORK/out-apply2.txt" --apply || fail "re-apply failed"
 
 # 8. an existing CVM of the same name is refused (no silent update)
 run "$WORK/out-exists.txt" --apply && fail "apply over an existing CVM passed"

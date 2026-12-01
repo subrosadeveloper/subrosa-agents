@@ -5,6 +5,8 @@
 | `subrosa-*.service` | the systemd units for the relayer, statements, bot and MCP services |
 | `subrosa-run` | the launcher the units call |
 | `mcp.Caddyfile` | the MCP service's reverse proxy |
+| `api.Caddyfile`, `render-api-caddy.sh` | the api host's reverse proxy: a TEMPLATE (D83). The script fills the statements and enclave upstreams from `app/deployments/99901.enclave.json` (the CVM gateway URLs) into `out/api.Caddyfile`; install only the rendered file (launch-day steps: app/scripts/deploy/README.md) |
+| `test_api_caddy.py`, `test_render_api_caddy.py` | every statements route is proxied; the rendered file routes each path to the right upstream and 404s the rest |
 | `sbin/subrosa-deploy`, `sbin/subrosa-restart` | root wrappers the release runner calls (sudoers: app/scripts/release/sudoers) |
 | `owner/save-vercel-read-token.sh` | owner script: saves the Vercel token the release runner reads (below) |
 | `subrosa-uptime`, `subrosa-uptime.{service,timer}` | uptime check every 2 min: enabled units active, loopback health by content, Postgres ready; status in /var/lib/subrosa-uptime/status.txt, optional alert hook in /etc/subrosa/uptime.env |

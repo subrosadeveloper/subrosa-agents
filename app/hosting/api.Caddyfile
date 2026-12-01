@@ -1,5 +1,9 @@
 # api.subrosa-agents.com (2026-12-01): PROXIED Cloudflare record, same origin rules as mcp. Path routes only;
-# anything else (including /metrics) is 404. Services stay on 127.0.0.1; they answer 502 until their units run.
+# anything else (including /metrics and /v1/admin/*) is 404. The relayer and region stay on the box (127.0.0.1).
+# D83: TEMPLATE. The statements service and the enclave api run in the Phala CVM; their upstreams are the gateway URLs
+# in app/deployments/99901.enclave.json. Never install this file as is: render it first
+#   /bin/bash app/hosting/render-api-caddy.sh [app/deployments/99901.enclave.json] [app/hosting/out/api.Caddyfile]
+# which fills the @@...@@ fields (https upstream, gateway host as SNI and Host header) and refuses anything left over.
 api.subrosa-agents.com {
 	tls /etc/caddy/subrosa-origin/origin.pem /etc/caddy/subrosa-origin/mcp.key
 	@not_cloudflare not remote_ip {$CLOUDFLARE_RANGES} # www.cloudflare.com/ips-v4 + ips-v6, pasted at install
@@ -17,6 +21,7 @@ api.subrosa-agents.com {
 		}
 		@relayer path /v1/relay /v1/relay/* /v1/health
 		@statements path /v1/epochs/* /v1/weekly/epochs/* /v1/holders
+		@enclave path /v1/masters/* /v1/links/*
 		@region path /v1/region
 		reverse_proxy @relayer 127.0.0.1:8788 {
 			header_up X-Forwarded-For {http.request.header.CF-Connecting-IP}
@@ -27,7 +32,8 @@ api.subrosa-agents.com {
 			header_up -True-Client-IP
 			header_down -Server
 		}
-		reverse_proxy @statements 127.0.0.1:8790 {
+		reverse_proxy @statements https://@@STATEMENTS_HOSTPORT@@ {
+			header_up Host @@STATEMENTS_HOST@@
 			header_up X-Forwarded-For {http.request.header.CF-Connecting-IP}
 			header_up -CF-Connecting-IP
 			header_up -CF-IPCountry
@@ -35,6 +41,22 @@ api.subrosa-agents.com {
 			header_up -CF-Visitor
 			header_up -True-Client-IP
 			header_down -Server
+			transport http {
+				tls_server_name @@STATEMENTS_HOST@@
+			}
+		}
+		# the region gate in the enclave reads the country header, so it is kept (as on the region route)
+		reverse_proxy @enclave https://@@ENCLAVE_HOSTPORT@@ {
+			header_up Host @@ENCLAVE_HOST@@
+			header_up X-Forwarded-For {http.request.header.CF-Connecting-IP}
+			header_up -CF-Connecting-IP
+			header_up -CF-Ray
+			header_up -CF-Visitor
+			header_up -True-Client-IP
+			header_down -Server
+			transport http {
+				tls_server_name @@ENCLAVE_HOST@@
+			}
 		}
 		reverse_proxy @region 127.0.0.1:8789 {
 			header_up X-Forwarded-For {http.request.header.CF-Connecting-IP}

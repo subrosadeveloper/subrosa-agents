@@ -49,6 +49,8 @@ services:
       SUBSCRIPTION_FROM_BLOCK: ${SUBSCRIPTION_FROM_BLOCK:-}
       # D81: the tags-only volume (no keys, no secrets); a literal, never from the host env
       SUBSCRIPTION_TAGS_DIR: /subtags
+    # D83: the gateway serves this port at https://<app_id>-8787.<gateway> (the api host proxies /v1/masters/* and
+    # /v1/links/* to it). The keeper publishes no port.
     ports:
       - "8787:8787"
     volumes:
@@ -91,6 +93,10 @@ services:
     entrypoint: ["bun", "src/bin/statements.ts"]
     environment:
       ENCLAVE_KEY_ROLE: reporter
+      # D83: the reporter's HTTP API (bundles, POST /v1/holders) listens on every interface of its container, port 8790,
+      # published below so the Phala gateway serves it at https://<app_id>-8790.<gateway>. Literals, never from the host env.
+      STATEMENTS_HOST: "0.0.0.0"
+      STATEMENTS_PORT: "8790"
       STATEMENTS_SEALER: dstack
       STATEMENTS_DATA_DIR: /data
       STATEMENTS_NET: ${NET:-testnet}
@@ -108,6 +114,8 @@ services:
       SUBSCRIPTION_FROM_BLOCK: ${SUBSCRIPTION_FROM_BLOCK:-}
       # D81: the tags-only volume (no keys, no secrets); a literal, never from the host env
       SUBSCRIPTION_TAGS_DIR: /subtags
+    ports:
+      - "8790:8790"
     volumes:
       - type: volume
         source: reporter-data

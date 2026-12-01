@@ -61,15 +61,15 @@ Inputs:
 Still open on launch day (the 2026-12-01 dry run found them; nothing here closes them):
 - The mainnet proofs: closed 2026-12-01 by `ENCLAVE_MAINNET_PROOFS_JSON` (inline, sealed by the encrypted env; nothing
   can place a file inside the CVM, whose root fs is read-only and whose `/data` is the sealed volume).
-- Holder registration: the route exists since 2026-12-01 (`POST /v1/holders`, app/src/statements/register.ts, proxied by
-  app/hosting/api.Caddyfile; the web Statements page opts in). Still open: the reporter publishes no port in
-  `app/compose.yaml`, so on the CVM the route and the bundles are unreachable until the owner decides how the
-  reporter is exposed (`site/CLAIMS-WIRING.md` row 5).
+- Holder registration: the route exists since 2026-12-01 (`POST /v1/holders`, app/src/statements/register.ts; the web
+  Statements page opts in). Reachable since D83: the reporter publishes port 8790 in `app/compose.yaml` (bound to
+  0.0.0.0 in its container), the Phala gateway serves it at `https://<app_id>-8790.<gateway>`, and the api host Caddy
+  proxies the statements paths there once rendered and installed (launch-day order below).
 - The linux/amd64 pin: `app/compose.yaml` still names the digest pinned before 2026-12-01. On this Mac (colima,
   arm64, no amd64 emulation installed) `DOCKER_DEFAULT_PLATFORM=linux/amd64 bash app/scripts/enclave/build.sh --pin`
   stops at the first RUN step (exit 255). Run it on an amd64 docker host, commit `app/compose.yaml` and
   `app/app-compose.json`, then push that image to the registry named by `PHALA_IMAGE_REPO`.
-- Compose hash after the 2026-12-01 forwards and the inline proofs key, before that pin: `5626014aec4e4eb4c69322dfa0da0342c5daefa801467634649f071520ed1ea4` (`bash app/scripts/enclave/app-compose.sh --check`).
+- Compose hash after the 2026-12-01 forwards, the inline proofs key and the D83 reporter port, before that pin: `8a7ffc4dbfe8005f6b303891dd04ceaff43c05ac1d8d2b1cb28c216a364e15f8` (`bash app/scripts/enclave/app-compose.sh --check`; was `5626014a...` before D83).
 
 Steps:
 1. Dry run (default): `PHALA_IMAGE_REPO=<registry>/subrosa-enclave /bin/bash app/scripts/deploy/phala-deploy.sh`. It checks
@@ -84,12 +84,46 @@ Steps:
 2. Apply: the same command with `--apply`. It refuses without the deploy record or a passing dry run of the same inputs,
    and refuses if a CVM of that name exists. It runs `phala deploy` (tdx.medium, 20G, `--no-public-logs`, `--secure-time`,
    `--wait`, no env on that call), then seals the env with `phala envs encrypt` and pushes only the ciphertext
-   (`phala envs update --encrypted-env`). It reads the public URL and compose hash from `phala cvms get`, requires
-   `<url>/v1/health` to report that composeHash and the app version, saves `phala cvms attestation` to
+   (`phala envs update --encrypted-env`). From `phala cvms get --json` it reads the compose hash and the gateway URL of
+   each published port (D83; the Phala pattern `https://<app_id>-<port>.<gateway>`: the `public_urls` entry for that
+   port, else built from `app_id` and `gateway_domain`): 8787 is the enclave api, 8790 the statements service. It
+   requires `<enclaveUrl>/v1/health` to report that composeHash and the app version and
+   `<statementsUrl>/v1/epochs/latest` to name the sealed daily book, saves `phala cvms attestation` to
    `app/scripts/deploy/out/99901/attestation.json` (must name the compose hash), and writes
-   `app/deployments/99901.enclave.json` (url, composeHash). CLI output goes to `~/.subrosa/phala/logs/`.
+   `app/deployments/99901.enclave.json` (`enclaveUrl`, `statementsUrl`, `url` = `enclaveUrl`, composeHash). A missing,
+   plain-http or malformed URL, or a health mismatch, writes no record. CLI output goes to `~/.subrosa/phala/logs/`.
 3. Teardown: `--teardown` prints `npx -y phala@1.2.7 cvms delete subrosa-enclave` for the owner; it runs nothing. Users'
    exits never depend on the enclave.
+
+### Launch day in order (D83: statements and the enclave api run in the CVM, the api host reaches them)
+
+1. Deploy the CVM: dry run, then `--apply` (above). It writes `app/deployments/99901.enclave.json` with `enclaveUrl`
+   and `statementsUrl`; commit it.
+2. Render the api host Caddyfile on this Mac: `/bin/bash app/hosting/render-api-caddy.sh` (reads that record, writes
+   `app/hosting/out/api.Caddyfile`; never install the template `app/hosting/api.Caddyfile` itself). `/v1/epochs/*`,
+   `/v1/weekly/epochs/*` and `/v1/holders` go to the statements gateway URL, `/v1/masters/*` and `/v1/links/*` to the
+   enclave gateway URL (https, the gateway host as TLS server name and Host header); `/v1/relay*`, `/v1/health` and
+   `/v1/region` stay on the box; anything else is 404. Test: `python3 -I app/hosting/test_render_api_caddy.py`.
+3. Install it on the box (lead, root session; the box layout is docs/runbooks/server-isolation.md section 10: the api
+   blocks live in `/etc/caddy/conf.d/subrosa.caddy` after the mcp blocks, with the Cloudflare ranges pasted in place of
+   `{$CLOUDFLARE_RANGES}`):
+   a. Backup: `cp -a /etc/caddy/conf.d/subrosa.caddy /root/subrosa-api-caddy-backup-$(date -u +%Y%m%dT%H%M%SZ)`.
+   b. Copy the rendered file to the box, paste the same Cloudflare ranges the live file holds into its two
+      `{$CLOUDFLARE_RANGES}` fields, and replace only the two `api.subrosa-agents.com` blocks (https and
+      `http://`) of `conf.d/subrosa.caddy` with it. The mcp blocks stay byte for byte (`diff` the backup: only the api
+      upstream lines, the `@enclave` matcher and its proxy change).
+   c. Validate: `caddy validate --config /etc/caddy/Caddyfile`; on a failure restore the backup and stop. Then
+      `chown caddy:caddy /var/log/caddy/subrosa-api.log` (validate as root can recreate it root-owned and break the reload).
+   d. `systemctl reload caddy` (reload, never restart), then `journalctl -u caddy -n 50 --no-pager`: no TLS or upstream
+      errors.
+4. Check from outside (any network, through Cloudflare): `curl -sS https://api.subrosa-agents.com/v1/epochs/latest`
+   names the daily book id (same as `99901.books.env`); `/v1/weekly/epochs/latest` answers 200 or the not-mounted 404
+   from the statements service (JSON), never Caddy's empty 404; `curl -sS -X POST https://api.subrosa-agents.com/v1/holders`
+   with an empty body answers the statements service's JSON refusal; `/v1/masters/0x0000000000000000000000000000000000000000/status`
+   answers the enclave's JSON (an auth refusal is fine); `/v1/health` still answers the relayer's health; `/metrics` and
+   `/v1/admin/kill` answer 404. A 502 means the gateway host or SNI is wrong: restore the backup, validate and reload. The Overdrive site on the
+   same box answers as before (api.get-overdrive.com/health 200).
+5. Then the bot and site env (below).
 
 What the lead does next:
 - Commit `app/deployments/99901.enclave.json`.

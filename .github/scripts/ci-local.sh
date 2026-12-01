@@ -65,6 +65,8 @@ step token-ca-test  .         python3 -I app/scripts/token-ca/test/test_token_ca
 # one name per service: sudoers, subrosa-deploy and subrosa-restart name only unit files in the repo
 step service-names  .         python3 -I app/hosting/test_service_names.py
 step api-caddy      .         python3 -I app/hosting/test_api_caddy.py
+# D83: the rendered api host Caddyfile sends statements and enclave paths to the CVM gateway, the rest stays put
+step api-caddy-render . python3 -I app/hosting/test_render_api_caddy.py
 step uptime-test    .         python3 -I app/hosting/test_uptime.py
 # DR3-1: subrosa-deploy (root) never runs the runner's git config: planted gpg.ssh.program and smudge filter stay inert
 step deploy-git     .         python3 -I app/hosting/test_deploy_git.py

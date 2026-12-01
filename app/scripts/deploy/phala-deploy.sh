@@ -20,6 +20,9 @@ NET_FOR_CHAIN=mainnet
 INSTANCE=tdx.medium
 DISK=20G
 HOURLY_USD=0.116
+# D83: the ports app/compose.yaml publishes; the gateway serves each at https://<app_id>-<port>.<gateway domain>
+ENCLAVE_PORT=8787
+STATEMENTS_PORT=8790
 
 NPX="${PHALA_NPX:-/opt/homebrew/bin/npx}"
 CURL="${PHALA_CURL:-/usr/bin/curl}"
@@ -119,6 +122,9 @@ $SED "s#^\([[:space:]]*image:[[:space:]]*\)subrosa-enclave@sha256:#\1$REPO@sha25
 mv "$TMPC" "$CVM_COMPOSE"
 chmod 644 "$CVM_COMPOSE"
 COMPOSE_SHA="$($SHASUM -a 256 "$CVM_COMPOSE" | $AWK '{print $1}')"
+for p in "$ENCLAVE_PORT" "$STATEMENTS_PORT"; do
+  $GREP -Eq "^[[:space:]]*- \"$p:$p\"\$" "$SRC_COMPOSE" || block "the compose does not publish port $p (D83: the gateway serves it to the api host)"
+done
 ALLOWED="$($GREP -o '\${[A-Z_][A-Z0-9_]*' "$CVM_COMPOSE" | $SED 's/^\${//' | $SORT -u | tr '\n' ' ')"
 
 # 3. the sealed env: derived values, the books env, the operator env; only keys the compose forwards
@@ -242,9 +248,10 @@ say "  on --apply:"
 say "    1. $CLI_SHOWN deploy -c $CVM_COMPOSE -n $NAME -t $INSTANCE --disk-size $DISK --no-public-logs --secure-time --wait   (no env on this call)"
 say "    2. $CLI_SHOWN envs encrypt $NAME -n -e $SEALED   (X25519 to the CVM's key, kept in memory)"
 say "    3. $CLI_SHOWN envs update $NAME --encrypted-env <that hex>"
-say "    4. cvms get $NAME --json: public URL and compose hash; GET <url>/v1/health must report that composeHash and version $VERSION"
+say "    4. cvms get $NAME --json: the gateway URLs of ports $ENCLAVE_PORT (enclave api) and $STATEMENTS_PORT (statements) and the compose hash;"
+say "       GET <enclaveUrl>/v1/health must report that composeHash and version $VERSION; GET <statementsUrl>/v1/epochs/latest must name the daily book"
 say "    5. cvms attestation $NAME --json saved to $OUT_DIR/attestation.json, must name the compose hash"
-say "    6. writes $ENCLAVE_REC (url, composeHash)"
+say "    6. writes $ENCLAVE_REC (enclaveUrl, statementsUrl, composeHash)"
 
 if [ "$MODE" = "--dry-run" ]; then
   printf '%s\n' "$DIGEST_ALL" > "$STAMP"
@@ -268,32 +275,54 @@ phala envs update "$NAME" --encrypted-env "$ENC" >> "$LOG" 2>&1 || die "phala en
 ENC=""
 say "sealed env pushed (encrypted to the CVM)"
 
-i=0; URL=""; CVM_HASH=""; GOT_HASH=""; GOT_VER=""
+# the gateway URL of one published port: the public_urls entry for <app_id>-<port>, else built from app_id and
+# gateway_domain (both are in `cvms get --json`); https only, lower-case host, no path. Empty when neither is there.
+gw_url() { # gw_url <cvms get json> <port>
+  local u LC_ALL=C
+  u="$(printf '%s' "$1" | $JQ -r --arg p "$2" '
+    ([.public_urls[]? | .app? // empty | strings | sub("/+$"; "") | select(test("^https://[^/]+-" + $p + "[.]"))] | first)
+    // (if ((.app_id // "") | strings | length) > 0 and ((.gateway_domain // "") | strings | length) > 0
+        then "https://" + (.app_id | sub("^app_"; "")) + "-" + $p + "." + .gateway_domain else empty end)
+    // empty' 2>/dev/null || true)"
+  case "$u" in *[!a-z0-9.:/-]*) u="" ;; esac
+  printf '%s' "$u" | $GREP -Eq "^https://[a-z0-9]([a-z0-9-]*[a-z0-9])?-$2\.[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]{1,5})?\$" || u=""
+  printf '%s' "$u"
+}
+BOOK_WANT="$(env_get STATEMENTS_BOOK_ID "$SEALED" | tr 'A-F' 'a-f')"
+i=0; URL=""; SURL=""; CVM_HASH=""; GOT_HASH=""; GOT_VER=""; GOT_BOOK=""
 while [ "$i" -lt "$TRIES" ]; do
   i=$((i + 1))
   J="$(phala cvms get "$NAME" --json 2>> "$LOG" || true)"
-  URL="$(printf '%s' "$J" | $JQ -r '.public_urls[0].app // empty' 2>/dev/null || true)"
+  URL="$(gw_url "$J" "$ENCLAVE_PORT")"
+  SURL="$(gw_url "$J" "$STATEMENTS_PORT")"
   CVM_HASH="$(printf '%s' "$J" | $JQ -r '.compose_hash // empty' 2>/dev/null || true)"
-  if [ -n "$URL" ] && [ -n "$CVM_HASH" ]; then
-    H="$("$CURL" -fsS --max-time 10 "${URL%/}/v1/health" 2>> "$LOG" || true)"
+  if [ -n "$URL" ] && [ -n "$SURL" ] && [ -n "$CVM_HASH" ]; then
+    H="$("$CURL" -fsS --max-time 10 "$URL/v1/health" 2>> "$LOG" || true)"
     GOT_HASH="$(printf '%s' "$H" | $JQ -r '.composeHash // empty' 2>/dev/null || true)"
     GOT_VER="$(printf '%s' "$H" | $JQ -r '.version // empty' 2>/dev/null || true)"
-    [ "$GOT_HASH" = "$CVM_HASH" ] && [ "$GOT_VER" = "$VERSION" ] && break
+    S="$("$CURL" -fsS --max-time 10 "$SURL/v1/epochs/latest" 2>> "$LOG" || true)"
+    GOT_BOOK="$(printf '%s' "$S" | $JQ -r '.bookId // empty' 2>/dev/null | tr 'A-F' 'a-f' || true)"
+    [ "$GOT_HASH" = "$CVM_HASH" ] && [ "$GOT_VER" = "$VERSION" ] && [ "$GOT_BOOK" = "$BOOK_WANT" ] && break
   fi
   [ "$i" -lt "$TRIES" ] && sleep "$NAP"
 done
-[ -n "$URL" ] || die "no public URL from cvms get after $TRIES tries (log: $LOG)"
+[ -n "$URL" ] || die "no gateway URL for port $ENCLAVE_PORT (enclave api) from cvms get after $TRIES tries (log: $LOG)"
+[ -n "$SURL" ] || die "no gateway URL for port $STATEMENTS_PORT (statements) from cvms get after $TRIES tries (log: $LOG)"
 if [ "$GOT_HASH" != "$CVM_HASH" ] || [ "$GOT_VER" != "$VERSION" ]; then
-  die "health mismatch at ${URL%/}/v1/health: composeHash '${GOT_HASH:-none}' vs CVM '${CVM_HASH:-none}', version '${GOT_VER:-none}' vs '$VERSION' (the CVM is up; owner: --teardown if it stays wrong)"
+  die "health mismatch at $URL/v1/health: composeHash '${GOT_HASH:-none}' vs CVM '${CVM_HASH:-none}', version '${GOT_VER:-none}' vs '$VERSION' (the CVM is up; owner: --teardown if it stays wrong)"
+fi
+if [ "$GOT_BOOK" != "$BOOK_WANT" ]; then
+  die "statements health mismatch at $SURL/v1/epochs/latest: bookId '${GOT_BOOK:-none}' vs the sealed STATEMENTS_BOOK_ID (the CVM is up; owner: --teardown if it stays wrong)"
 fi
 ATT="$OUT_DIR/attestation.json"
 phala cvms attestation "$NAME" --json > "$ATT" 2>> "$LOG" || die "phala cvms attestation failed (log: $LOG)"
 $GREP -qF "$CVM_HASH" "$ATT" || die "attestation $ATT does not name compose hash $CVM_HASH"
-$JQ -n --arg url "${URL%/}" --arg ch "$CVM_HASH" --arg v "$VERSION" --arg name "$NAME" --arg img "$REPO@sha256:$DIGEST" \
+$JQ -n --arg url "$URL" --arg surl "$SURL" --arg ch "$CVM_HASH" --arg v "$VERSION" --arg name "$NAME" --arg img "$REPO@sha256:$DIGEST" \
   --arg cs "$COMPOSE_SHA" --arg cli "phala@$PHALA_PIN" --arg at "$($DATE -u +%Y-%m-%dT%H:%M:%SZ)" --argjson chain "$CHAIN" \
-  '{chainId:$chain, cvm:$name, url:$url, composeHash:$ch, version:$v, image:$img, composeFileSha256:$cs, cli:$cli, instance:"'"$INSTANCE"'", deployedAt:$at}' \
+  '{chainId:$chain, cvm:$name, url:$url, enclaveUrl:$url, statementsUrl:$surl, composeHash:$ch, version:$v, image:$img, composeFileSha256:$cs, cli:$cli, instance:"'"$INSTANCE"'", deployedAt:$at}' \
   > "$ENCLAVE_REC.tmp.$$"
 chmod 644 "$ENCLAVE_REC.tmp.$$"
 mv "$ENCLAVE_REC.tmp.$$" "$ENCLAVE_REC"
-say "enclave live: ${URL%/} (composeHash $CVM_HASH, version $VERSION, attestation $ATT)"
-say "wrote $ENCLAVE_REC. Next: point the relayer and site env at the enclave URL (app/scripts/deploy/README.md)."
+say "enclave live: $URL (composeHash $CVM_HASH, version $VERSION, attestation $ATT)"
+say "statements live: $SURL (book $BOOK_WANT)"
+say "wrote $ENCLAVE_REC. Next: render and install the api host Caddy (app/hosting/render-api-caddy.sh), then the bot and site env (app/scripts/deploy/README.md)."
