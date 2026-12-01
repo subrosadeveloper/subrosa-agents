@@ -54,7 +54,7 @@ COMPOSE="$WORK/compose.yaml"
 setup_inputs() { # fresh deploy record, books env and operator env
   rm -rf "$WORK/phala" "$STATE"/*; mkdir -p "$WORK/phala"
   printf '{"chainId":99901,"addresses":{},"commit":"abc"}\n' > "$DEPLOY_DIR/99901.json"
-  printf 'STATEMENTS_BOOK_ID=0x%064d\nSTATEMENTS_BOOK_OPENED=2026-12-02\nSTATEMENTS_WEEKLY_BOOK_ID=0x%064d\nSTATEMENTS_WEEKLY_BOOK_OPENED=2026-12-02\n' 1 2 > "$DEPLOY_DIR/99901.books.env"
+  printf 'STATEMENTS_BOOK_ID=0x%064d\nSTATEMENTS_BOOK_OPENED=2026-12-02\nSTATEMENTS_WEEKLY_BOOK_ID=0x%064d\nSTATEMENTS_WEEKLY_BOOK_OPENED=2026-12-02\nNOT_FORWARDED_PROBE=1\n' 1 2 > "$DEPLOY_DIR/99901.books.env"
   ( umask 077; printf 'ENCLAVE_OPERATOR_TOKEN_SHA256=%s\nENCLAVE_BOT_TOKEN_SHA256=%s\nREGION_MODE=header\nREGION_TRUSTED_PROXIES=10.0.0.0/8\nREGION_COUNTRY_HEADER=cf-ipcountry\nSTATEMENTS_RPC_URL=%s\nSTATEMENTS_DATABASE_URL=%s\nENCLAVE_MAINNET_PROOFS=/data/mainnet-proofs.json\n' \
     "$OP_HASH" "$BOT_HASH" "$SECRET_RPC" "$SECRET_DB" > "$WORK/phala/99901.operator.env" )
 }
@@ -108,7 +108,9 @@ for k in NET STATEMENTS_CHAIN_ID STATEMENTS_BOOK_ID STATEMENTS_BOOK_OPENED ENCLA
   grep -q "^$k=" "$SEALED" || fail "sealed env lacks $k"
 done
 grep -q '^NET=mainnet$' "$SEALED" && grep -q '^STATEMENTS_CHAIN_ID=99901$' "$SEALED" || fail "derived values wrong"
-grep -q '^STATEMENTS_WEEKLY_BOOK_ID=' "$SEALED" && fail "a key the compose does not forward was sealed"
+# the compose forwards the weekly book keys (D79), so they are sealed; a key it never forwards is not
+grep -q '^STATEMENTS_WEEKLY_BOOK_ID=' "$SEALED" || fail "weekly book key not sealed though the compose forwards it"
+grep -q '^NOT_FORWARDED_PROBE=' "$SEALED" && fail "a key the compose does not forward was sealed"
 grep -q 'STATEMENTS_WEEKLY_BOOK_ID' "$WORK/out-dry.txt" || fail "dropped key not named"
 CVMC="$SUBROSA_OUT_DIR/99901/phala-compose.yaml"
 grep -q 'image: registry.example/subrosa/subrosa-enclave@sha256:[0-9a-f]\{64\}$' "$CVMC" || fail "image not pinned by digest with the registry"
