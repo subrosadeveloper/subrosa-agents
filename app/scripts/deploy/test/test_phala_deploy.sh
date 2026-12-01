@@ -47,9 +47,11 @@ printf '{"ok":true,"version":"%s","composeHash":"%s","now":1}\n' "\${STUB_HEALTH
 EOF
 chmod 755 "$BIN/npx" "$BIN/curl"
 
-# a compose that forwards the mainnet proofs flag file (the committed one does not: see the blocker test below)
-COMPOSE="$WORK/compose.yaml"
-/usr/bin/awk '{print} /ENCLAVE_KEY_ROLE: trading/ {print "      ENCLAVE_MAINNET_PROOFS: ${ENCLAVE_MAINNET_PROOFS:-}"}' "$APP_DIR/compose.yaml" > "$COMPOSE"
+# the committed compose forwards the mainnet proofs flag file; a copy without that line is the blocker case below
+COMPOSE="$APP_DIR/compose.yaml"
+grep -q 'ENCLAVE_MAINNET_PROOFS: ${ENCLAVE_MAINNET_PROOFS:-}' "$COMPOSE" || fail "the committed compose does not forward ENCLAVE_MAINNET_PROOFS"
+NOPROOFS="$WORK/compose-noproofs.yaml"
+/usr/bin/grep -v 'ENCLAVE_MAINNET_PROOFS' "$APP_DIR/compose.yaml" > "$NOPROOFS"
 
 setup_inputs() { # fresh deploy record, books env and operator env
   rm -rf "$WORK/phala" "$STATE"/*; mkdir -p "$WORK/phala"
@@ -111,7 +113,9 @@ grep -q '^NET=mainnet$' "$SEALED" && grep -q '^STATEMENTS_CHAIN_ID=99901$' "$SEA
 # the compose forwards the weekly book keys (D79), so they are sealed; a key it never forwards is not
 grep -q '^STATEMENTS_WEEKLY_BOOK_ID=' "$SEALED" || fail "weekly book key not sealed though the compose forwards it"
 grep -q '^NOT_FORWARDED_PROBE=' "$SEALED" && fail "a key the compose does not forward was sealed"
-grep -q 'STATEMENTS_WEEKLY_BOOK_ID' "$WORK/out-dry.txt" || fail "dropped key not named"
+grep -q '^STATEMENTS_WEEKLY_BOOK_OPENED=' "$SEALED" || fail "weekly book opened date not sealed though the compose forwards it"
+grep -q 'STATEMENTS_WEEKLY_BOOK_ID' "$WORK/out-dry.txt" || fail "weekly key not listed among the sealed keys"
+grep 'not sealed' "$WORK/out-dry.txt" | grep -q 'STATEMENTS_WEEKLY' && fail "weekly keys still reported as not sealed"
 CVMC="$SUBROSA_OUT_DIR/99901/phala-compose.yaml"
 grep -q 'image: registry.example/subrosa/subrosa-enclave@sha256:[0-9a-f]\{64\}$' "$CVMC" || fail "image not pinned by digest with the registry"
 grep -q 'image: subrosa-enclave@' "$CVMC" && fail "a bare image name is left"
@@ -127,9 +131,9 @@ run "$WORK/out-mode.txt" && fail "644 operator env accepted"
 grep -q 'mode 600' "$WORK/out-mode.txt" || fail "mode message missing"
 ok "config errors name the variable and refuse a loose file"
 
-# 6. the committed compose does not forward ENCLAVE_MAINNET_PROOFS: a mainnet enclave would refuse to boot
+# 6. a compose that does not forward ENCLAVE_MAINNET_PROOFS: a mainnet enclave would refuse to boot
 setup_inputs
-T_COMPOSE="$APP_DIR/compose.yaml" run "$WORK/out-proofs.txt" && fail "compose without the proofs file passed"
+T_COMPOSE="$NOPROOFS" run "$WORK/out-proofs.txt" && fail "compose without the proofs file passed"
 grep -q 'ENCLAVE_MAINNET_PROOFS' "$WORK/out-proofs.txt" || fail "proofs blocker not named"
 ok "a compose a mainnet enclave cannot boot from is refused"
 

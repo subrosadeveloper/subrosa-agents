@@ -27,6 +27,11 @@ services:
       ENCLAVE_KEY_ROLE: trading
       ENCLAVE_OPERATOR_TOKEN_SHA256: ${ENCLAVE_OPERATOR_TOKEN_SHA256:-}
       ENCLAVE_BOT_TOKEN_SHA256: ${ENCLAVE_BOT_TOKEN_SHA256:-}
+      # R11: a NET=mainnet enclave refuses to boot without this path to the agent-cannot-withdraw flag file
+      # (app/src/enclave/config.ts mainnetGuard); testnet ignores it. The trading enclave only.
+      ENCLAVE_MAINNET_PROOFS: ${ENCLAVE_MAINNET_PROOFS:-}
+      # the site's origins may call the API from a browser (exact https origins, never *); the trading enclave only
+      ENCLAVE_CORS_ORIGINS: ${ENCLAVE_CORS_ORIGINS:-https://subrosa-agents.com,https://www.subrosa-agents.com}
       # r2-enclave-03: the region gate's deploy values (compose forwards only listed keys). With none set the enclave
       # refuses to boot rather than answer 403 to everyone; REGION_CLOSED=1 is the explicit "closed to new strategies".
       REGION_MODE: ${REGION_MODE:-header}
