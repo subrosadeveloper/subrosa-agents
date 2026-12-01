@@ -45,8 +45,27 @@ describe("roadmap data", () => {
     }
   });
 
+  test("D80: spot is never shown as on at launch, and no item offers plain-language rules", () => {
+    const spot = roadmap.later.filter((l) => /spot|swap/i.test(`${l.title} ${l.line}`));
+    expect(spot.length).toBeGreaterThan(0);
+    for (const l of spot) {
+      expect(l.line).toMatch(/switched off/i);
+      expect(l.line).toMatch(/price source/i);
+    }
+    const shown = JSON.stringify({ u: roadmap.updates, l: roadmap.later });
+    expect(shown).not.toMatch(/plain[- ]language/i);
+  });
+
+  test("D86: the service note says enclave changes follow the 6-hourly upgrade", () => {
+    expect(roadmap.serviceNote).toMatch(/every 6 hours/);
+  });
+
   test("copy rules: no banned words", () => {
-    const shown = JSON.stringify({ u: roadmap.updates.map(({ area, title, line }) => [area, title, line]), l: roadmap.later });
+    const shown = JSON.stringify({
+      u: roadmap.updates.map(({ area, title, line }) => [area, title, line]),
+      l: roadmap.later,
+      s: roadmap.serviceNote,
+    });
     expect(shown).not.toMatch(/\b(anonymous|invisible|unhackable|live|mainnet|audited|overdrive|apy|yield|profit|guaranteed|returns?)\b/i);
   });
 });
@@ -105,6 +124,8 @@ describe.skipIf(!existsSync(BUILT))("production build (out/roadmap/index.html)",
     for (let n = 1; n <= total; n++) expect(html).toContain(`data-update="${n}"`);
     expect(html).toContain("Day 3");
     expect(html).toContain("Launch + 71 h");
+    expect(html).toContain("data-service-note");
+    expect(html).toContain("every 6 hours");
   });
   test("the static HTML (no JS, or before the fetch) shows no Released badge", () => {
     expect(html).not.toContain('data-badge="released"');

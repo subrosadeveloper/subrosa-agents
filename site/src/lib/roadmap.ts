@@ -30,6 +30,8 @@ export interface Roadmap {
   days: number;
   updates: RoadmapUpdate[];
   later: RoadmapLater[];
+  /** D86: enclave code changes take effect at the next 6-hourly enclave upgrade, not at the update's own slot. */
+  serviceNote: string;
 }
 
 export const roadmap = data as Roadmap;

@@ -27,6 +27,7 @@ export const RoadmapTimeline = ({ data }: { data: Roadmap }) => {
 
   return (
     <div className="flex flex-col" data-roadmap-state={released ? "checked" : "unchecked"}>
+      <p data-service-note className="pb-8 text-body-m text-muted">{data.serviceNote}</p>
       {days.map((updates, d) => (
         <section key={d} className="border-t dashes-x dash-line-dashed pt-8 pb-10 to-phone:pb-6" aria-labelledby={`day-${d + 1}`}>
           <p className="text-body-s text-muted">{`${slotLabel(updates[0].hours)} to ${slotLabel(updates[updates.length - 1].hours)}`}</p>
@@ -59,7 +60,7 @@ export const RoadmapTimeline = ({ data }: { data: Roadmap }) => {
       ))}
 
       <section className="border-t dashes-x dash-line-dashed pt-8 pb-10" aria-labelledby="after">
-        <p className="text-body-s text-muted">Behind the 48 h timelock</p>
+        <p className="text-body-s text-muted">Waits for a price source and the 48 h timelock</p>
         <h2 id="after" className="pt-3 text-h3 text-ink to-laptop:text-h3-md">After the schedule</h2>
         <ul className="flex flex-col gap-6 pt-6">
           {data.later.map((l) => (
