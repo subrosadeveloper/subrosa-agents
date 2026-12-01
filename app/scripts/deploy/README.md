@@ -51,15 +51,31 @@ Inputs:
 - `app/deployments/99901.json` (the deploy record, step 4) and `app/deployments/99901.books.env` (`book-env.sh 99901 <rpcUrl>`).
 - `~/.subrosa/phala/99901.operator.env`, mode 600, one `KEY=value` per line: `ENCLAVE_OPERATOR_TOKEN_SHA256`,
   `ENCLAVE_BOT_TOKEN_SHA256`, the `REGION_*` values, `STATEMENTS_RPC_URL`, `STATEMENTS_DATABASE_URL`,
-  `ENCLAVE_MAINNET_PROOFS`. Only keys the compose forwards are accepted; `NET`, the chain id and the book ids are derived.
+  `ENCLAVE_MAINNET_PROOFS` (a path inside the CVM; see the launch-day note below), optionally `ENCLAVE_CORS_ORIGINS`
+  (the compose default is `https://subrosa-agents.com,https://www.subrosa-agents.com`). Only keys the compose forwards
+  are accepted; `NET`, the chain id and the four book keys (daily and weekly, from `99901.books.env`) are derived.
 - `PHALA_IMAGE_REPO`: the registry path of the linux/amd64 image (the digest stays the one in `app/compose.yaml`).
+
+Still open on launch day (the 2026-12-01 dry run found them; nothing here closes them):
+- The mainnet proofs file: `ENCLAVE_MAINNET_PROOFS` is a path, and nothing puts a file at that path inside the CVM (the
+  root fs is read-only, `/data` is the sealed volume). Until that is decided a NET=mainnet enclave refuses to boot.
+- Holder registration: no route registers a statements holder for either book, so the daily and weekly books post the
+  padding leaf only (`site/CLAIMS-WIRING.md` row 5). The reporter also publishes no port in `app/compose.yaml`.
+- The linux/amd64 pin: `app/compose.yaml` still names the digest pinned before 2026-12-01. On this Mac (colima,
+  arm64, no amd64 emulation installed) `DOCKER_DEFAULT_PLATFORM=linux/amd64 bash app/scripts/enclave/build.sh --pin`
+  stops at the first RUN step (exit 255). Run it on an amd64 docker host, commit `app/compose.yaml` and
+  `app/app-compose.json`, then push that image to the registry named by `PHALA_IMAGE_REPO`.
+- Compose hash after the 2026-12-01 forwards, before that pin: `793564fa6cf261e47a1d8e64f018e8633cf564341c7ea64e503adc737a334e11` (`bash app/scripts/enclave/app-compose.sh --check`).
 
 Steps:
 1. Dry run (default): `PHALA_IMAGE_REPO=<registry>/subrosa-enclave /bin/bash app/scripts/deploy/phala-deploy.sh`. It checks
    the CLI is logged in (`phala status`, read-only), writes the CVM compose to `app/scripts/deploy/out/99901/phala-compose.yaml`
    (every image `<registry>/subrosa-enclave@sha256:<digest>`), writes the sealed env to `~/.subrosa/phala/99901.sealed.env`
    (mode 600), prints the plan and the hourly cost, and sends nothing. Any missing input is listed by variable name, never
-   by value. A NET=mainnet enclave needs `ENCLAVE_MAINNET_PROOFS` forwarded by the compose, or it refuses to boot.
+   by value. The compose forwards, each to its own container only: `ENCLAVE_MAINNET_PROOFS` and `ENCLAVE_CORS_ORIGINS`
+   to the trading enclave, `STATEMENTS_WEEKLY_BOOK_ID` and `STATEMENTS_WEEKLY_BOOK_OPENED` to the reporter (sealed from
+   `99901.books.env` like the daily pair). A NET=mainnet enclave still refuses to boot unless the proofs path is set and
+   the file there names every enabled venue VERIFIED (app/src/enclave/config.ts mainnetGuard).
 2. Apply: the same command with `--apply`. It refuses without the deploy record or a passing dry run of the same inputs,
    and refuses if a CVM of that name exists. It runs `phala deploy` (tdx.medium, 20G, `--no-public-logs`, `--secure-time`,
    `--wait`, no env on that call), then seals the env with `phala envs encrypt` and pushes only the ciphertext
@@ -76,7 +92,8 @@ What the lead does next:
   does (`BOT_ENCLAVE_URL` in the bot env, `app/env/bot.env.example`). Set it on the server and restart that one service,
   watching its log for 60 seconds.
 - Point the web app at it: `VITE_ENCLAVE_URL` (`web/env.example`) in the Vercel env, redeploy, and check the live page
-  calls the same URL as `99901.enclave.json` and that `<url>/v1/health` reports its composeHash. The compose does not
-  forward `ENCLAVE_CORS_ORIGINS`, so browser calls from the site's origin need it added to the compose first.
+  calls the same URL as `99901.enclave.json` and that `<url>/v1/health` reports its composeHash. The compose lets
+  `https://subrosa-agents.com` and `https://www.subrosa-agents.com` call the API from a browser (`ENCLAVE_CORS_ORIGINS`
+  default); another origin goes in the operator env.
 
 Test: `app/scripts/deploy/test/test_phala_deploy.sh` (stub CLI and curl; nothing reaches Phala Cloud).
