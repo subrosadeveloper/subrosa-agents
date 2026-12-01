@@ -9,6 +9,9 @@ import {AgentVaultFactory} from "../../src/AgentVaultFactory.sol";
 import {SubscriptionRouter} from "../../src/SubscriptionRouter.sol";
 import {Policy, Asset} from "../../src/libraries/AgentTypes.sol";
 import {IERC20} from "../../src/interfaces/IERC20.sol";
+import {UniswapV3Adapter} from "../../src/adapters/UniswapV3Adapter.sol";
+import {ISwapRouter02} from "../../src/adapters/interfaces/ISwapRouter02.sol";
+import {MockPriceSource} from "../../src/mocks/MockPriceSource.sol";
 
 interface IPermitToken {
     function symbol() external view returns (string memory);
@@ -189,4 +192,54 @@ contract ElysiumForkTest is TestBase {
         assertEq(IERC20(USDC).balanceOf(ops), 57e6 - 11_400_000, "ops rest");
         assertEq(IERC20(USDC).balanceOf(address(router)), 0, "router empty");
     }
+
+    event log_named_uint(string key, uint256 val);
+    event log_named_int(string key, int256 val);
+
+    // ── claim 3: the first Elysium spot token (D79), measured on live pool state ──
+    address internal constant WHYPE = 0xbA876237B0F021A6c6D852d6c26E107997cC5E81; // chain-facts.md, router.WETH()
+    address internal constant SWAP_ROUTER02 = 0x2d01411773c8C24805306E89A41F7855C3c4Fe65; // elysium-facts.md 6.2
+    address internal constant POOL_500 = 0xDa1D723b149736fD1D33373D5596612070c9eFBc; // WHYPE/USDC 0.05%
+
+    /// One agent swap USDC -> WHYPE through the v3 adapter on the user's own vault, priced by a stand-in source set
+    /// to the pool's own price (Elysium has no on-chain oracle yet, D45): the gas the agent key pays per swap.
+    function test_fork_spot_swap_whype_gas() public {
+        if (_skip()) return;
+        (uint160 sqrtP,,,,,,) = IUniV3Pool(POOL_500).slot0();
+        uint256 s = uint256(sqrtP);
+        int256 px8 = int256(1e20 / ((s * s) >> 192)); // token0 USDC, token1 WHYPE: USD per HYPE, 8 decimals
+        MockPriceSource src = new MockPriceSource("WHYPE / USD", 1 hours);
+        src.pushNow(px8);
+        UniswapV3Adapter ad = new UniswapV3Adapter(ISwapRouter02(SWAP_ROUTER02));
+        vm.startPrank(safe);
+        registry.queueAsset(WHYPE, Asset(true, false, 18, address(src)));
+        registry.queueAdapter(address(ad));
+        vm.stopPrank();
+        vm.warp(block.timestamp + 1 days);
+        src.pushNow(px8);
+        registry.applyAsset(WHYPE);
+        registry.applyAdapter(address(ad));
+
+        Policy memory p = Policy(agent, uint64(block.timestamp + 30 days), 100e6, 10e6, 2000);
+        address v = factory.vaultOf(owner, keccak256("fork-spot"));
+        _give(v, 50e6);
+        v = _open(keccak256("fork-spot"), p);
+        vm.prank(agent);
+        uint256 g = gasleft();
+        uint256 got = AgentVault(v).swap(address(ad), USDC, WHYPE, 1e6, abi.encode(uint256(500)));
+        uint256 used = g - gasleft();
+        emit log_named_uint("spot swap gas (execution, 1 USDC -> WHYPE, fee 500)", used);
+        emit log_named_int("pool price USD per HYPE (8 dp)", px8);
+        assertGt(got, 0, "bought WHYPE");
+        assertEq(IERC20(WHYPE).balanceOf(v), got, "WHYPE stays in the vault");
+        assertTrue(used < 400_000, "one swap fits a small gas budget");
+        // the exit stays the owner's, ungated: withdraw the bought WHYPE at once
+        vm.prank(owner);
+        AgentVault(v).withdraw(WHYPE, owner, got);
+        assertEq(IERC20(WHYPE).balanceOf(owner), got, "owner withdrew the spot token");
+    }
+}
+
+interface IUniV3Pool {
+    function slot0() external view returns (uint160, int24, uint16, uint16, uint16, uint8, bool);
 }
