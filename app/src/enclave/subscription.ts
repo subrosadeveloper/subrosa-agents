@@ -66,3 +66,41 @@ export function routerPayments(pub: Pick<PublicClient, "getLogs" | "getTransacti
     return out;
   };
 }
+
+// ---- the master -> subscription tag half (D79: Plus is read from the on-chain plan payment) ----
+// The tag is keccak("subscription/v1" || root), made on the user's device; the enclave cannot derive it. The owner
+// names it in a signed request once a seat exists, and it is kept sealed under `sub/<master>`: never posted, never
+// logged. No tag = no claim (null), so the plan gate answers no_plan and the weekly check is false (fail closed).
+
+const TAG_RE = /^0x[0-9a-f]{64}$/;
+const ZERO_TAG = `0x${"0".repeat(64)}`;
+export const SUB_TAG_PREFIX = "sub/";
+
+export interface TagBook { get(master: string): Promise<Hex | null>; put(master: string, tag: Hex): Promise<void> }
+
+/** Sealed master -> tag records. A bad stored value reads as no tag. */
+export function sealedTagBook(s: { seal(n: string, b: Uint8Array): Promise<void>; unseal(n: string): Promise<Uint8Array>; has(n: string): Promise<boolean> }): TagBook {
+  const name = (m: string) => `${SUB_TAG_PREFIX}${getAddress(m).toLowerCase()}`;
+  return {
+    async get(m) {
+      if (!(await s.has(name(m)))) return null;
+      const t = new TextDecoder().decode(await s.unseal(name(m)));
+      return TAG_RE.test(t) && t !== ZERO_TAG ? (t as Hex) : null;
+    },
+    async put(m, tag) {
+      const t = tag.toLowerCase();
+      if (!TAG_RE.test(t) || t === ZERO_TAG) throw new Error("bad subscription tag");
+      await s.seal(name(m), new TextEncoder().encode(t));
+    },
+  };
+}
+
+/** The ClaimReader over the chain: the master's sealed tag, then every Paid for it on the SubscriptionRouter (with
+ *  its payer). No tag = null. A failed chain read throws, and both gates turn a throw into a refusal. */
+export function chainClaimReader(tags: Pick<TagBook, "get">, payments: (tag: Hex) => Promise<Payment[]>): ClaimReader {
+  return async (master) => {
+    const tag = await tags.get(master);
+    if (!tag) return null;
+    return { tag, payments: await payments(tag) };
+  };
+}
