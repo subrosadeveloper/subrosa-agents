@@ -1,10 +1,13 @@
 # Subrosa Backend
 
-Smart contracts and backend services for Subrosa: private AI agents for tokenized stocks and RWA perps on Elysium
-(Kinetiq's chain on HyperEVM, chain ID `99901`, testnet `99801`) and Hyperliquid perps and HIP-3 markets.
+Smart contracts and backend services for Subrosa: private AI agents for Hyperliquid perps and HIP-3 RWA perps, run from
+Elysium (Kinetiq's chain on HyperEVM, chain ID `99901`, testnet `99801`). Elysium spot is off at launch: the launch
+registry lists USDC only, at a fixed $1, and no swap adapter, so no tokenized stock is listed.
 
-You write a plain-language mandate, a template parser turns it into rules, and an agent key trades inside those rules
-from an enclave. The agent key can never withdraw: only the owner takes funds out, at any time, with one signature and
+You pick a mandate template (weekend hedge, protect, quiet dip, or on Plus a custom set of them), a strict parser turns
+it into rules, and an agent key trades inside those rules from an enclave. The plain-language path (one sentence turned
+into a template by a model in the enclave) is built, but no model provider is chosen in this build, so it answers
+`llm_provider_unset` and you pick a template. The agent key can never withdraw: only the owner takes funds out, at any time, with one signature and
 no pause, registry check or delay of ours. Not deployed yet; no external audit has been done.
 
 If Elysium's sequencer will not take your exit transactions, there is a slower route around it through the HyperEVM
@@ -116,14 +119,18 @@ Each service reads an env file; `app/env/*.env.example` lists every key with a s
 and keyless (`MCP_PUBLIC=1`). It refuses to start if any key, keystore, password, mnemonic or secret variable is set,
 holds no key, signs nothing and sends nothing.
 
-- Tools (`sbr_` is short for Subrosa, not a ticker): `sbr_version`, `sbr_chain`, `sbr_vault`, `sbr_receipts`,
-  `sbr_status`, and four prepare tools that return unsigned transactions for the vault owner's wallet:
-  `sbr_prepare_open_vault`, `sbr_prepare_set_policy` (binds or replaces the agent), `sbr_prepare_revoke_agent`,
-  `sbr_prepare_withdraw`. Each one is simulated as the owner first.
+- 11 tools (`sbr_` is short for Subrosa, not a ticker). Five reads: `sbr_version`, `sbr_chain`, `sbr_vault`,
+  `sbr_receipts`, `sbr_status`. Six prepare tools that return unsigned transactions, each simulated as its signer
+  first. Five are for the vault owner's wallet: `sbr_prepare_open_vault`, `sbr_prepare_set_policy` (binds or replaces
+  the agent), `sbr_prepare_revoke_agent`, `sbr_prepare_withdraw` and `sbr_prepare_set_venue_account` (sets the one
+  account a listed venue gateway may pay margin into, per venue). One is for the vault's agent key:
+  `sbr_prepare_fund_venue` (vault `fundVenue`: margin through a venue gateway listed in the registry, only into the
+  account the owner set for that venue, within the policy expiry, counted toward the per-trade and day caps).
 - The limit on an agent is the AgentVault policy on chain (day cap, per-trade cap, slippage, `agentUntil`, revoke),
   not this server. The owner's withdraw needs neither the agent nor this server.
 - There is no submit tool: the relayer takes owner-signed typed data for four kinds, not signed transactions, so
-  the owner's wallet sends what a prepare tool returns.
+  the signer the tool names (the owner's wallet, or the agent key for `sbr_prepare_fund_venue`) sends what a prepare
+  tool returns.
 - Addresses come from the pin in `app/src/mcp/pin.ts`, kept equal to `app/deployments/99901.json` by a test.
   Until that record exists, deployment tools answer `NOT_DEPLOYED`; if the chain disagrees with the pin they answer
   `DEPLOYMENT_MISMATCH`. A revert is reported by the contract's own error name.

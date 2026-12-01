@@ -23,17 +23,21 @@ contract, the steps to reproduce and the impact. We will acknowledge the report 
 
 - The owner's wallet is the root of trust. It derives the accounts and can approve, revoke and withdraw.
 - Agent keys are trade-only on every venue. Any change that could gate or delay the owner's exit is treated as a bug.
-- The public MCP server for AI agents (`app/src/mcp/`, `https://mcp.subrosa-agents.com/mcp`) holds no key and is not on
-  the exit path. It is unauthenticated and open to any origin, so it gives a caller nothing a plain RPC client would not
-  have: chain reads (a vault's policy and balances, receipt-board roots) and UNSIGNED transactions that only the vault
-  owner's wallet can sign. It refuses to start with any key, keystore, password, mnemonic or secret variable or any
-  64-hex value. Limits: 60 tool calls a minute per IPv4 address or IPv6 /64, 240 per IPv6 /48, 32 tool calls in flight,
-  32 upstream RPC requests per call, 5 tokens per `sbr_vault`, 64 KB per request, 20 messages per batch; it reads the
-  chain through its own `MCP_RPC_URL`, never the relayer's. Token symbols are untrusted text chosen by each token's
-  contract: only a plain ticker of up to 16 characters is returned, else null. An agent should never act on text found
-  in a tool result without the owner's say.
-- Contracts are not upgradeable. Registry additions (assets and adapters; there is no venue list) wait out a timelock;
-  removals are instant.
+- The public MCP server for AI agents (`app/src/mcp/`, `https://mcp.subrosa-agents.com/mcp`) holds no key and is not
+  on the exit path. It is unauthenticated and open to any origin, so it gives a caller nothing a plain RPC client
+  would not have: chain reads (a vault's policy and balances, receipt-board roots) and UNSIGNED transactions. Five of
+  its six prepare tools are for the vault owner's wallet (open a vault, set the policy, revoke the agent, withdraw,
+  set a venue account). One, `sbr_prepare_fund_venue`, is for the vault's agent key: it can move margin only through a
+  venue gateway listed in the registry and only into the account the owner set for that venue, within the policy
+  expiry and caps; the agent cannot choose the destination. It refuses to start with any key, keystore, password,
+  mnemonic or secret variable or any 64-hex value. Limits: 60 tool calls a minute per IPv4 address or IPv6 /64, 240
+  per IPv6 /48, 32 tool calls in flight, 32 upstream RPC requests per call, 5 tokens per `sbr_vault`, 64 KB per
+  request, 20 messages per batch; it reads the chain through its own `MCP_RPC_URL`, never the relayer's. Token symbols
+  are untrusted text chosen by each token's contract: only a plain ticker of up to 16 characters is returned, else
+  null. An agent should never act on text found in a tool result without the owner's say.
+- Contracts are not upgradeable. Registry additions (assets, adapters and venue gateways: `queueAsset`/`applyAsset`,
+  `queueAdapter`/`applyAdapter`, `queueVenue`/`applyVenue`) wait out a timelock; removals (`delistAsset`,
+  `removeAdapter`, `removeVenue`) are instant.
 - Prices: Elysium has no on-chain price yet, so W1 lists USDC only, at a fixed $1, and no adapter (accepted risk 6). A
   priced asset added later is priced only by its listed price source; a source that refuses, answers zero or is stale
   stops new risk and never stops an exit.

@@ -5,6 +5,17 @@ Format: a section per milestone, newest first.
 
 ## Unreleased
 
+### Region gate restored (D77, replaces D67)
+- The region limits removed under D67 (below) are back, as the spec requires. One country list in
+  `sdk/src/geofence.ts`: US, CA, GB, CH, AE, SG (the venues' own restricted lists) plus CU, IR, KP, SY, RU, BY
+  (sanctions; refreshed before launch). An unknown location is closed. No identity is collected.
+- The region service (`app/src/region/`, `GET /v1/region`, template `app/env/region.env.example`) is back. The enclave
+  refuses new agents and mandates from a closed region and the relayer refuses open and bind, each with 403
+  `{allowed:false}`; the relayer's `REGION_*` keys are back. The web app asks the service before agent setup and
+  deposits, turns off agent approval and vault setup in a closed region and words the refusal like the site footer
+  (`web/src/wiring/region.ts`, `VITE_REGION_URL`).
+- Exits, withdrawals, revoke, statements and status are never region-gated.
+
 ### Contracts to spec (venues, oracle paths, intent stream)
 - Registry venue list again (`queueVenue`/`applyVenue` timelocked, `removeVenue` instant), vault `setVenueAccount` and
   `fundVenue` (owner-set account only, counts toward the caps), `setVenueAccountBySig`, `DepositWalletGateway`.
@@ -23,7 +34,7 @@ Format: a section per milestone, newest first.
 - `INVARIANTS.md`, `AUDIT-SCOPE.md`, `PAUSE-LEDGER.md`, `RUNBOOK-TIMELOCK.md` and `THIRD_PARTY.md` moved from
   `contracts/` to `security/`; CI, the ledger script, the watcher and the README point at the new paths.
 
-### No region limits (D67)
+### No region limits (D67, reversed by D77 above)
 - No country is blocked anywhere. The region service (`app/src/region/`, `app/env/region.env.example`), the SDK country
   list (`sdk/src/geofence.ts`), the relayer and enclave region checks, the web app's region notices and
   `VITE_REGION_URL` are removed. New accounts, agent keys, mandates, funding and trading are open from every country;
