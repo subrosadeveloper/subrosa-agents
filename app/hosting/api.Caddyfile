@@ -1,0 +1,65 @@
+# api.subrosa-agents.com (2026-12-01): PROXIED Cloudflare record, same origin rules as mcp. Path routes only;
+# anything else (including /metrics) is 404. Services stay on 127.0.0.1; they answer 502 until their units run.
+api.subrosa-agents.com {
+	tls /etc/caddy/subrosa-origin/origin.pem /etc/caddy/subrosa-origin/mcp.key
+	@not_cloudflare not remote_ip {$CLOUDFLARE_RANGES} # www.cloudflare.com/ips-v4 + ips-v6, pasted at install
+	route {
+		abort @not_cloudflare
+		encode gzip
+		header {
+			defer
+			Strict-Transport-Security "max-age=31536000"
+			X-Content-Type-Options nosniff
+			-Server
+		}
+		request_body {
+			max_size 128KB
+		}
+		@relayer path /v1/relay /v1/relay/* /v1/health
+		@statements path /v1/epochs/*
+		@region path /v1/region
+		reverse_proxy @relayer 127.0.0.1:8788 {
+			header_up X-Forwarded-For {http.request.header.CF-Connecting-IP}
+			header_up -CF-Connecting-IP
+			header_up -CF-IPCountry
+			header_up -CF-Ray
+			header_up -CF-Visitor
+			header_up -True-Client-IP
+			header_down -Server
+		}
+		reverse_proxy @statements 127.0.0.1:8790 {
+			header_up X-Forwarded-For {http.request.header.CF-Connecting-IP}
+			header_up -CF-Connecting-IP
+			header_up -CF-IPCountry
+			header_up -CF-Ray
+			header_up -CF-Visitor
+			header_up -True-Client-IP
+			header_down -Server
+		}
+		reverse_proxy @region 127.0.0.1:8789 {
+			header_up X-Forwarded-For {http.request.header.CF-Connecting-IP}
+			header_up -CF-Connecting-IP
+			header_up -CF-Ray
+			header_up -CF-Visitor
+			header_up -True-Client-IP
+			header_down -Server
+		}
+		respond 404
+	}
+	log {
+		output file /var/log/caddy/subrosa-api.log {
+			roll_size 20MiB
+			roll_keep 10
+		}
+		format json
+	}
+}
+
+http://api.subrosa-agents.com {
+	@not_cloudflare not remote_ip {$CLOUDFLARE_RANGES} # www.cloudflare.com/ips-v4 + ips-v6, pasted at install
+	route {
+		abort @not_cloudflare
+		header -Server
+		redir https://{host}{uri} 308
+	}
+}
