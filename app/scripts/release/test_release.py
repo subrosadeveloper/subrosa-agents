@@ -646,6 +646,25 @@ class EnclaveBatch(unittest.TestCase):
         self.tick("2026-12-01T22:00:00Z")  # waited the full hour: build what is public
         self.assertEqual(self.calls, ["dispatch"])
 
+    def test_baseline_is_the_public_copy_of_the_schedule_base(self):
+        # runner-bringup#5: the public-sync map (private -> public) names the public sha the launch CVM was built from
+        R.CFG["ENCLAVE_BASE_PUBLIC"] = ""
+        smap = os.path.join(self.d, "sync-state.json")
+        with open(smap + ".map.jsonl", "w") as f:
+            f.write(json.dumps({"private": "1" * 40, "public": "2" * 40}) + "\n")
+            f.write(json.dumps({"private": "3" * 40, "public": self.base}) + "\n")
+        R.CFG["SYNC_ENV"] = os.path.join(self.d, "sync.env")
+        with open(R.CFG["SYNC_ENV"], "w") as f:
+            f.write(f"SYNC_STATE={smap}\n")
+        self.s["base"] = "3" * 40
+        self.assertEqual(R.base_public(self.s), self.base)
+        self.s["base"] = "4" * 40  # not in the map: no baseline, the batch holds instead of guessing
+        self.assertIsNone(R.base_public(self.s))
+        self.commit("app/src/enclave/x.ts", "export const x = 6\n")
+        e = self.tick("2026-12-01T21:00:00Z")
+        self.assertIn("no baseline", e["held"]["reason"])
+        self.assertEqual(self.calls, [])
+
     def test_off_switch(self):
         R.CFG["ENCLAVE_BATCH"] = "0"
         self.commit("app/src/enclave/x.ts", "export const x = 5\n")
