@@ -716,7 +716,7 @@ class EnclaveBatch(unittest.TestCase):
         e = self.tick("2026-12-01T21:10:00Z")
         self.assertIn("ENCLAVE BATCH HELD", self.outbox())
         self.assertIn("keeps running", self.outbox())
-        self.assertIn("2026-12-02T03:00:00Z", self.outbox())
+        self.assertIn("next window at 03:00 UTC Wed Dec 2 (06:00 MSK, 10:00 PM EST Tue Dec 1)", self.outbox())
         self.assertEqual(e["held"]["window"], 1)
         self.assertNotIn("builtPublic", e)
         self.calls.clear()

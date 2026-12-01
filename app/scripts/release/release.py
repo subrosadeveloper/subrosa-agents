@@ -1250,7 +1250,7 @@ def enclave_tick(st, s):
         e.setdefault("history", []).append(dict(e["held"], result="held"))
         batch_log(f"HELD: {x}")
         notify(st, f"ENCLAVE BATCH HELD: {x}. The running enclave keeps running; no other try before the next window "
-                   f"at {iso(nxt_at)}. Log: {path('log/enclave-batch.log')}", key="enclave-batch", every=60)
+                   f"at {zones(nxt_at)}. Log: {path('log/enclave-batch.log')}", key="enclave-batch", every=60)
         nxt = os.path.join(CFG["ENCLAVE_DIR"], "compose.next.yaml")
         if os.path.exists(nxt):
             os.remove(nxt)
