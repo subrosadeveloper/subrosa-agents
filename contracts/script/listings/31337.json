@@ -30,5 +30,12 @@
     "attestation": "abababababababababababababababababababababababababababababababab",
     "rotationDelay": 86400,
     "_note": "attestation: 64 hex WITHOUT 0x (the public guard flags 0x + 64 hex); the script adds 0x"
+  },
+  "weeklyBook": {
+    "salt": "subrosa-weekly-v1",
+    "reporter": "0x000000000000000000000000000000000000bEEF",
+    "attestation": "abababababababababababababababababababababababababababababababab",
+    "rotationDelay": 86400,
+    "_note": "D79: the Plus weekly attestation book, opened by the Safe in the same post-deploy batch; same reporter as book, its own salt"
   }
 }

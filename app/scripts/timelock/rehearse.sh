@@ -153,7 +153,7 @@ else
     "$JQ" --arg s "$SAFE" --arg o "$(new_actor)" --arg t "$(new_actor)" --arg p "$(new_actor)" \
       '.safe=$s | .payees={ops:$o,treasury:$t,perks:$p,burn:.payees.burn}' \
       "$ROOT/contracts/script/config/99901.json" > "$CONFIG_DIR/99901.json"
-    "$JQ" --slurpfile l "$ROOT/contracts/script/listings/31337.json" '.book=$l[0].book' \
+    "$JQ" --slurpfile l "$ROOT/contracts/script/listings/31337.json" '.book=$l[0].book | .weeklyBook=$l[0].weeklyBook' \
       "$ROOT/contracts/script/listings/99901.json" > "$LISTINGS_DIR/99901.json"
     SUBROSA_ALLOW_DIRTY=1 SUBROSA_SENDER="$DEP" arm /bin/bash "$ROOT/app/scripts/deploy/deploy.sh" 99901 "$RPC" > "$LOGD/deploy.log" 2>&1 \
       || fail "deploy.sh 99901: $(tail -1 "$LOGD/deploy.log")"
@@ -168,6 +168,17 @@ else
   warp 172800
   SUBROSA_SENDER="${DEP:-}" arm /bin/bash "$ROOT/app/scripts/deploy/apply-listings.sh" "$CHAIN" "$RPC" > "$LOGD/apply-listings.log" 2>&1 || fail "apply-listings.sh: $(tail -1 "$LOGD/apply-listings.log")"
   ok "own node $RPC (anvil-pid $ANVIL_PID, chain $CHAIN): deployed and listed with the repo scripts"
+  # D79: the weekly book is opened by the same post-deploy Safe batch; book-env.sh turns the deploy record and the
+  # chain into the statements keys, so the weekly job starts by itself (no owner step after the batch)
+  grep -q "openBook subrosa-weekly-v1" "$OUT_DIR/$CHAIN/queue-calls.txt" 2>/dev/null || grep -q "subrosa-weekly-v1" "$LOGD/queue-listings.log" || fail "the Safe batch has no weekly openBook"
+  /bin/bash "$ROOT/app/scripts/deploy/book-env.sh" "$CHAIN" "$RPC" > "$LOGD/book-env.log" 2>&1 || fail "book-env.sh: $(tail -1 "$LOGD/book-env.log")"
+  BENV="$DEPLOY_DIR/$CHAIN.books.env"
+  WID="$("$CAST" call "$(deployed_addr "$CHAIN" ReceiptBoard)" 'bookId(address,bytes32)(bytes32)' "$SAFE" "$("$CAST" keccak subrosa-weekly-v1)" --rpc-url "$RPC")"
+  grep -qx "STATEMENTS_WEEKLY_BOOK_ID=$WID" "$BENV" || fail "books.env has no weekly id $WID"
+  grep -qx "STATEMENTS_WEEKLY_BOOK_OPENED=[0-9]\{4\}-[0-9]\{2\}-[0-9]\{2\}" "$BENV" || fail "books.env has no weekly opened day"
+  grep -q "^STATEMENTS_BOOK_ID=" "$BENV" || fail "books.env has no daily id"
+  [ "$(grep '^STATEMENTS_BOOK_ID=' "$BENV" | cut -d= -f2)" != "$WID" ] || fail "weekly and daily book ids are the same"
+  ok "WEEKLY BOOK (D79): openBook in the post-deploy Safe batch; book-env.sh wrote STATEMENTS_WEEKLY_BOOK_ID $WID and its opened day"
 fi
 REG="$(need_live AgentRegistry)"; ROUTER="$(need_live SubscriptionRouter)"; BOARD="$(need_live ReceiptBoard)"
 if [ "$CHAIN" = "31337" ]; then V4="$(deployed_addr 31337 UniswapV4Adapter)"; WHYPE="$(deployed_addr 31337 MockWHYPE)"

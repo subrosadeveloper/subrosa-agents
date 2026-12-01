@@ -173,30 +173,34 @@ queue_role() { # <kind adapters> <isFn> <pendingFn> <queueFn>
 }
 queue_role adapters isAdapter pendingAdapter queueAdapter
 
-# ── receipt book (opened by the Safe; its admin is the Safe) ──
-rep="$(jget "$L" .book.reporter)"
-if [ -z "$rep" ]; then
-  say "skip book: reporter not set in listings/$CHAIN.json (owner item)"
-else
-  salt="$("$CAST" keccak "$(jget "$L" .book.salt)")"
-  att="$(jget "$L" .book.attestation)"
-  [ -n "$att" ] || die "book: attestation is empty"
+# ── receipt books (opened by the Safe; its admin is the Safe): the daily statements book, then the Plus weekly
+#    attestation book (D79: its own salt, same reporter; the statements service starts the weekly job from it) ──
+queue_book() { # $1 = listings key (book | weeklyBook)
+  k="$1"
+  rep="$(jget "$L" ".$k.reporter")"
+  if [ -z "$rep" ]; then say "skip $k: reporter not set in listings/$CHAIN.json (owner item)"; return 0; fi
+  salt="$("$CAST" keccak "$(jget "$L" ".$k.salt")")"
+  att="$(jget "$L" ".$k.attestation")"
+  [ -n "$att" ] || die "$k: attestation is empty"
   case "$att" in 0x*) ;; *) att="0x$att" ;; esac # stored without 0x: the public guard flags 0x + 64 hex
-  rot="$(jget "$L" .book.rotationDelay)"
-  id="$("$CAST" call "$BOARD" "bookId(address,bytes32)(bytes32)" "$SAFE" "$salt" --rpc-url "$RPC")" || die "book: bookId() read failed"
-  braw="$("$CAST" call "$BOARD" "books(bytes32)(address,address,bytes32,uint64,uint64)" "$id" --rpc-url "$RPC")" || die "book: books() read failed"
+  rot="$(jget "$L" ".$k.rotationDelay")"
+  id="$("$CAST" call "$BOARD" "bookId(address,bytes32)(bytes32)" "$SAFE" "$salt" --rpc-url "$RPC")" || die "$k: bookId() read failed"
+  braw="$("$CAST" call "$BOARD" "books(bytes32)(address,address,bytes32,uint64,uint64)" "$id" --rpc-url "$RPC")" || die "$k: books() read failed"
   admin="$(printf '%s\n' "$braw" | sed -n 1p)"; brep="$(printf '%s\n' "$braw" | sed -n 2p)"
   batt="$(printf '%s\n' "$braw" | sed -n 3p)"; brot="$(printf '%s\n' "$braw" | sed -n 5p | awk '{print $1}')"
-  need "book: books()" "$admin"
+  need "$k: books()" "$admin"
   if [ "$(lower "$admin")" != "$ZERO" ]; then
     bd=""
     [ "$(lower "$brep")" = "$(lower "$rep")" ] || bd="$bd reporter $brep (file $rep);"
     [ "$(lower "$batt")" = "$(lower "$att")" ] || bd="$bd attestation $batt (file $att);"
     [ "$brot" = "$rot" ] || bd="$bd rotationDelay $brot (file $rot);"
-    if [ -z "$bd" ]; then say "skip book: open, same reporter, attestation and rotation delay"; skipped=$((skipped + 1))
-    else say "DIFFERS book:$bd change it with queueRotation through the Safe"; differs=$((differs + 1)); fi
-  else add "$BOARD" "$("$CAST" calldata "openBook(bytes32,address,bytes32,uint64)" "$salt" "$rep" "$att" "$rot")" "openBook $(jget "$L" .book.salt)"; fi
-fi
+    if [ -z "$bd" ]; then say "skip $k: open, same reporter, attestation and rotation delay"; skipped=$((skipped + 1))
+    else say "DIFFERS $k:$bd change it with queueRotation through the Safe"; differs=$((differs + 1)); fi
+  else add "$BOARD" "$("$CAST" calldata "openBook(bytes32,address,bytes32,uint64)" "$salt" "$rep" "$att" "$rot")" "openBook $(jget "$L" ".$k.salt")"; fi
+}
+if [ -n "$(jget "$L" .weeklyBook.salt)" ] && [ "$(jget "$L" .weeklyBook.salt)" = "$(jget "$L" .book.salt)" ]; then die "weeklyBook: salt must differ from book.salt (its own book)"; fi
+queue_book book
+queue_book weeklyBook
 
 if [ "$refused" -gt 0 ]; then
   rm -f "$TMP" "$OUTD/queue-batch.json" "$CALLS" # an older batch must not be signed by mistake

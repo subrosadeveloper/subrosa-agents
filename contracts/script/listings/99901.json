@@ -10,5 +10,12 @@
       "verifiedBy": ""
     }
   ],
-  "adapters": []
+  "adapters": [],
+  "weeklyBook": {
+    "salt": "subrosa-weekly-v1",
+    "reporter": "",
+    "attestation": "",
+    "rotationDelay": 86400,
+    "_note": "D79: the Plus weekly attestation book. reporter and attestation (64 hex, no 0x) are the enclave reporter/v1 address and compose hash, filled at launch with the daily book; queue-listings.sh adds openBook to the post-deploy Safe batch, book-env.sh writes STATEMENTS_WEEKLY_BOOK_ID/OPENED once it is open"
+  }
 }

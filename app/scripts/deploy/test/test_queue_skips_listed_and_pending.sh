@@ -9,13 +9,13 @@ use_test_config
 cp "$OUT_DIR/31337/queue-calls.txt" "$WORK/calls1"
 /bin/bash "$D_DIR/queue-listings.sh" 31337 "$RPC" > "$WORK/q1b" || fail "queue 1b"
 cmp -s "$WORK/calls1" "$OUT_DIR/31337/queue-calls.txt" || fail "re-run before execution changed the batch"
-grep -q 'summary: 0 skipped, 0 differ, 4 to queue' "$WORK/q1" || fail "first batch: $(tail -2 "$WORK/q1")"
+grep -q 'summary: 0 skipped, 0 differ, 5 to queue' "$WORK/q1" || fail "first batch: $(tail -2 "$WORK/q1")"
 ok "fresh: 4 calls; re-run before execution gives the same batch"
 exec_batch 31337 "$LOCAL_SAFE"
 /bin/bash "$D_DIR/queue-listings.sh" 31337 "$RPC" > "$WORK/q2" || fail "queue 2"
-[ "$(grep -c '^skip .*pending, eta 20' "$WORK/q2")" = "3" ] && grep -q '^skip book: open' "$WORK/q2" || fail "pending not skipped: $(cat "$WORK/q2")"
+[ "$(grep -c '^skip .*pending, eta 20' "$WORK/q2")" = "3" ] && grep -q '^skip book: open' "$WORK/q2" && grep -q '^skip weeklyBook: open' "$WORK/q2" || fail "pending not skipped: $(cat "$WORK/q2")"
 grep -q 'batch: nothing to queue' "$WORK/q2" && [ ! -f "$OUT_DIR/31337/queue-batch.json" ] || fail "a batch was written while all pending"
-ok "pending: 3 skipped with eta, book open, no batch"
+ok "pending: 3 skipped with eta, both books open (daily and weekly, D79), no batch"
 warp 172800
 send_as "$ANVIL_ACCOUNT0" "$(deployed_addr 31337 MockWHYPESource)" 'pushNow(int256)' 2500000000 || fail "fresh price" # 2 days made it stale
 /bin/bash "$D_DIR/apply-listings.sh" 31337 "$RPC" > /dev/null || fail apply
@@ -30,7 +30,7 @@ SRC2="$("$CAST" send --unlocked --from "$ANVIL_ACCOUNT0" --rpc-url "$RPC" --crea
 send_as "$ANVIL_ACCOUNT0" "$SRC2" 'pushNow(int256)' 2500000000 || fail "second source price"
 jedit "$LISTINGS_DIR/31337.json" ".assets[1].source = \"$SRC2\""
 /bin/bash "$D_DIR/queue-listings.sh" 31337 "$RPC" > "$WORK/q4" || fail "queue 4"
-grep -q '^DIFFERS asset WHYPE: listed as' "$WORK/q4" && grep -q 'summary: 3 skipped, 1 differ, 0 to queue' "$WORK/q4" || fail "differs: $(cat "$WORK/q4")"
+grep -q '^DIFFERS asset WHYPE: listed as' "$WORK/q4" && grep -q 'summary: 4 skipped, 1 differ, 0 to queue' "$WORK/q4" || fail "differs: $(cat "$WORK/q4")"
 ! grep -q 'queueAsset WHYPE' "$WORK/q4" || fail "WHYPE re-queued"
 ok "listed, different config: reported, not re-queued"
 pass
