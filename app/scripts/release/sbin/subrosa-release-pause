@@ -1,0 +1,6 @@
+#!/bin/bash
+# Planned pause, announced to the team before it starts (nothing new goes out until subrosa-release-resume).
+# Usage: subrosa-release-pause [REASON]   e.g. subrosa-release-pause the token address
+. /usr/local/sbin/subrosa-release-common.sh
+reason="$(printf '%s' "$*" | tr -cd 'A-Za-z0-9 .,:_/-' | cut -c1-200)"
+as_runner pause "$reason"

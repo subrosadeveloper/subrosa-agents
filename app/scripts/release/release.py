@@ -38,6 +38,8 @@ Commands:
   release.py init --order F --notes D --base REF --queue REF --launch-at ISO [--needs F]
   release.py set-times --launch-at ISO  move the launch (refused once anything is out)
   release.py hold SLOT [REASON] | resume [SLOT] | resolve SLOT released|rolled_back
+  release.py pause [REASON]             planned pause, announced to the team before it starts (resume to end it)
+  release.py schedule-post [post]       the team's schedule (UTC, team zone, owner zone) from this queue; post sends it
 """
 import datetime as dt
 import fcntl
@@ -308,6 +310,73 @@ def flush_outbox(st):
     return sent
 
 
+# ---------------------------------------------------------------- team posts: plain words, every time in three zones
+# Every time the team reads is UTC first, then the team's zone and the owner's, DST from tzdata (crypto-launch-day#1).
+# paths.conf may set TEAM_TZ (default Europe/Moscow) and OWNER_TZ (default America/New_York); read with .get so a
+# conf without them keeps the defaults. Owner commands (pause, resume, hold, move) post at once when the armed flag is
+# present; otherwise they print the draft only (an unarmed runner posts nothing). Without a bot token the notify wrapper
+# prints a dry run instead of sending.
+def zones(t):
+    """'15:00 UTC Tue Dec 1 (18:00 MSK, 10:00 AM EST Tue Dec 1)' for an ISO UTC time or an aware datetime."""
+    from zoneinfo import ZoneInfo
+    t = (parse(t) if isinstance(t, str) else t).astimezone(UTC)
+    team = t.astimezone(ZoneInfo(CFG.get("TEAM_TZ") or "Europe/Moscow"))
+    own = t.astimezone(ZoneInfo(CFG.get("OWNER_TZ") or "America/New_York"))
+
+    def day(x):
+        return f"{x:%a %b} {x.day}"
+    return (f"{t:%H:%M} UTC {day(t)} ({team:%H:%M} {team.tzname()}, "
+            f"{own.hour % 12 or 12}:{own:%M %p} {own.tzname()} {day(own)})")
+
+
+def next_line(s, st):
+    """The next update that is waiting, with its time in three zones (a time already passed goes out next pass)."""
+    u = next((x for x in s["slots"] if st.get("slots", {}).get(str(x["slot"]), {}).get("status") == "pending"), None)
+    if not u:
+        return "no update is waiting"
+    if parse(u["at"]) <= now():
+        return f"Update {u['slot']} on the next pass (it was due at {zones(u['at'])})"
+    return f"Update {u['slot']} at {zones(u['at'])}"
+
+
+def owner_post(st, text):
+    """A post for an owner command: sent now when the runner is armed, else only printed as a draft."""
+    print(text)
+    if os.path.exists(REAL_FLAG):
+        notify(st, text)
+        flush_outbox(st)
+    else:
+        print("(not posted: the runner is not armed; paste it to the team group if they should know)")
+
+
+def schedule_post(s, st):
+    """The team's schedule from the server queue: one line per update still to come, grouped by UTC day, each time in
+    UTC, the team's zone and the owner's; chunks under 3,800 characters (Telegram's limit is 4,096)."""
+    end = "Each update goes live only after its checks pass; one that fails is held, never released broken."
+    days, order = {}, []
+    for u in s["slots"]:
+        if st.get("slots", {}).get(str(u["slot"]), {}).get("status") not in ("pending", "held", None):
+            continue
+        t = parse(u["at"])
+        d = f"{t:%a %b} {t.day} (UTC day)"
+        if d not in days:
+            days[d] = []
+            order.append(d)
+        days[d].append(f"{zones(t)}: Update {u['slot']}, {u.get('title', u['id'])}")
+    if not order:
+        return [f"No updates left on the schedule.\n{end}"]
+    chunks, cur = [], "Update schedule (times in UTC, then the team's zone and US Eastern)"
+    for d in order:
+        block = "\n\n" + d + "\n" + "\n".join(days[d])
+        if len(cur) + len(block) > 3700:
+            chunks.append(cur)
+            cur = block.strip()
+        else:
+            cur += block
+    chunks.append(cur + "\n\n" + end)
+    return chunks
+
+
 # ---------------------------------------------------------------- schedule
 def schedule():
     s = load("schedule.json", None)
@@ -386,6 +455,9 @@ def cmd_set_times(a):
         slot_times(s, a["--launch-at"])
         save("schedule.json", s)
         say(f"launch moved to {s['launchAt']}; slot 1 {s['slots'][0]['at']}, slot {len(s['slots'])} {s['slots'][-1]['at']}")
+        owner_post(st, f"Launch moved to {zones(s['launchAt'])}. Every update moves with it: Update 1 at "
+                       f"{zones(s['slots'][0]['at'])}, the last (Update {len(s['slots'])}) at {zones(s['slots'][-1]['at'])}.")
+        save("state.json", st)
 
 
 # ---------------------------------------------------------------- picking the next update
@@ -709,11 +781,17 @@ def rollback(st, u, t, reason):
         with open(path("PAUSE"), "w") as f:
             f.write(f"{iso(now())} paused by the runner: rollback of slot {u['slot']} {u['id']} incomplete: {'; '.join(problems)}\n")
         notify(st, f"ROLLBACK INCOMPLETE, releases PAUSED: update {u['slot']} ({u['id']}) {u['title']}\n{reason}\n{'; '.join(problems)}\n"
-               f"Fix by hand, then: subrosa-release-resolve {u['slot']} released|rolled_back and subrosa-release-resume")
+               f"In plain words: a check failed after update {u['slot']} went out and undoing it did not finish, so the "
+               "update may still be live. Users: possibly affected. Nothing else goes out until someone acts. Who acts: "
+               f"the owner, now. Fix by hand, then: subrosa-release-resolve {u['slot']} released|rolled_back and subrosa-release-resume")
     else:
         t["status"], t["reason"] = "rolled_back", reason
         notify(st, f"ROLLED BACK update {u['slot']} ({u['id']}) {u['title']}: {reason}. Reverted on private main "
-                   f"({t['revertSha'][:10]}), update held; updates that need it wait.")
+                   f"({t['revertSha'][:10]}), update held; updates that need it wait.\n"
+                   f"In plain words: Update {u['slot']} was rolled back because a check after it went out failed. Users: "
+                   "possibly for a few minutes; the previous version is back on main. Next: it stays held, the other "
+                   "updates keep their times. Who acts: the owner reads the log (a failure in the check alone is a check "
+                   f"bug until proven); retry with subrosa-release-resume {u['slot']}.")
 
 
 def release_one(st, s, u):
@@ -800,13 +878,15 @@ def before_switch_failed(st, u, t, e):
                    key=f"transient:{str(e)[:40]}")
     elif isinstance(e, Fail) and t["attempts"] < int(CFG["GATE_RETRIES"]):
         t["status"] = "pending"
+        # log only: nothing went out and nobody must act yet; the last failed try is the HELD alert below
         say(f"slot {u['slot']}: {e}; retry {t['attempts']}/{CFG['GATE_RETRIES']} next pass")
-        notify(st, f"Update {u['slot']} ({u['id']}) gate failed, attempt {t['attempts']} of {CFG['GATE_RETRIES']}, retrying: {e}")
     else:
         t["status"], t["reason"], t["heldAt"] = "held", str(e)[:400], iso(now())
         deps = [x["slot"] for x in schedule()["slots"] if u["slot"] in x["needs"]]
         notify(st, f"HELD update {u['slot']} ({u['id']}) {u['title']}: {e}\nUpdates that need it wait: "
-                   f"{', '.join(map(str, deps)) or 'none'}. Others keep releasing. Retry: subrosa-release-resume {u['slot']}")
+                   f"{', '.join(map(str, deps)) or 'none'}. Others keep releasing. Retry: subrosa-release-resume {u['slot']}\n"
+                   "In plain words: this update failed its tests before going out, so it was not released. Users: not "
+                   "affected, nothing changed. Who acts: the owner reads the log.")
         say(f"slot {u['slot']}: HELD: {e}")
     save("state.json", st)
     return False
@@ -1287,7 +1367,11 @@ def tick_pass():
     s, st = schedule(), load("state.json", {})
     clean_stale_locks()
     if os.path.exists(path("PAUSE")):
-        notify(st, "Releases are PAUSED: " + open(path("PAUSE")).read().strip(), key="paused")
+        why = open(path("PAUSE")).read().strip()
+        if not why.startswith(HAND_PAUSE):  # a hand pause was announced by `pause`; nobody must act on it
+            notify(st, "Releases are PAUSED: " + (why or "a PAUSE file with no reason") + "\nIn plain words: no new update "
+                   "goes out until someone resumes. Users: the updates already out stay live. Who acts: the owner reads "
+                   "the reason, fixes it, then runs subrosa-release-resume. Reminder at most once an hour.", key="paused")
         flush_outbox(st)
         save("state.json", st)
         say("paused")
@@ -1366,7 +1450,10 @@ def cmd_hold(a):
         if t["status"] != "pending":
             raise SystemExit(f"refused: slot {a['slot']} is {t['status']}")
         t.update(status="held", reason="held by hand: " + (a.get("reason") or "no reason given"), heldAt=iso(now()))
-        notify(st, f"Update {a['slot']} held by hand; updates that need it wait")
+        save("state.json", st)
+        owner_post(st, f"Update {a['slot']} held by hand; updates that need it wait. In plain words: it will not go out "
+                       f"until someone puts it back (subrosa-release-resume {a['slot']}); the other updates keep their "
+                       "times. Users: not affected.")
         save("state.json", st)
         print(f"slot {a['slot']} held")
 
@@ -1384,6 +1471,7 @@ def cmd_resume(a):
             for k in ("frontendSince", "sitePre", "frontend"):
                 t.pop(k, None)
             print(f"slot {a['slot']} pending again")
+            owner_post(st, f"Update {a['slot']} is back in line after a hold. Next: {next_line(schedule(), st)}.")
         elif os.path.exists(path("PAUSE")):
             bad = [k for k, t in st["slots"].items() if t["status"] == "rollback_failed"]
             if bad:
@@ -1391,7 +1479,51 @@ def cmd_resume(a):
             os.remove(path("PAUSE"))
             st.get("alerts", {}).pop("paused", None)
             print("unpaused")
+            owner_post(st, f"Resumed. Next: {next_line(schedule(), st)}.")
+        else:
+            print("not paused: nothing to resume")
         save("state.json", st)
+
+
+HAND_PAUSE = "paused by hand"
+
+
+def cmd_pause(a):
+    """Pause on purpose (an owner fix, the token address): announced before it starts, one post, no hourly reminder."""
+    with locked():
+        if os.path.exists(path("PAUSE")):
+            print("already paused: nothing changed")
+            return 0
+        reason = re.sub(r"[^A-Za-z0-9 .,:_/-]", "", a.get("reason") or "")[:200].strip()
+        with open(path("PAUSE"), "w") as f:
+            f.write(f"{HAND_PAUSE} at {iso(now())}: {reason or 'no reason given'}\n")
+        st = load("state.json", {})
+        s = schedule()
+        u = next((x for x in s["slots"] if st.get("slots", {}).get(str(x["slot"]), {}).get("status") == "pending"), None)
+        nxt = (f"Next: Update {u['slot']} stays at {zones(u['at'])}." if u and parse(u["at"]) > now()
+               else "Next: the waiting update goes out as soon as we resume." if u else "No update is waiting.")
+        owner_post(st, f"Short planned pause{' to ship ' + reason if reason else ''}. Nothing is broken and nobody is "
+                       f"affected. {nxt}")
+        save("state.json", st)
+        print("paused")
+
+
+def cmd_schedule_post(a):
+    """Print the team's schedule post from this server's queue, save it to STATE_DIR/schedule-post.txt; `post` sends it."""
+    s, st = schedule(), load("state.json", {})
+    chunks = schedule_post(s, st)
+    text = "\n\n----- next message -----\n\n".join(chunks)
+    with open(path("schedule-post.txt"), "w") as f:
+        f.write(text + "\n")
+    if a.get("post"):
+        with locked():
+            st = load("state.json", {})
+            for c in chunks:
+                owner_post(st, c)
+            save("state.json", st)
+    else:
+        print(text)
+        print(f"(saved to {path('schedule-post.txt')}; nothing was posted)")
 
 
 def cmd_resolve(a):
@@ -1429,6 +1561,12 @@ def main(argv):
             a.setdefault("_pos", []).append(rest[i])
             i += 1
     pos = a.get("_pos", [])
+    if cmd == "pause":
+        a["reason"] = " ".join(pos)
+    if cmd == "schedule-post":
+        if pos not in ([], ["post"]):
+            raise SystemExit("usage: release.py schedule-post [post]")
+        a["post"] = pos == ["post"]
     if cmd in ("hold", "resume", "resolve"):
         if pos and not re.fullmatch(r"[1-9]\d?", pos[0]):
             raise SystemExit("refused: slot must be a number 1-99")
@@ -1438,7 +1576,8 @@ def main(argv):
         if cmd != "resume" and not a["slot"]:
             raise SystemExit(f"usage: release.py {cmd} SLOT ...")
     fn = {"tick": cmd_tick, "status": cmd_status, "init": cmd_init, "set-times": cmd_set_times,
-          "hold": cmd_hold, "resume": cmd_resume, "resolve": cmd_resolve}.get(cmd)
+          "hold": cmd_hold, "resume": cmd_resume, "resolve": cmd_resolve, "pause": cmd_pause,
+          "schedule-post": cmd_schedule_post}.get(cmd)
     if not fn:
         print(__doc__)
         return 2

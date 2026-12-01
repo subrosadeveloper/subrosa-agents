@@ -20,3 +20,5 @@ subrosa-release ALL=(root) NOPASSWD: /usr/local/sbin/subrosa-release-vercel
 subrosa-release ALL=(root) NOPASSWD: /usr/local/sbin/subrosa-release-enclave ""
 # The developer login: status, hold, resume, resolve, move-launch (each validates its own arguments).
 subrosa-ops ALL=(root) NOPASSWD: /usr/local/sbin/subrosa-release-status "", /usr/local/sbin/subrosa-release-resume, /usr/local/sbin/subrosa-release-hold, /usr/local/sbin/subrosa-release-resolve, /usr/local/sbin/subrosa-release-move-launch
+# Team posts (crypto-telegram-ops): a planned pause announced before it starts, and the schedule post from this queue.
+subrosa-ops ALL=(root) NOPASSWD: /usr/local/sbin/subrosa-release-pause, /usr/local/sbin/subrosa-release-schedule-post

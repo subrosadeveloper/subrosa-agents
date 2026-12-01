@@ -8,7 +8,7 @@ layout. Nothing here is installed or armed; see "Installing on the box" below.
 | `release.py` | the state machine: `tick` (one pass), `status`, `init`, `set-times`, `hold`, `resume`, `resolve` |
 | `paths.conf.example` | `/etc/subrosa-release/paths.conf` (no secrets) |
 | `needs.json` | declared dependencies from RELEASE-ORDER-ELYSIUM.md; same-file needs are derived by `init` |
-| `sbin/` | root wrappers in `/usr/local/sbin`: `-status`, `-hold`, `-resume`, `-resolve`, `-move-launch` (ops), `-notify`, `-ghrelease`, `-announce` (runner, stdin only, read the root-only tokens; `-announce` posts the square poster with the Release link and then the wide X poster to the team Telegram group after each GitHub Release), `-vercel <sha>` (runner: the Vercel production state of that sha) |
+| `sbin/` | root wrappers in `/usr/local/sbin`: `-status`, `-hold`, `-resume`, `-resolve`, `-move-launch`, `-pause [REASON]`, `-schedule-post [post]` (ops), `-notify`, `-ghrelease`, `-announce` (runner, stdin only, read the root-only tokens; `-announce` posts the square poster with the Release link and then the wide X poster to the team Telegram group after each GitHub Release), `-vercel <sha>` (runner: the Vercel production state of that sha) |
 | `systemd/` | `subrosa-release.service` (oneshot, flock, nice, idle IO, MemoryMax, sets `SUBROSA_RELEASE_ARMED=1`) and `.timer` (every minute, installed disabled) |
 | `sudoers/subrosa-release` | literal rules for sudo-rs (Ubuntu 26.04); also `subrosa-deploy` and `subrosa-restart <unit>` (app/hosting/sbin), one literal unit name each, checked against the unit files by `app/hosting/test_service_names.py` |
 | `sandbox/` | Ubuntu 26.04 + sudo-rs + CI's Bun and Foundry; local bare remotes, fake GitHub/Telegram; `run-sandbox.sh clean|inject` |
@@ -90,7 +90,8 @@ one period after launch; 12 over the 3 days). Each pass after the side channels,
 ## Arming
 A pass releases only when `/etc/subrosa-release/ALLOW_REAL_RELEASE` (fixed path) exists AND the unit set
 `SUBROSA_RELEASE_ARMED=1`. With `SANDBOX=1` every target must be local; the fake clock and `inject.json` work only there.
-Disarm: delete the flag. Pause: `touch <STATE_DIR>/PAUSE`.
+Disarm: delete the flag. Pause: `subrosa-release-pause <what you ship>` (posts "Short planned pause to ship ..." to the team first, no hourly
+reminder); a bare `touch <STATE_DIR>/PAUSE` also stops releases but alerts hourly as an unannounced pause.
 
 ## Runner git identity
 `sync-public.py` refuses public files that contain any committer name or email of the history. Give the release
@@ -104,3 +105,15 @@ deploy, public deploy, signing) with ssh aliases; `queue.git` push from the Mac;
 `NOTES_DIR`/`POSTERS_DIR`; `sync.env`, `env` (GH_TOKEN fine-grained: Contents and Actions read/write on the public repo, TG_TOKEN, TG_CHAT) saved by the owner; the enclave batch launch steps above; Bun 1.4.4
 and Foundry v1.8.4 in the release user's home; `release.py init`; then crypto-release-hardening steps 3 to 5
 (rehearsal, alert test, calibration) and the arming step.
+
+## Team posts (crypto-telegram-ops, crypto-launch-day)
+- Every time the team reads is UTC first, then `TEAM_TZ` (default Europe/Moscow) and `OWNER_TZ` (default
+  America/New_York), DST from tzdata (`zones()`; both may be set in paths.conf).
+- Pause, resume, hold and launch moves post at once in plain words when the armed flag is present; unarmed, they print
+  the draft only. A gate retry that may still heal is log only; HELD, ROLLED BACK, ROLLBACK INCOMPLETE and an
+  unannounced PAUSE say who acts and whether users are affected.
+- `subrosa-release-schedule-post` prints the schedule from this server's queue (saved to `STATE_DIR/schedule-post.txt`,
+  chunks under 3,800 characters); `subrosa-release-schedule-post post` sends it (armed only).
+- No bot token saved yet (`TG_TOKEN` empty in `/etc/subrosa-release/env`): `-notify` and `-announce` print a dry run
+  and exit 0, so nothing piles up to flood the group the day the owner saves the token (set-runner-tokens.sh).
+- The team alert glossary (what each alert means, who acts, what to do) is kept with the private launch docs.

@@ -390,6 +390,20 @@ class TokenCA(unittest.TestCase):
         self.assertFalse(os.path.exists(self.sync_state), "publish-fix makes the public copy, not this pipeline")
         self.assertFalse(os.path.exists(os.path.join(self.d, "home", "PAUSE")), "resumed: this run paused it")
         self.assertIn(addr, open(f"{self.repo}/site/src/data/token.ts").read())
+        # the pause is announced to the team with its reason (crypto-telegram-ops: owner pauses announced first)
+        with open(f"{self.d}/calls.log") as f:
+            self.assertEqual(f.read().splitlines()[0].split(None, 1)[1:], ["the token address"])
+
+    def test_release_state_dir_matches_the_runner(self):
+        """The pause check reads the runner's PAUSE file where release.py keeps it (its STATE_DIR), or a queue the
+        owner paused looks running and the pipeline would resume it."""
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("release", os.path.join(BACKEND, "app/scripts/release/release.py"))
+        rel = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(rel)
+        with open(os.path.join(TCA, "settings.example.json")) as f:
+            self.assertEqual(json.load(f)["releaseHomeDir"], rel.DEFAULTS["STATE_DIR"])
+        self.assertIn(f'S("releaseHomeDir", "{rel.DEFAULTS["STATE_DIR"]}")', open(TL).read())
 
     def test_ignored_senders(self):
         """H: a member, a DM, another chat, a bot, and a fake anonymous admin are ignored silently; a real anonymous admin counts."""

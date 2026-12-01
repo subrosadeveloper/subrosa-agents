@@ -8,7 +8,8 @@
 # Prints one line per check (journal), writes $STATE_DIRECTORY/status.txt, exits 1 when any check fails (the unit
 # then shows failed, which `systemctl --failed` and the release preflight already watch).
 # Optional alert: /etc/subrosa/uptime.env with UPTIME_ALERT_URL=<ops hook>; one POST when the state flips ok->fail or
-# fail->ok (never per run). The hook is the same kind as OPS_ALERT_URL; the URL is never printed.
+# fail->ok (never per run), in plain words; without the hook the same text is printed as a dry run. The hook is the
+# same kind as OPS_ALERT_URL; the URL is never printed.
 # Never touches another tenant's units or ports: only the names below.
 set -u
 export LC_ALL=C
@@ -64,11 +65,30 @@ if [ -d "$STATE" ] && [ -w "$STATE" ]; then
   printf '%s\n' "${lines[@]}" > "$STATE/status.txt.new" && mv -f "$STATE/status.txt.new" "$STATE/status.txt"
 fi
 
+# Alert text in plain words (crypto-telegram-ops): what happened, users, who acts, what to do; the time in UTC, Moscow
+# and US Eastern (DST from tzdata). No hook set yet: the alert is printed as a dry run, never sent.
+zt() { # zt <zone> <format>: this run's time in that zone (GNU date on the box, BSD date in tests on macOS)
+  TZ="$1" date -d "@$epoch" "$2" 2>/dev/null || TZ="$1" date -r "$epoch" "$2"
+}
 cur="${verdict%% *}"
-if [ -n "${UPTIME_ALERT_URL:-}" ] && [ -n "$prev" ] && [ "$prev" != "$cur" ]; then
-  if [ "$cur" = ok ]; then msg="subrosa uptime: recovered $now"
-  else msg="subrosa uptime: $fails check(s) failing $now: $(printf '%s; ' "${lines[@]}" | grep -o 'FAIL[^;]*' | head -3 | tr '\n' ' ')"; fi
-  $CURL -o /dev/null -X POST -H 'Content-Type: text/plain' --data-binary "$msg" "$UPTIME_ALERT_URL" || echo "alert post failed"
+if [ -n "$prev" ] && [ "$prev" != "$cur" ]; then
+  epoch="$(date -u +%s)"
+  when="$(zt UTC '+%H:%M') UTC ($(zt Europe/Moscow '+%H:%M') MSK, $(zt America/New_York '+%l:%M %p' | sed 's/^ //') US Eastern)"
+  if [ "$cur" = ok ]; then
+    msg="Subrosa services are all up again at $when. The service alert before this one is over."
+  else
+    names="$(printf '%s\n' "${lines[@]}" | sed -n 's/^FAIL \([^ ]*\).*/\1/p' | head -5 | paste -sd ',' - | sed 's/,/, /g')"
+    first="${names%%,*}"
+    case "$first" in subrosa-*|postgresql@*) ;; postgres) first=postgresql@18-subrosa ;; *) first="subrosa-$first" ;; esac
+    msg="Subrosa service check: $fails failing ($names) at $when. Users: the app, the agents or the API may not answer"
+    msg="$msg until it is back. Who acts: the developer on call, now: on the server run systemctl status $first"
+    msg="$msg and read its journal; restart it with subrosa-restart <unit>. Details: $(printf '%s; ' "${lines[@]}" | grep -o 'FAIL[^;]*' | head -3 | tr '\n' ' ')"
+  fi
+  if [ -n "${UPTIME_ALERT_URL:-}" ]; then
+    $CURL -o /dev/null -X POST -H 'Content-Type: text/plain' --data-binary "$msg" "$UPTIME_ALERT_URL" || echo "alert post failed"
+  else
+    echo "alert (dry run, no UPTIME_ALERT_URL set): $msg"
+  fi
 fi
 
 [ "$fails" -eq 0 ]

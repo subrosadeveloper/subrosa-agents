@@ -15,8 +15,10 @@ case "$1" in
 esac
 """
 STUB_CURL = """#!/bin/bash
-# prints $STUB_BODY for any url; a POST is recorded in $STUB_POSTS
-for a in "$@"; do [ "$a" = POST ] && { echo post >> "$STUB_POSTS"; exit 0; }; done
+# prints $STUB_BODY for any url; a POST is recorded in $STUB_POSTS with its body (one line each)
+prev=""; post=0; data=""
+for a in "$@"; do [ "$prev" = --data-binary ] && data="$a"; [ "$a" = POST ] && post=1; prev="$a"; done
+[ "$post" = 1 ] && { printf 'post %s\n' "$(printf '%s' "$data" | tr '\n' ' ')" >> "$STUB_POSTS"; exit 0; }
 for a in "$@"; do case "$a" in *%{http_code}*) echo -n 200; exit 0 ;; esac; done
 echo -n "$STUB_BODY"
 """
@@ -46,7 +48,14 @@ class Uptime(unittest.TestCase):
 
     def posts(self):
         p = os.path.join(self.tmp.name, "posts")
-        return open(p).read().count("post") if os.path.exists(p) else 0
+        return len(self.bodies())
+
+    def bodies(self):
+        p = os.path.join(self.tmp.name, "posts")
+        if not os.path.exists(p):
+            return []
+        with open(p) as f:
+            return [l[5:] for l in f.read().splitlines() if l.startswith("post ")]
 
     def test_all_enabled_healthy(self):
         r = self.run_check("postgresql@18-subrosa subrosa-firewall subrosa-mcp")
@@ -83,6 +92,25 @@ class Uptime(unittest.TestCase):
         self.run_check("subrosa-mcp", down="subrosa-mcp", alert="http://hook.invalid/x")  # fail -> fail
         self.run_check("subrosa-mcp", alert="http://hook.invalid/x")          # fail -> ok
         self.assertEqual(self.posts(), 2)
+
+    def test_alert_text_is_plain_words_with_three_zones(self):
+        # crypto-telegram-ops: what happened, are users affected, who acts and what to do; every time in UTC, MSK and
+        # the owner's zone (crypto-launch-day)
+        self.run_check("subrosa-mcp subrosa-relayer", alert="http://hook.invalid/x")
+        self.run_check("subrosa-mcp subrosa-relayer", down="subrosa-relayer", alert="http://hook.invalid/x")
+        self.run_check("subrosa-mcp subrosa-relayer", alert="http://hook.invalid/x")
+        down, up = self.bodies()
+        self.assertTrue(down.startswith("Subrosa service check: 1 failing (subrosa-relayer)"), down)
+        for want in ("Users:", "Who acts:", "systemctl status subrosa-relayer", " UTC ", " MSK", "Eastern"):
+            self.assertIn(want, down)
+        self.assertTrue(up.startswith("Subrosa services are all up again"), up)
+        self.assertNotIn("\u2014", down + up)
+
+    def test_no_alert_hook_prints_a_dry_run(self):
+        self.run_check("subrosa-mcp")
+        r = self.run_check("subrosa-mcp", down="subrosa-mcp")
+        self.assertIn("alert (dry run, no UPTIME_ALERT_URL set): Subrosa service check: 1 failing (subrosa-mcp)", r.stdout)
+        self.assertEqual(self.posts(), 0)
 
 
 if __name__ == "__main__":

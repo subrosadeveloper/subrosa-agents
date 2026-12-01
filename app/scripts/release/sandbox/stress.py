@@ -303,8 +303,10 @@ msgs = dump["messages"]
 if SC == "inject":
     log = open(f"{OUT}/{SC}-passes.log").read()
     t3 = st["slots"]["3"]
-    check("#4 gate fails twice on slot 3: retried, never reverted, released on attempt 3",
-          t3["attempts"] == 3 and "revertSha" not in t3 and sum("Update 3 (U06) gate failed" in m for m in msgs) == 2,
+    # a gate retry heals itself, so it is log only (crypto-telegram-ops: alert only when someone must act)
+    check("#4 gate fails twice on slot 3: retried, never reverted, released on attempt 3, no alert for the retries",
+          t3["attempts"] == 3 and "revertSha" not in t3 and "retry 2/3 next pass" in log
+          and not any("Update 3 (U06) gate failed" in m for m in msgs),
           f"attempts {t3['attempts']}, alerts {sum('Update 3 (U06) gate failed' in m for m in msgs)}")
     check("#4 queue unreachable before slot 6: stays pending, retried, fetch alert, released later",
           status_of(6) == "released" and any("cannot fetch" in m for m in msgs), f"fetch alerts {sum('cannot fetch' in m for m in msgs)}")

@@ -352,6 +352,76 @@ class AnnounceWrapper(unittest.TestCase):
         self.assertNotEqual(p.returncode, 0)
         self.assertIn("sandbox", p.stderr)
 
+    def test_no_bot_token_is_a_dry_run_that_still_checks_the_posters(self):
+        # the owner saves the bot token later (set-runner-tokens.sh): until then a dry run, nothing sent, exit 0
+        with open(self.conf + "env", "w") as f:
+            f.write("GH_TOKEN=ghp_wrappertest_secret_value\nTG_TOKEN=\nTG_CHAT=-1001\n")
+        self.poster("update-01.png")
+        self.poster("update-01-wide.png")
+        p = self.run_w()
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("dry run", p.stdout)
+        self.assertIn("Update 1 of 72", p.stdout)
+        self.assertEqual(FakeTelegram.photos, [])
+        os.remove(os.path.join(self.posters, "update-01.png"))
+        p = self.run_w()
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("missing", p.stderr)
+
+
+NOTIFIER = os.path.join(HERE, "sbin", "subrosa-release-notify")
+
+
+class NotifyWrapper(unittest.TestCase):
+    """The text notifier: sends with a token; without one (the owner adds it later) prints a dry run and exits 0, so the
+    runner's outbox never piles up messages that would flood the group the day the token arrives."""
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeTelegram)
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        FakeTelegram.photos, FakeTelegram.ok = [], True
+        self.conf = os.path.join(self.d, "etc") + "/"
+        os.makedirs(self.conf)
+        with open(self.conf + "paths.conf", "w") as f:
+            f.write("SANDBOX=1\nTG_API=http://127.0.0.1:%d\n" % self.srv.server_address[1])
+        src = open(NOTIFIER).read()
+        self.assertIn('"/etc/subrosa-release/paths.conf"', src)
+        self.w = os.path.join(self.d, "notify")
+        with open(self.w, "w") as f:
+            f.write(src.replace("/etc/subrosa-release/", self.conf))
+
+    def tearDown(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+        shutil.rmtree(self.d, ignore_errors=True)
+
+    def run_w(self, env_text, msg="HELD update 3 (U03) t: red"):
+        with open(self.conf + "env", "w") as f:
+            f.write(env_text)
+        return subprocess.run([sys.executable, "-I", self.w], input=msg, capture_output=True, text=True, timeout=60)
+
+    def test_sends_with_a_token(self):
+        p = self.run_w(SECRET)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(len(FakeTelegram.photos), 1)
+        self.assertIn("/sendMessage", FakeTelegram.photos[0][0])
+        self.assertNotIn("tg_secret", p.stdout + p.stderr)
+
+    def test_no_token_is_a_dry_run_exit_0(self):
+        for env_text in ("", "GH_TOKEN=x\nTG_TOKEN=\nTG_CHAT=-1001\n"):
+            p = self.run_w(env_text)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertIn("dry run", p.stdout)
+            self.assertIn("HELD update 3", p.stdout)
+        self.assertEqual(FakeTelegram.photos, [])
+
+    def test_token_without_chat_is_an_error(self):
+        p = self.run_w("TG_TOKEN=123:tg_secret\n")
+        self.assertNotEqual(p.returncode, 0)
+        self.assertNotIn("tg_secret", p.stdout + p.stderr)
+        self.assertEqual(FakeTelegram.photos, [])
+
 
 GTOKEN = "ghp_" + "enclaveTEST" + "0" * 20
 DIGEST = "sha256:" + "ab" * 32

@@ -10,7 +10,7 @@
   "ownAddresses": [],
   "repoDir": "/var/lib/subrosa-release/backend",
   "releaseUser": "subrosa-release",
-  "releaseHomeDir": "/var/lib/subrosa-release/home",
+  "releaseHomeDir": "/var/lib/subrosa-release/state",
   "allowFile": "/etc/subrosa-release/ALLOW_REAL_DEPLOY",
   "signingKey": null,
   "workDir": "/var/lib/subrosa-release/token-ca-work",

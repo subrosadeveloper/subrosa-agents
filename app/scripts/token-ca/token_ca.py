@@ -677,9 +677,10 @@ class Pipeline:
         if not os.access(wrapper_path("subrosa-release-pause"), os.X_OK):
             self.st["wasPaused"] = None
             return "No release queue is installed on this server: nothing to pause."
-        rh = S("releaseHomeDir", "/var/lib/subrosa-release/home")
+        rh = S("releaseHomeDir", "/var/lib/subrosa-release/state")  # release.py STATE_DIR, where its PAUSE file lives
         self.st["wasPaused"] = os.path.exists(os.path.join(rh, "PAUSE"))
-        sbin("subrosa-release-pause")
+        # the wrapper announces the pause to the team with this reason; a pass holding the runner lock is waited for
+        sbin("subrosa-release-pause", "the token address", tries=30)
         deadline = time.time() + 2 * 3600 * C["wait_s"]
         while True:  # a release already running finishes first
             ups = (load(os.path.join(rh, "state.json"), {}) or {}).get("updates", {})

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Root wrapper: post the message on stdin to the team Telegram group. Token and chat id live in the root-only env
-file (TG_TOKEN, TG_CHAT); the runner never sees them. Exit 0 only when Telegram answered ok. No arguments."""
+file (TG_TOKEN, TG_CHAT); the runner never sees them. Exit 0 only when Telegram answered ok,
+or on a dry run (no TG_TOKEN saved yet: the message is printed, not sent). No arguments."""
 import json, os, sys, urllib.request
 os.umask(0o022)
 if len(sys.argv) > 1:
@@ -18,9 +19,14 @@ e = conf("/etc/subrosa-release/env")
 api = c.get("TG_API", "https://api.telegram.org")
 if c.get("SANDBOX") == "1" and not api.startswith(("http://127.0.0.1", "http://localhost")):
     sys.exit("refused: sandbox with a real Telegram API")
-if not e.get("TG_TOKEN") or not e.get("TG_CHAT"):
-    sys.exit("no TG_TOKEN/TG_CHAT in /etc/subrosa-release/env")
 text = sys.stdin.read()[:4000]
+if not e.get("TG_TOKEN"):
+    # no bot token saved yet (the owner adds it with set-runner-tokens.sh): a dry run, never an error and never queued,
+    # so nothing piles up to flood the group the day the token arrives
+    print("dry run (no TG_TOKEN in /etc/subrosa-release/env yet), would post:\n" + text)
+    sys.exit(0)
+if not e.get("TG_CHAT"):
+    sys.exit("no TG_CHAT in /etc/subrosa-release/env")
 req = urllib.request.Request(f"{api}/bot{e['TG_TOKEN']}/sendMessage", method="POST",
                              data=json.dumps({"chat_id": e["TG_CHAT"], "text": text, "disable_web_page_preview": True}).encode(),
                              headers={"Content-Type": "application/json"})

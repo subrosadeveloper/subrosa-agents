@@ -290,6 +290,123 @@ class T(unittest.TestCase):
             self.assertIn("--ignore-scripts", c)
 
 
+class TeamPosts(unittest.TestCase):
+    """crypto-telegram-ops and crypto-launch-day: every pause, resume and time move is posted in plain words with each
+    time in UTC, the team's zone and the owner's (DST checked); a retry that heals itself is log only; an unarmed runner
+    prints drafts and posts nothing."""
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        R.CFG = dict(R.DEFAULTS, STATE_DIR=self.d, SANDBOX="1", REPO=self.d)
+        os.environ["SUBROSA_NOW"] = "2026-12-01T14:00:00Z"
+        self.flag = os.path.join(self.d, "ALLOW_REAL_RELEASE")
+        open(self.flag, "w").close()
+        self.saved = (R.REAL_FLAG, R.run)
+        R.REAL_FLAG = self.flag
+        self.sent = []
+
+        def fake_run(cmd, cwd=None, env=None, inp=None, timeout=1800):
+            if cmd and str(cmd[-1]).endswith("subrosa-release-notify"):
+                self.sent.append(inp)
+            return 0, ""
+        R.run = fake_run
+        s = fake_sched(3)
+        for u in s["slots"]:
+            u["title"] = f"Title {u['slot']}"
+        R.save("schedule.json", s)
+        R.save("state.json", {"slots": {str(i): {"status": "pending", "attempts": 0, "done": []} for i in (1, 2, 3)}})
+
+    def tearDown(self):
+        R.REAL_FLAG, R.run = self.saved
+        os.environ.pop("SUBROSA_NOW", None)
+        shutil.rmtree(self.d, ignore_errors=True)
+
+    def test_times_in_three_zones_with_dst(self):
+        self.assertEqual(R.zones("2026-12-01T15:00:00Z"), "15:00 UTC Tue Dec 1 (18:00 MSK, 10:00 AM EST Tue Dec 1)")
+        # US clocks go back on the first Sunday of November (2026-11-01 06:00 UTC); Moscow has no DST
+        self.assertEqual(R.zones("2026-11-01T05:30:00Z"), "05:30 UTC Sun Nov 1 (08:30 MSK, 1:30 AM EDT Sun Nov 1)")
+        self.assertEqual(R.zones("2026-11-01T06:30:00Z"), "06:30 UTC Sun Nov 1 (09:30 MSK, 1:30 AM EST Sun Nov 1)")
+        R.CFG["OWNER_TZ"] = "Asia/Dubai"
+        self.assertIn("7:00 PM +04 Tue Dec 1", R.zones("2026-12-01T15:00:00Z"))
+
+    def test_planned_pause_is_announced_once_and_never_nags(self):
+        R.cmd_pause({"reason": "the token address"})
+        self.assertEqual(self.sent, ["Short planned pause to ship the token address. Nothing is broken and nobody is "
+                                     "affected. Next: Update 1 stays at 15:00 UTC Tue Dec 1 (18:00 MSK, 10:00 AM EST Tue Dec 1)."])
+        self.assertTrue(open(R.path("PAUSE")).read().startswith(R.HAND_PAUSE))
+        R.cmd_pause({"reason": "again"})  # already paused: nothing changes, nothing posted
+        R.tick_pass()  # the pass sees the announced hand pause: log only
+        self.assertEqual(len(self.sent), 1)
+
+    def test_a_pause_nobody_announced_alerts_in_plain_words(self):
+        with open(R.path("PAUSE"), "w") as f:
+            f.write("2026-12-01T13:00:00Z paused by the runner: rollback of slot 2 U02 incomplete\n")
+        R.tick_pass()
+        self.assertEqual(len(self.sent), 1)
+        self.assertTrue(self.sent[0].startswith("Releases are PAUSED: "))
+        self.assertIn("Who acts: the owner", self.sent[0])
+
+    def test_resume_posts_the_next_update_time(self):
+        R.cmd_pause({"reason": ""})
+        self.assertTrue(self.sent[0].startswith("Short planned pause. Nothing is broken"))
+        R.cmd_resume({"slot": None})
+        self.assertEqual(self.sent[1], "Resumed. Next: Update 1 at 15:00 UTC Tue Dec 1 (18:00 MSK, 10:00 AM EST Tue Dec 1).")
+        os.environ["SUBROSA_NOW"] = "2026-12-01T15:30:00Z"
+        R.cmd_hold({"slot": "1", "reason": "x"})
+        R.cmd_resume({"slot": "1"})
+        self.assertIn("held by hand", self.sent[2])
+        self.assertIn("Users: not affected", self.sent[2])
+        self.assertTrue(self.sent[3].startswith("Update 1 is back in line after a hold. Next: Update 1 on the next pass "
+                                                "(it was due at 15:00 UTC Tue Dec 1"), self.sent[3])
+
+    def test_moving_the_launch_is_posted_in_three_zones(self):
+        R.cmd_set_times({"--launch-at": "2026-12-02T16:00:00Z"})
+        self.assertEqual(self.sent, ["Launch moved to 16:00 UTC Wed Dec 2 (19:00 MSK, 11:00 AM EST Wed Dec 2). Every update "
+                                     "moves with it: Update 1 at 16:00 UTC Wed Dec 2 (19:00 MSK, 11:00 AM EST Wed Dec 2), "
+                                     "the last (Update 3) at 18:00 UTC Wed Dec 2 (21:00 MSK, 1:00 PM EST Wed Dec 2)."])
+
+    def test_unarmed_owner_commands_print_a_draft_and_post_nothing(self):
+        os.remove(self.flag)
+        R.cmd_set_times({"--launch-at": "2026-12-02T16:00:00Z"})
+        R.cmd_pause({"reason": "a fix"})
+        self.assertEqual(self.sent, [])
+        self.assertEqual(R.load("state.json", {}).get("outbox", []), [])
+
+    def test_gate_retry_is_log_only_and_the_hold_says_who_acts(self):
+        st = R.load("state.json", {})
+        u = R.schedule()["slots"][0]
+        t = st["slots"]["1"]
+        t["attempts"] = 1
+        R.before_switch_failed(st, u, t, R.Fail("bun test red"))
+        self.assertEqual(st.get("outbox", []), [], "a retry that may heal itself is log only")
+        t["attempts"] = int(R.CFG["GATE_RETRIES"])
+        R.before_switch_failed(st, u, t, R.Fail("bun test red"))
+        self.assertEqual(len(st["outbox"]), 1)
+        msg = st["outbox"][0]["text"]
+        self.assertTrue(msg.startswith("HELD update 1 "))
+        self.assertIn("Users: not affected", msg)
+        self.assertIn("Who acts: the owner", msg)
+
+    def test_schedule_post_from_the_queue_in_chunks(self):
+        s = fake_sched(72)
+        for u in s["slots"]:
+            u["title"] = "A plain title of a normal length for one tech update"
+        st = {"slots": {str(i): {"status": "released" if i <= 2 else "pending"} for i in range(1, 73)}}
+        chunks = R.schedule_post(s, st)
+        self.assertGreater(len(chunks), 1)
+        self.assertTrue(all(len(c) < 3800 for c in chunks), [len(c) for c in chunks])
+        text = "\n".join(chunks)
+        self.assertNotIn("Update 1,", text)
+        self.assertNotIn("Update 2,", text)
+        self.assertIn("17:00 UTC Tue Dec 1 (20:00 MSK, 12:00 PM EST Tue Dec 1): Update 3, A plain title", text)
+        self.assertIn("Wed Dec 2 (UTC day)", text)
+        self.assertTrue(chunks[-1].endswith("one that fails is held, never released broken."))
+        self.assertNotIn("\u2014", text)
+        R.cmd_schedule_post({"post": False})
+        self.assertEqual(self.sent, [])
+        self.assertTrue(os.path.exists(R.path("schedule-post.txt")))
+
+
 class Frontend(unittest.TestCase):
     """crypto-tech-updates "Before arming": frontend live = the Vercel production deployment of the landed sha is READY.
     A fake subrosa-release-vercel wrapper answers from a script of states (one per call; NOTOKEN = exit 3)."""

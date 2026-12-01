@@ -1,0 +1,9 @@
+#!/bin/bash
+# The team's update schedule from this server's queue, every time in UTC, the team's zone and the owner's.
+# No argument: print it and save it (nothing posted). "post": send it to the team group (armed runner only).
+. /usr/local/sbin/subrosa-release-common.sh
+case "${1:-}" in
+  "") as_runner schedule-post ;;
+  post) [ $# -eq 1 ] || { echo "usage: subrosa-release-schedule-post [post]" >&2; exit 2; }; as_runner schedule-post post ;;
+  *) echo "usage: subrosa-release-schedule-post [post]" >&2; exit 2 ;;
+esac

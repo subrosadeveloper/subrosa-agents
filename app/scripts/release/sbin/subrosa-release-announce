@@ -4,7 +4,7 @@ stdin: {"tag": "update-NN", "caption": "...", "wide_caption": "..."}. Sends POST
 with `caption`, then POSTERS_DIR/<tag>-wide.png (the X poster) with `wide_caption` when that file exists. Token and
 chat id live in the root-only env file (TG_TOKEN, TG_CHAT); the runner never sees them. POSTERS_DIR belongs to the
 release user, so a poster is opened without following a link, must be a plain file and real PNG bytes: a planted link
-can never send a root-only file to the group. Exit 0 only when Telegram answered ok for every photo. No arguments."""
+can never send a root-only file to the group. Exit 0 only when Telegram answered ok for every photo, or on a dry run (no TG_TOKEN saved yet). No arguments."""
 import json, os, re, stat, sys, urllib.request, uuid
 os.umask(0o022)
 if len(sys.argv) > 1:
@@ -22,8 +22,9 @@ e = conf("/etc/subrosa-release/env")
 api, posters = c.get("TG_API", "https://api.telegram.org"), c.get("POSTERS_DIR", "/var/lib/subrosa-release/posters")
 if c.get("SANDBOX") == "1" and not api.startswith(("http://127.0.0.1", "http://localhost")):
     sys.exit("refused: sandbox with a real Telegram API")
-if not e.get("TG_TOKEN") or not e.get("TG_CHAT"):
-    sys.exit("no TG_TOKEN/TG_CHAT in /etc/subrosa-release/env")
+DRY = not e.get("TG_TOKEN")  # no bot token saved yet: check everything, print what would be sent, send nothing
+if not DRY and not e.get("TG_CHAT"):
+    sys.exit("no TG_CHAT in /etc/subrosa-release/env")
 q = json.load(sys.stdin)
 if not re.fullmatch(r"(update|bonus)-\d\d|fix-\d{4}-\d\d-\d\d-[a-z0-9-]{1,40}", str(q.get("tag", ""))):
     sys.exit("refused: bad tag")
@@ -50,6 +51,9 @@ def png(name, required):
 
 
 def send(name, data, caption):
+    if DRY:
+        print(f"dry run (no TG_TOKEN in /etc/subrosa-release/env yet), would send {name} ({len(data)} bytes) with:\n{caption[:1024]}")
+        return
     b = uuid.uuid4().hex
     parts = []
     for k, v in (("chat_id", e["TG_CHAT"]), ("caption", caption[:1024])):
@@ -74,4 +78,4 @@ wide = png(f"{tag}-wide.png", False)
 send(f"{tag}.png", square, str(q.get("caption", "")))
 if wide is not None:
     send(f"{tag}-wide.png", wide, str(q.get("wide_caption", "")))
-print("announced")
+print("dry run: nothing sent" if DRY else "announced")
