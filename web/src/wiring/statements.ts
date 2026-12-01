@@ -46,9 +46,14 @@ export function verifyProof(root: Hex, lf: Hex, proof: Hex[]): boolean {
   return h === root;
 }
 
-export async function fetchBundle(epoch: number): Promise<Bundle> {
-  const r = await fetch(`${service("statements")}/v1/epochs/${epoch}/bundle`, { credentials: "omit", referrerPolicy: "no-referrer" });
-  if (!r.ok) throw new Error("The statements service has no bundle for that day.");
+/** "daily": the statements book (one epoch per day). "weekly": the Plus weekly performance attestation, its own book
+ *  (one epoch per week), served under /v1/weekly the same way and checked against its own root on chain. */
+export type StatementBook = "daily" | "weekly";
+const bookPath = (book: StatementBook) => (book === "weekly" ? "/v1/weekly" : "/v1");
+
+export async function fetchBundle(epoch: number, book: StatementBook = "daily"): Promise<Bundle> {
+  const r = await fetch(`${service("statements")}${bookPath(book)}/epochs/${epoch}/bundle`, { credentials: "omit", referrerPolicy: "no-referrer" });
+  if (!r.ok) throw new Error(book === "weekly" ? "The statements service has no weekly attestation for that week." : "The statements service has no bundle for that day.");
   return (await r.json()) as Bundle;
 }
 
@@ -65,17 +70,18 @@ export interface StatementFile {
   tag: Hex; sealed: Sealed; payloadHash: Hex; proof: Hex[]; proofOk: boolean; statement: unknown;
 }
 
-export async function loadStatements(m: Master, epoch: number, o: { chainId: number; bundle?: Bundle }): Promise<{ statement: unknown; proofOk: boolean; day: string; file: StatementFile }> {
-  const b = o.bundle ?? (await fetchBundle(epoch));
+export async function loadStatements(m: Master, epoch: number, o: { chainId: number; bundle?: Bundle; book?: StatementBook }): Promise<{ statement: unknown; proofOk: boolean; day: string; file: StatementFile }> {
+  const book = o.book ?? "daily";
+  const b = o.bundle ?? (await fetchBundle(epoch, book));
   const secret = receiptSecretFor(m);
   const tag = keccak256(secret);
   const item = b.items.find((i) => i.tag === tag);
-  if (!item) throw new Error("This account has no statement on that day.");
+  if (!item) throw new Error(book === "weekly" ? "This account has no weekly attestation that week (it is part of Plus)." : "This account has no statement on that day.");
   const root = await chainRoot(o.chainId, b.bookId, epoch);
   const ph = payloadHash(item.sealed); // recomputed from the sealed bytes, never taken from the bundle
   const proofOk = root !== null && b.root === root && verifyProof(root, leafOf(b.bookId, epoch, tag, ph), item.proof);
   let bundleUrl: string | null = null;
-  try { bundleUrl = `${service("statements")}/v1/epochs/${epoch}/bundle`; } catch { /* no service URL in this build */ }
+  try { bundleUrl = `${service("statements")}${bookPath(book)}/epochs/${epoch}/bundle`; } catch { /* no service URL in this build */ }
   const file = (statement: unknown): StatementFile => ({ epoch, day: b.day, bundleUrl, bookId: b.bookId, root: b.root, dataHash: b.dataHash, count: b.count, tag, sealed: item.sealed, payloadHash: ph, proof: item.proof, proofOk, statement });
   if (!proofOk) return { statement: null, proofOk: false, day: b.day, file: file(null) }; // never show a statement the chain root does not vouch for
   const scalar = withRoot((r) => statementScalar(r, m.index));

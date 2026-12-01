@@ -244,6 +244,12 @@ export function LiveProvider({ children, render }: { children?: ReactNode; rende
       setState((s) => ({ ...s, statements: s.statements.map((x) => (x.epoch === epoch ? { ...x, period: r.day, proof: r.proofOk ? "verified" : "failed" } : x)) }));
       return r;
     },
+    async decryptWeekly(week) {
+      const m = pick();
+      const chainId = chainRef.current ?? (await getWallet()?.chainId());
+      if (chainId === undefined) throw new Error("Connect a wallet before this.");
+      return loadStatements(m, week, { chainId, book: "weekly" });
+    },
   }), [state.keys]);
 
   return <ActionsContext.Provider value={actions}>{render(state)}{children}</ActionsContext.Provider>;

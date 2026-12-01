@@ -43,6 +43,8 @@ export interface Actions {
   telegramCode(accountIndex: number): Promise<string>;
   /** Decrypts the selected account's statement for an epoch. */
   decrypt(epoch: number): Promise<{ statement: unknown; proofOk: boolean; day?: string }>;
+  /** The Plus weekly performance attestation for week `week` (its own book, /v1/weekly), decrypted in this browser. */
+  decryptWeekly?(week: number): Promise<{ statement: unknown; proofOk: boolean; day?: string }>;
 }
 
 export const ActionsContext = createContext<Actions | null>(null);

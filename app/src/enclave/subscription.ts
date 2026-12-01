@@ -29,6 +29,17 @@ export function planGate(plans: readonly PlanSpec[], templates: readonly string[
   };
 }
 
+/** Overview 149: the weekly performance attestation is a Plus feature. True when the master's plan in force at
+ *  `nowMs` is Plus; no claim, no plan or a read failure is false (fail closed: the holder is left out that week). */
+export function weeklyGate(plans: readonly PlanSpec[], read: ClaimReader): (master: string, nowMs: number) => Promise<boolean> {
+  return async (master, nowMs) => {
+    const m = master.toLowerCase();
+    const claim = await read(m).catch(() => null);
+    if (!claim) return false;
+    return activePlan(plans, claim.payments, [m], nowMs)?.name === "Plus";
+  };
+}
+
 // ---- the Paid-event half of the ClaimReader (Backend §9: SubscriptionRouter on Elysium) ----
 // Paid(bytes32 indexed accountTag, uint8 planId, uint8 periods, uint64 paidUntil, uint256 amount). The payer is not in
 // the event: pay() moves USDC with transferFrom(msg.sender, ...), so the payer is the `from` of the USDC Transfer logs

@@ -18,6 +18,16 @@ export function Statements({ state }: { state: AppState }) {
   const act = useActions();
   const [real, setReal] = useState<Record<number, Decrypted | string>>({});
   const [saveErr, setSaveErr] = useState<Record<number, string>>({});
+  const [week, setWeek] = useState(1);
+  const [weekly, setWeekly] = useState<string | null>(null);
+  const openWeek = async () => {
+    if (!act?.decryptWeekly) return;
+    setWeekly("Decrypting in this browser.");
+    try {
+      const r = await act.decryptWeekly(week);
+      setWeekly(r.proofOk ? "Proof checked against the weekly root on chain.\n" + JSON.stringify(r.statement, null, 2) : "Proof failed: do not rely on this one.");
+    } catch (e) { setWeekly(errorText(e)); }
+  };
   const toggle = (epoch: number) => { setOpen(open === epoch ? null : epoch); if (act && open !== epoch) act.decrypt(epoch).then((r) => setReal((o) => ({ ...o, [epoch]: r })), (e) => setReal((o) => ({ ...o, [epoch]: errorText(e) }))); };
   const download = async (epoch: number) => {
     if (!act) return;
@@ -35,6 +45,16 @@ export function Statements({ state }: { state: AppState }) {
       <section className="gw-panel">
         <p>One statement per day. They are encrypted to you and decrypted in this browser.</p>
         {state.statements.length === 0 && <p className="muted">No statements yet.</p>}
+      </section>
+      <section className="card" aria-labelledby="weekly-h">
+        <h2 id="weekly-h">Weekly performance attestation</h2>
+        <p>Plus only. One per week, on its own book, encrypted to you and checked against its own root on chain.</p>
+        <p className="row">
+          <label>Week <input type="number" min={1} step={1} value={week} onChange={(e) => setWeek(Math.max(1, Math.floor(Number(e.target.value) || 1)))} /></label>
+          <button className="btn secondary" disabled={!act?.decryptWeekly} onClick={() => void openWeek()}>Decrypt week {week}</button>
+        </p>
+        {!act?.decryptWeekly && <p className="muted">Connect and unlock to read your weekly attestation.</p>}
+        {weekly && <pre className="msg">{weekly}</pre>}
       </section>
       <EnclaveBuild />
       <ul className="list">

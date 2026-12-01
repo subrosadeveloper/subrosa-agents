@@ -14,6 +14,9 @@ import { hlReader } from "./hl-reader";
 import { statementsApi } from "./http";
 import { bindStatements, DAY_MS, ReporterMismatchError, RUN_AT_UTC_MS, StatementsJob } from "./job";
 import { PgStore } from "./store";
+import { WeeklyAttestationJob } from "./weekly";
+import { weeklyGate, type ClaimReader } from "../enclave/subscription";
+import { brand } from "../../../sdk/src/brands/active";
 import type { Hex } from "./types";
 
 async function makeSealer(c: StatementsConfig): Promise<Sealer> {
@@ -22,13 +25,16 @@ async function makeSealer(c: StatementsConfig): Promise<Sealer> {
   return new DevSealer(c.STATEMENTS_DATA_DIR);
 }
 
-const sealedNav = (s: Sealer): NavMemory => {
-  const n = (a: string, v: string) => `statements/nav/${a.toLowerCase()}/${v}`;
+/** `space`: the daily book's NAV history and the weekly book's are kept apart (weekly PnL is week over week). */
+const sealedNav = (s: Sealer, space = "nav"): NavMemory => {
+  const n = (a: string, v: string) => `statements/${space}/${a.toLowerCase()}/${v}`;
   return { get: async (a, v) => ((await s.has(n(a, v))) ? Number(fromUtf8(await s.unseal(n(a, v)))) : null),
     set: async (a, v, x) => { await s.seal(n(a, v), utf8(String(x))); } };
 };
 
-export async function start(env: Record<string, string | undefined> = processEnv(), argv: string[] = process.argv.slice(2)) {
+/** `claims`: the subscription claim reader for the weekly Plus check. Unset: nobody is Plus, so a weekly epoch posts
+ *  the padding leaf only (fail closed); the weekly job itself runs only when STATEMENTS_WEEKLY_BOOK_ID is set. */
+export async function start(env: Record<string, string | undefined> = processEnv(), argv: string[] = process.argv.slice(2), claims?: ClaimReader) {
   const c = loadStatementsConfig(env);
   // the reporter container: it may derive the reporter key, never the agent root or the keeper key (keyroles.ts)
   const sealer = bindKeyRole(await makeSealer(c), keyRole(env.ENCLAVE_KEY_ROLE, "reporter"));
@@ -46,13 +52,21 @@ export async function start(env: Record<string, string | undefined> = processEnv
     alert: (m) => console.log(`ALERT statements: ${m}`) });
   bindStatements(job);
   await job.checkReporter(); // throws ReporterMismatchError: refuse to start
+  const weeklyBookId = c.STATEMENTS_WEEKLY_BOOK_ID as Hex | undefined;
+  const weekly = weeklyBookId ? new WeeklyAttestationJob({ bookId: weeklyBookId, board, reporter, store, log: new ReplayLog(sealer, c.STATEMENTS_DATA_DIR),
+    holders: () => holders.list(), readers: c.STATEMENTS_VENUE_READS === "on" ? { "hl-tradexyz": hlReader(c) } : {},
+    bookOpenedMs: Date.parse(`${c.STATEMENTS_WEEKLY_BOOK_OPENED}T00:00:00Z`), nav: sealedNav(sealer, "weekly-nav"),
+    weeklyFor: weeklyGate(brand.plans, claims ?? (async () => null)),
+    alert: (m) => console.log(`ALERT statements weekly: ${m}`) }) : null;
+  await weekly?.checkReporter(); // the weekly book must name the same reporter (R8)
   if (argv.includes("--once")) {
     const r = await job.runJob(Date.now());
     console.log(`statements once: posted=${r.posted.join(",") || "-"} skipped=${r.skipped || "-"}`);
+    if (weekly) { const w = await weekly.runJob(Date.now()); console.log(`statements weekly once: posted=${w.posted.join(",") || "-"} skipped=${w.skipped || "-"}`); }
     await store.close();
     return null;
   }
-  const app = statementsApi({ store, bookId, corsOrigins: c.STATEMENTS_CORS_ORIGINS });
+  const app = statementsApi({ store, bookId, corsOrigins: c.STATEMENTS_CORS_ORIGINS, ...(weeklyBookId ? { weeklyBookId } : {}) });
   const server = Bun.serve({ port: c.STATEMENTS_PORT, hostname: c.STATEMENTS_HOST, fetch: app.fetch });
   let timer: ReturnType<typeof setTimeout> | null = null;
   const schedule = () => {
@@ -60,11 +74,17 @@ export async function start(env: Record<string, string | undefined> = processEnv
     timer = setTimeout(async () => {
       try { const r = await job.runJob(Date.now()); console.log(`statements: posted=${r.posted.join(",") || "-"} skipped=${r.skipped || "-"}`); }
       catch (e) { console.log(e instanceof ReporterMismatchError ? "ALERT statements: reporter mismatch, job stopped" : "ALERT statements: run failed"); }
+      if (weekly) {
+        // the weekly book after the daily one: its targetEpoch is the last week that has ended, so a daily call posts
+        // each week once (a repeat run finds it posted)
+        try { const w = await weekly.runJob(Date.now()); console.log(`statements weekly: posted=${w.posted.join(",") || "-"} skipped=${w.skipped || "-"}`); }
+        catch (e) { console.log(e instanceof ReporterMismatchError ? "ALERT statements weekly: reporter mismatch" : "ALERT statements weekly: run failed"); }
+      }
       schedule();
     }, next - now);
   };
   schedule();
-  console.log(`statements up chain=${chainId} port=${server.port} reporter=${reporter.address}`);
+  console.log(`statements up chain=${chainId} port=${server.port} reporter=${reporter.address} weekly=${weeklyBookId ? "on" : "off"}`);
   return { server, stop: () => { if (timer) clearTimeout(timer); server.stop(true); void store.close(); } };
 }
 
