@@ -6,6 +6,20 @@
 # CI_LOCAL_SKIP="slither semgrep" skips the named steps.
 set -u
 export PATH="$HOME/.foundry/bin:$HOME/.bun/bin:$HOME/.local/bin:$PATH"
+# bun: the one on PATH, else a known install (macOS Homebrew, the Linux runner box, ~/.bun); its folder goes first on
+# PATH so every step (and bunx) runs the same bun
+BUN="$(command -v bun 2>/dev/null || true)"
+if [ -z "$BUN" ]; then
+  for b in /opt/homebrew/bin/bun /usr/local/bin/bun /var/lib/subrosa-release/.bun/bin/bun /opt/subrosa/bin/bun; do
+    if [ -x "$b" ]; then BUN="$b"; break; fi
+  done
+fi
+if [ -n "$BUN" ]; then
+  export PATH="$(dirname "$BUN"):$PATH"
+else
+  BUN=bun
+  echo "ci-local: bun not found on PATH or in a known location; every bun step fails"
+fi
 ROOT="$(cd "$(dirname "$0")/../.." && pwd -P)"
 OUT="$ROOT/ci-local-out"
 mkdir -p "$OUT"
@@ -76,7 +90,7 @@ step deploy-git     .         python3 -I app/hosting/test_deploy_git.py
 step release-test   .         python3 -I app/scripts/release/test_release.py
 step release-wrap   .         python3 -I app/scripts/release/test_wrappers.py
 step invariants-rows .        /bin/bash .github/scripts/check-invariants-rows.sh
-step monitor-test   app/scripts/monitor /opt/homebrew/bin/bun test
+step monitor-test   app/scripts/monitor "$BUN" test
 step hygiene       .         python3 -I .github/scripts/check-hygiene.py
 # README contracts table == app/deployments/99901.json (passes and says so before the deploy), and the checker's own test
 step readme-deployments . sh -c 'python3 -I .github/scripts/readme-deployments.py --check && python3 -I .github/scripts/test_readme_deployments.py'

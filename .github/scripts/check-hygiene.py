@@ -7,7 +7,11 @@
     and shared libraries may keep a range;
   - CI: every `uses:` in .github/workflows is pinned to a full commit SHA, and every workflow sets `permissions:`;
     the enclave image workflow (D82) runs on workflow_dispatch only, holds `contents: read, packages: write` and no
-    other permission, uses no secret but GITHUB_TOKEN and builds linux/amd64 only; no other workflow may write packages.
+    other permission, uses no secret but GITHUB_TOKEN and builds linux/amd64 only; no other workflow may write packages;
+  - public CI (ci.yml) stays green for no-code reasons too: a daily `schedule:` cron, a concurrency group split by
+    event (a scheduled run never cancels a push run), and every job that installs Foundry retries the install (each
+    attempt but the last has an id and continue-on-error: true, the next one runs only if the previous one failed,
+    the last one can fail the job, every attempt uses the same pin).
 """
 import json
 import pathlib
@@ -95,8 +99,57 @@ for wf in sorted((ROOT / ".github" / "workflows").glob("*.y*ml")):
     if wf.name != "enclave-image.yml" and re.search(r"packages:\s*write", wf.read_text()):
         bad(f"{wf.relative_to(ROOT).as_posix()}: only enclave-image.yml may write packages")
 
+# ---- ci.yml: scheduled, split concurrency, Foundry installs retried
+CI_WF = ROOT / ".github" / "workflows" / "ci.yml"
+if not CI_WF.exists():
+    bad(".github/workflows/ci.yml: missing")
+else:
+    t = CI_WF.read_text()
+    on = re.search(r"^on:\n((?:[ \t]+.*\n|\n)*)", t, re.M)
+    on_text = on.group(1) if on else ""
+    if not re.search(r"^  schedule:\n    - cron: \"[0-9*/,\- ]+\"", on_text, re.M):
+        bad("ci.yml: on: needs a daily schedule: - cron (scheduled runs catch what breaks with no new commit)")
+    for ev in ("push", "workflow_dispatch"):
+        if not re.search(rf"^  {ev}:", on_text, re.M):
+            bad(f"ci.yml: on: lost the {ev} trigger")
+    group = re.search(r"^concurrency:\n  group: (.+)$", t, re.M)
+    if not group or "github.event_name" not in group.group(1):
+        bad("ci.yml: the concurrency group must include ${{ github.event_name }} (a scheduled run must never cancel a push run)")
+    jobs = re.search(r"^jobs:\n(.*)", t, re.M | re.S)
+    for job in re.split(r"^(?=  [A-Za-z0-9_-]+:\n)", jobs.group(1) if jobs else "", flags=re.M):
+        name = re.match(r"  ([A-Za-z0-9_-]+):", job)
+        if not name:
+            continue
+        steps = re.split(r"^(?=      - )", job, flags=re.M)[1:]
+        tries = [st for st in steps if "foundry-rs/foundry-toolchain@" in st]
+        if not tries:
+            continue
+        where = f"ci.yml job {name.group(1)}"
+        if len(tries) < 2:
+            bad(f"{where}: the Foundry install is not retried (one transient download error turns public CI red)")
+            continue
+        pins = {re.search(r"uses:\s*(\S+)", st).group(1) for st in tries}
+        if len(pins) != 1:
+            bad(f"{where}: the Foundry install attempts use different pins {sorted(pins)}")
+        prev = None
+        for i, st in enumerate(tries):
+            last = i == len(tries) - 1
+            cont = re.search(r"^\s+continue-on-error:\s*true\s*$", st, re.M)
+            sid = re.search(r"^\s+(?:- )?id:\s*(\S+)", st, re.M)
+            cond = re.search(r"^\s+(?:- )?if:\s*(.+)$", st, re.M)
+            if not last and not (cont and sid):
+                bad(f"{where}: Foundry attempt {i + 1} needs an id and continue-on-error: true")
+            if last and cont:
+                bad(f"{where}: the last Foundry attempt must be able to fail the job (no continue-on-error)")
+            if prev and not (cond and cond.group(1).strip() == f"steps.{prev}.outcome == 'failure'"):
+                bad(f"{where}: Foundry attempt {i + 1} must run only when attempt {i} failed (if: steps.{prev}.outcome == 'failure')")
+            if i == 0 and cond:
+                bad(f"{where}: the first Foundry attempt must always run")
+            prev = sid.group(1) if sid else None
+
 for p in problems:
     print(f"FAIL {p}")
 if problems:
     sys.exit(f"{len(problems)} hygiene problem(s)")
-print("hygiene: dependencies pinned and frozen, pragmas fixed, actions pinned, enclave image workflow manual and least privilege")
+print("hygiene: dependencies pinned and frozen, pragmas fixed, actions pinned, enclave image workflow manual and least privilege, "
+      "ci.yml scheduled with split concurrency and retried Foundry installs")

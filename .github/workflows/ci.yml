@@ -7,12 +7,17 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  # Daily, off the hour (UTC): catches what changes with no new commit (a moved dependency, a runner image, chain state).
+  schedule:
+    - cron: "17 6 * * *"
 
 permissions:
   contents: read
 
+# Split by event: a newer push still cancels an older push run on the same ref, but a scheduled (or manual) run never
+# cancels a push run, so no push commit is left with a cancelled check.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
 
 env:
@@ -30,7 +35,25 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1.9.2
+      # The Foundry download from GitHub releases fails now and then (HTTP 618 on 2026-12-01, 2 of about 48 installs):
+      # three attempts, 20 s and 60 s apart; only the last one can fail the job.
+      - id: foundry1
+        continue-on-error: true
+        uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1.9.2
+        with:
+          version: ${{ env.FOUNDRY_VERSION }}
+      - if: steps.foundry1.outcome == 'failure'
+        run: sleep 20
+      - id: foundry2
+        if: steps.foundry1.outcome == 'failure'
+        continue-on-error: true
+        uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1.9.2
+        with:
+          version: ${{ env.FOUNDRY_VERSION }}
+      - if: steps.foundry2.outcome == 'failure'
+        run: sleep 60
+      - if: steps.foundry2.outcome == 'failure'
+        uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1.9.2
         with:
           version: ${{ env.FOUNDRY_VERSION }}
       # Unit, fuzz and invariant tests. Fork tests skip because no RPC URL is set.
@@ -64,7 +87,25 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
       # The chain and anvil-cleanup tests start a local anvil (found on PATH when ~/.foundry/bin is absent).
-      - uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1.9.2
+      # The Foundry download from GitHub releases fails now and then (HTTP 618 on 2026-12-01, 2 of about 48 installs):
+      # three attempts, 20 s and 60 s apart; only the last one can fail the job.
+      - id: foundry1
+        continue-on-error: true
+        uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1.9.2
+        with:
+          version: ${{ env.FOUNDRY_VERSION }}
+      - if: steps.foundry1.outcome == 'failure'
+        run: sleep 20
+      - id: foundry2
+        if: steps.foundry1.outcome == 'failure'
+        continue-on-error: true
+        uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1.9.2
+        with:
+          version: ${{ env.FOUNDRY_VERSION }}
+      - if: steps.foundry2.outcome == 'failure'
+        run: sleep 60
+      - if: steps.foundry2.outcome == 'failure'
+        uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1.9.2
         with:
           version: ${{ env.FOUNDRY_VERSION }}
       - run: bun install --frozen-lockfile
@@ -90,7 +131,25 @@ jobs:
         with:
           bun-version: ${{ env.BUN_VERSION }}
       # The relayer and statements tests start a local anvil and deploy from the forge build in contracts/out.
-      - uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1.9.2
+      # The Foundry download from GitHub releases fails now and then (HTTP 618 on 2026-12-01, 2 of about 48 installs):
+      # three attempts, 20 s and 60 s apart; only the last one can fail the job.
+      - id: foundry1
+        continue-on-error: true
+        uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1.9.2
+        with:
+          version: ${{ env.FOUNDRY_VERSION }}
+      - if: steps.foundry1.outcome == 'failure'
+        run: sleep 20
+      - id: foundry2
+        if: steps.foundry1.outcome == 'failure'
+        continue-on-error: true
+        uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1.9.2
+        with:
+          version: ${{ env.FOUNDRY_VERSION }}
+      - if: steps.foundry2.outcome == 'failure'
+        run: sleep 60
+      - if: steps.foundry2.outcome == 'failure'
+        uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1.9.2
         with:
           version: ${{ env.FOUNDRY_VERSION }}
       # The owner scripts (app/scripts/deploy, run by the statements e2e test) call the fixed ~/.foundry/bin paths.
@@ -163,7 +222,25 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1.9.2
+      # The Foundry download from GitHub releases fails now and then (HTTP 618 on 2026-12-01, 2 of about 48 installs):
+      # three attempts, 20 s and 60 s apart; only the last one can fail the job.
+      - id: foundry1
+        continue-on-error: true
+        uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1.9.2
+        with:
+          version: ${{ env.FOUNDRY_VERSION }}
+      - if: steps.foundry1.outcome == 'failure'
+        run: sleep 20
+      - id: foundry2
+        if: steps.foundry1.outcome == 'failure'
+        continue-on-error: true
+        uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1.9.2
+        with:
+          version: ${{ env.FOUNDRY_VERSION }}
+      - if: steps.foundry2.outcome == 'failure'
+        run: sleep 60
+      - if: steps.foundry2.outcome == 'failure'
+        uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1.9.2
         with:
           version: ${{ env.FOUNDRY_VERSION }}
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
