@@ -47,32 +47,38 @@ export class IntentNonces {
   }
 }
 
-/** Idempotent callback handling: each intent nonce is handled at most once. Memory is bounded: past `cap` nonces the
- *  oldest is dropped and every nonce at or below it counts as handled (nonces only increase, so a late duplicate of an
- *  old intent is still refused). */
+/** Idempotent callback handling: each (master, intent nonce) is handled at most once. Nonces count per master on
+ *  chain (lastNonce[master]), so two masters' nonce 1 are two intents, never duplicates. Memory is bounded: past `cap`
+ *  entries the oldest is dropped and every nonce of THAT master at or below it counts as handled (a master's nonces only
+ *  increase, so a late duplicate of an old intent is still refused); other masters' floors never move. */
 export class CallbackDedupe {
-  private seen = new Set<bigint>();
-  private floor = -1n;
+  private seen = new Map<string, { master: string; nonce: bigint }>();
+  private floors = new Map<string, bigint>();
   constructor(private readonly cap = 100_000) { if (!(cap > 0)) throw new Error("cap must be positive"); }
-  /** Runs `fn` if this nonce was never handled; returns true when it ran. A throwing handler leaves the nonce
-   *  unhandled, so the next delivery retries it. */
-  async handle(nonce: bigint, fn: () => Promise<void> | void): Promise<boolean> {
-    if (nonce <= this.floor || this.seen.has(nonce)) return false;
-    this.seen.add(nonce);
-    try { await fn(); } catch (e) { this.seen.delete(nonce); throw e; }
+  private static key(master: string, nonce: bigint): string { return `${master.toLowerCase()}|${nonce}`; }
+  /** Runs `fn` if this (master, nonce) was never handled; returns true when it ran. A throwing handler leaves it
+   *  unhandled, so the next delivery retries it. `master` defaults to one shared key (single-master callers). */
+  async handle(nonce: bigint, fn: () => Promise<void> | void, master = ""): Promise<boolean> {
+    if (this.handled(nonce, master)) return false;
+    const k = CallbackDedupe.key(master, nonce);
+    this.seen.set(k, { master: master.toLowerCase(), nonce });
+    try { await fn(); } catch (e) { this.seen.delete(k); throw e; }
     while (this.seen.size > this.cap) {
-      const oldest = this.seen.values().next().value as bigint;
-      this.seen.delete(oldest);
-      if (oldest > this.floor) this.floor = oldest;
+      const [oldK, old] = this.seen.entries().next().value as [string, { master: string; nonce: bigint }];
+      this.seen.delete(oldK);
+      if (old.nonce > (this.floors.get(old.master) ?? -1n)) this.floors.set(old.master, old.nonce);
     }
     return true;
   }
-  handled(nonce: bigint): boolean { return nonce <= this.floor || this.seen.has(nonce); }
+  handled(nonce: bigint, master = ""): boolean {
+    return nonce <= (this.floors.get(master.toLowerCase()) ?? -1n) || this.seen.has(CallbackDedupe.key(master, nonce));
+  }
 }
 
 /** `paidWei` / `refundedWei`: the settle's escrow outcome (B:181, B:282): the keeper's gas cost paid from the intent's
- *  reserve, and the rest refunded to the master's escrow (IElysiumCoreWriter.EscrowRefunded). */
-export interface CoreWriterCallback { nonce: bigint; ok: boolean; code?: string; orderId?: string; paidWei?: bigint; refundedWei?: bigint }
+ *  reserve, and the rest refunded to the master's escrow (IElysiumCoreWriter.EscrowRefunded). `master`: the intent's
+ *  master; nonces are per master on chain, so the dedupe and the totals key on (master, nonce). */
+export interface CoreWriterCallback { master: string; nonce: bigint; ok: boolean; code?: string; orderId?: string; paidWei?: bigint; refundedWei?: bigint }
 
 /** Backend 2 (W1.5): ElysiumCoreWriter intent emission. A stub until the predeploy exists: no address, no ABI, so
  *  every submit is refused and nothing is emitted. Its callback handler already dedupes by intent nonce. */
@@ -81,17 +87,22 @@ export class CoreWriterKeeper implements KeeperBackend {
   private readonly dedupe: CallbackDedupe;
   /** Escrow totals from handled callbacks only: a duplicate callback never counts twice. */
   readonly escrow = { paidWei: 0n, refundedWei: 0n };
+  /** The same totals per master (lower-case address). */
+  readonly escrowByMaster = new Map<string, { paidWei: bigint; refundedWei: bigint }>();
   constructor(private readonly onResult: (cb: CoreWriterCallback) => Promise<void> | void, cap?: number) { this.dedupe = new CallbackDedupe(cap); }
   async submit(_intent: KeeperIntent, _adapter: VenueAdapter): Promise<PlaceResult> {
     return { ok: false, code: "corewriter_unavailable", raw: null };
   }
   /** The predeploy's async callback. Delivered twice (or late, out of order): handled once. */
   callback(cb: CoreWriterCallback): Promise<boolean> {
+    if (typeof cb.master !== "string" || cb.master === "") return Promise.reject(new Error("callback without master"));
     return this.dedupe.handle(cb.nonce, async () => {
       if ((cb.paidWei ?? 0n) < 0n || (cb.refundedWei ?? 0n) < 0n) throw new Error("negative escrow amount");
       await this.onResult(cb);
       this.escrow.paidWei += cb.paidWei ?? 0n;
       this.escrow.refundedWei += cb.refundedWei ?? 0n;
-    });
+      const m = cb.master.toLowerCase(), t = this.escrowByMaster.get(m) ?? { paidWei: 0n, refundedWei: 0n };
+      this.escrowByMaster.set(m, { paidWei: t.paidWei + (cb.paidWei ?? 0n), refundedWei: t.refundedWei + (cb.refundedWei ?? 0n) });
+    }, cb.master);
   }
 }

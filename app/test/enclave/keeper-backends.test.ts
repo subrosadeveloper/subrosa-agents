@@ -59,9 +59,9 @@ describe("intent nonces and callback dedupe", () => {
   test("a callback delivered twice is handled once; a failing handler is retried on the next delivery", async () => {
     const got: bigint[] = [];
     const k = new CoreWriterKeeper((cb) => { got.push(cb.nonce); });
-    expect(await k.callback({ nonce: 7n, ok: true })).toBe(true);
-    expect(await k.callback({ nonce: 7n, ok: true })).toBe(false);
-    expect(await k.callback({ nonce: 5n, ok: false, code: "x" })).toBe(true); // late, out of order
+    expect(await k.callback({ master: "0xa", nonce: 7n, ok: true })).toBe(true);
+    expect(await k.callback({ master: "0xa", nonce: 7n, ok: true })).toBe(false);
+    expect(await k.callback({ master: "0xa", nonce: 5n, ok: false, code: "x" })).toBe(true); // late, out of order
     expect(got).toEqual([7n, 5n]);
     const d = new CallbackDedupe();
     let n = 0;
@@ -81,14 +81,14 @@ describe("CoreWriter callback escrow (B:181, B:282)", () => {
     const seen: bigint[] = [];
     let fail = true;
     const k = new CoreWriterKeeper((cb) => { if (cb.nonce === 2n && fail) throw new Error("down"); seen.push(cb.nonce); });
-    expect(await k.callback({ nonce: 1n, ok: true, paidWei: 250n, refundedWei: 750n })).toBe(true);
-    expect(await k.callback({ nonce: 1n, ok: true, paidWei: 250n, refundedWei: 750n })).toBe(false);
-    await expect(k.callback({ nonce: 2n, ok: false, paidWei: 100n, refundedWei: 900n })).rejects.toThrow("down");
+    expect(await k.callback({ master: "0xa", nonce: 1n, ok: true, paidWei: 250n, refundedWei: 750n })).toBe(true);
+    expect(await k.callback({ master: "0xa", nonce: 1n, ok: true, paidWei: 250n, refundedWei: 750n })).toBe(false);
+    await expect(k.callback({ master: "0xa", nonce: 2n, ok: false, paidWei: 100n, refundedWei: 900n })).rejects.toThrow("down");
     expect(k.escrow).toEqual({ paidWei: 250n, refundedWei: 750n });
     fail = false;
-    expect(await k.callback({ nonce: 2n, ok: false, paidWei: 100n, refundedWei: 900n })).toBe(true);
+    expect(await k.callback({ master: "0xa", nonce: 2n, ok: false, paidWei: 100n, refundedWei: 900n })).toBe(true);
     expect(k.escrow).toEqual({ paidWei: 350n, refundedWei: 1650n });
     expect(seen).toEqual([1n, 2n]);
-    await expect(k.callback({ nonce: 3n, ok: true, paidWei: -1n })).rejects.toThrow("negative escrow amount");
+    await expect(k.callback({ master: "0xa", nonce: 3n, ok: true, paidWei: -1n })).rejects.toThrow("negative escrow amount");
   });
 });
