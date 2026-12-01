@@ -55,6 +55,14 @@ export function proposerFromEnv(env: Record<string, string | undefined>, provide
   return modelProposer(prov, providers[prov].make(key, env.LLM_MODEL || undefined), Number(cap));
 }
 
+/** The configured model client for the plain-language mandate parser (sentence.ts), or null when no provider is
+ *  set or the path is off. The key is read here only, as for the proposer. */
+export function modelClientFromEnv(env: Record<string, string | undefined>, providers: Readonly<Record<string, ModelProvider>> = MODEL_PROVIDERS): ModelClient | null {
+  const prov = env.LLM_PROVIDER;
+  if (env.LLM_PROPOSER === "off" || !prov || !Object.prototype.hasOwnProperty.call(providers, prov) || !env.LLM_API_KEY) return null;
+  return providers[prov].make(env.LLM_API_KEY, env.LLM_MODEL || undefined);
+}
+
 // ---- redaction: what a proposer may see -------------------------------------------------------------------------
 
 const SYMBOL = /^[A-Z0-9]{1,12}$/;

@@ -1,5 +1,6 @@
 // Enclave service entry point: `bun run enclave`. Config is validated before anything else (R11, R12).
 import { proposerFromEnv } from "../mandate/proposer";
+import { sentenceParserFromEnv } from "../mandate/sentence";
 import { bindKeyRole, keyRole } from "./keyroles";
 import { brand } from "../../../sdk/src/brands/active";
 import { processEnv } from "../config";
@@ -57,6 +58,7 @@ export async function start(env: Record<string, string | undefined> = processEnv
   const dstack = c.ENCLAVE_SEALER === "dstack" ? new DstackClient() : null;
   const composeHash = async () => (dstack ? (await dstack.info()).composeHash : "dev-unmeasured");
   const app = buildApi({ corsOrigins: c.ENCLAVE_CORS_ORIGINS, vault, runner, sealer, network: net, version: c.ENCLAVE_VERSION, composeHash, confirm: httpConfirmer(net), allowedVenues: c.ENCLAVE_VENUES, now: clock,
+    sentence: sentenceParserFromEnv(env), // the plain-language mandate: same provider and key as the proposer
     region: { mode: c.REGION_MODE, trustedProxies: c.REGION_TRUSTED_PROXIES, header: c.REGION_COUNTRY_HEADER,
       lookup: c.REGION_MODE === "db" && c.REGION_DBIP_CSV ? loadDbip(c.REGION_DBIP_CSV) : undefined } });
   const server = c.ENCLAVE_JOBS.includes("api") ? Bun.serve({ port: c.ENCLAVE_PORT, hostname: c.ENCLAVE_HOST, fetch: app.fetch, maxRequestBodySize: 64 * 1024 }) : null;

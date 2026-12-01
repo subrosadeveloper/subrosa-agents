@@ -4,8 +4,17 @@
 import { keccakUtf8 } from "./keccak";
 import { KIND, firstVenueListing, isAllowedMarket, isAllowedVenue, venueMarketId, type Network, type PerpVenue } from "./markets";
 
-export type TemplateId = "weekend-hedge" | "protect" | "quiet-dip";
-export const TEMPLATE_IDS: readonly TemplateId[] = ["weekend-hedge", "protect", "quiet-dip"];
+/** The three starter templates every plan may use. */
+export type StarterId = "weekend-hedge" | "protect" | "quiet-dip";
+export const TEMPLATE_IDS: readonly StarterId[] = ["weekend-hedge", "protect", "quiet-dip"];
+/** A custom mandate (Overview 149, 176: Plus): the user's own set of rules, each with the user's own limits, every
+ *  field inside the same bounds the starter templates use. Only a plan with customMandates may save one. */
+export type TemplateId = StarterId | "custom";
+export const MANDATE_KINDS: readonly TemplateId[] = [...TEMPLATE_IDS, "custom"];
+export interface CustomRule { template: StarterId; params: unknown }
+/** `venue`: the one venue the bound rules (weekend hedge, quiet dip) trade on, derived here, so the runner reads that
+ *  venue's own prices as it does for a single template (FS-1). Rules bound to different venues are refused. */
+export interface CustomParams { rules: CustomRule[]; venue?: PerpVenue }
 
 export interface WeekendHedgeParams { hedgeRatio: number; index: "SPX" | "NDX"; venue: PerpVenue }
 export interface ProtectParams { dropPct: number; coverRatio: number; stocks: string[] }
@@ -31,6 +40,7 @@ export const LIMITS = {
   dipPct: [2, 30],
   weeklyLimitUsd: [50, 50_000],
   listLen: [1, 10],
+  customRules: [1, 3],
 } as const;
 
 const isPlainObject = (x: unknown): x is Record<string, unknown> =>
@@ -81,6 +91,27 @@ function symbols(o: Record<string, unknown>, f: string, check: (sym: string, fie
 
 function parseParams(template: TemplateId, params: unknown, network: Network): unknown {
   switch (template) {
+    case "custom": {
+      const o = object(params, ["rules"]);
+      const v = o.rules;
+      if (v === undefined) throw new ParseError("rules", "required");
+      if (!Array.isArray(v)) throw new ParseError("rules", "not_an_array");
+      const [lo, hi] = LIMITS.customRules;
+      if (v.length < lo || v.length > hi) throw new ParseError("rules", `length_out_of_range_${lo}_${hi}`);
+      const rules = v.map((r, i): CustomRule => {
+        const ro = object(r, ["template", "params"], `rules[${i}]`);
+        const t = ro.template;
+        // a custom mandate is built from the starter rules only: never nested, never an unknown kind
+        if (typeof t !== "string" || !(TEMPLATE_IDS as readonly string[]).includes(t)) throw new ParseError(`rules[${i}].template`, "unknown_template");
+        try { return { template: t as StarterId, params: parseParams(t as StarterId, ro.params, network) }; } catch (e) {
+          if (e instanceof ParseError) throw new ParseError(`rules[${i}].${e.field}`, e.reason);
+          throw e;
+        }
+      });
+      const bound = [...new Set(rules.map((r) => (r.params as { venue?: PerpVenue }).venue).filter((x) => x !== undefined))];
+      if (bound.length > 1) throw new ParseError("rules", "rules_on_different_venues");
+      return (bound.length ? { rules, venue: bound[0] } : { rules }) satisfies CustomParams;
+    }
     case "weekend-hedge": {
       const o = object(params, ["hedgeRatio", "index", "venue"]);
       const hedgeRatio = num(o, "hedgeRatio", LIMITS.hedgeRatio);
@@ -125,7 +156,7 @@ export function canonicalJson(x: unknown): string {
 }
 
 export function parseMandate(template: TemplateId, params: unknown, nowMs: number, network: Network = "mainnet"): Mandate {
-  if (typeof template !== "string" || !TEMPLATE_IDS.includes(template)) throw new ParseError("template", "unknown_template");
+  if (typeof template !== "string" || !MANDATE_KINDS.includes(template)) throw new ParseError("template", "unknown_template");
   if (typeof nowMs !== "number" || !Number.isSafeInteger(nowMs) || nowMs < 0) throw new ParseError("createdMs", "bad_timestamp");
   if (network !== "mainnet" && network !== "testnet") throw new ParseError("network", "unknown_network");
   const p = parseParams(template, params, network);

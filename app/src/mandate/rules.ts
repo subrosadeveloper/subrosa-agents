@@ -4,7 +4,7 @@
 import { nyTime } from "../../../sdk/src/calendar";
 import { heldOn, type Intent } from "../../../sdk/src/policy";
 import { TEMPLATE_MMF, firstVenueListing, type PerpVenue } from "./markets";
-import type { Mandate, ProtectParams, QuietDipParams, WeekendHedgeParams } from "./parse";
+import type { CustomParams, Mandate, ProtectParams, QuietDipParams, WeekendHedgeParams } from "./parse";
 import { closeMinutes, isLastTradingDayOfWeek, isTradingDay, weekOf } from "./time";
 
 export interface MarketView {
@@ -271,8 +271,15 @@ function quietDip(id: string, p: QuietDipParams): Rule {
 }
 
 export function compile(m: Mandate): Rule[] {
-  const tag = m.hash.slice(0, 10);
+  return compileTagged(m, m.hash.slice(0, 10));
+}
+
+function compileTagged(m: Mandate, tag: string): Rule[] {
   switch (m.template) {
+    case "custom":
+      // each rule of a custom mandate compiles exactly as its starter template does, under its own id
+      return (m.params as CustomParams).rules.flatMap((r, i) =>
+        compileTagged({ ...m, template: r.template, params: r.params }, `${tag}:custom:${i}`));
     case "weekend-hedge":
       return [weekendHedge(`${tag}:weekend-hedge`, m.params as WeekendHedgeParams)];
     case "protect": {

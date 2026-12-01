@@ -35,7 +35,10 @@ export interface Actions {
   setVenueAccount(accountIndex: number, selfSubmit: boolean): Promise<void>;
   /** Open account i's vault: by the relayer (selfSubmit false, the vault must hold funds) or from the wallet. */
   openVault(accountIndex: number, selfSubmit: boolean): Promise<void>;
-  saveMandate(template: "weekend-hedge" | "protect" | "quiet-dip", params: unknown): Promise<void>;
+  /** A starter template, or "custom" (Plus: the enclave's plan gate refuses it on other plans). */
+  saveMandate(template: "weekend-hedge" | "protect" | "quiet-dip" | "custom", params: unknown): Promise<void>;
+  /** The plain-language mandate: the enclave reads one sentence into rules; nothing is saved until saveMandate. */
+  previewMandate(text: string): Promise<import("./approvals").MandatePreview>;
   runExit(o: { destination: string; confirmed: string; selfSubmit: boolean; signal?: AbortSignal }, onStep: (s: ExitStep) => void): Promise<void>;
   telegramCode(accountIndex: number): Promise<string>;
   /** Decrypts the selected account's statement for an epoch. */
@@ -45,7 +48,17 @@ export interface Actions {
 export const ActionsContext = createContext<Actions | null>(null);
 export const useActions = (): Actions | null => useContext(ActionsContext);
 
+/** The enclave's mandate error words, in plain words. */
+const MANDATE_ERRORS: Record<string, string> = {
+  plan_custom_mandate: "Custom mandates come with the Plus plan.",
+  llm_provider_unset: "Reading a sentence is not switched on yet. Pick a template below.",
+  not_understood: "That sentence could not be read as a mandate. Try a template below.",
+  bad_params: "That reads as rules outside the limits. Try different numbers.",
+};
+
 export function errorText(e: unknown): string {
   const m = e instanceof Error ? e.message : String(e);
+  const code = typeof e === "object" && e !== null && typeof (e as { code?: unknown }).code === "string" ? (e as { code: string }).code : "";
+  if (Object.prototype.hasOwnProperty.call(MANDATE_ERRORS, code)) return MANDATE_ERRORS[code];
   return m.length > 200 ? "That did not work. Try again." : m;
 }

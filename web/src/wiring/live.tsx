@@ -5,7 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import type { Address } from "viem";
 import type { AppState, Account, VenueKey } from "../types";
 import { ActionsContext, type Actions } from "./actions";
-import { approveHl, setMandate } from "./approvals";
+import { approveHl, previewMandate, setMandate } from "./approvals";
 import { ApiError, enclaveCall } from "./auth";
 import { contractsFor, tokensFor } from "./contracts";
 import { service, wcProjectId } from "./env";
@@ -207,6 +207,9 @@ export function LiveProvider({ children, render }: { children?: ReactNode; rende
       if (chainId === undefined) throw new Error("Connect a wallet before this.");
       await setVenueAccount(m, vaultOfAccount(i, chainId, m), { chainId, selfSubmit });
       setTick((n) => n + 1);
+    },
+    async previewMandate(text) {
+      return previewMandate(pick(), text);
     },
     async saveMandate(template, params) {
       const m = pick();

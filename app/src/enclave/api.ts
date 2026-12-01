@@ -17,6 +17,8 @@
 // one point only, after the venue confirmed the approval (VenueConfirmer; there is no venue without a confirm).
 // No route returns key bytes (R1); errors are generic. The enclave has no withdraw, transfer or revoke route: exits
 // go wallet -> relayer or chain directly (R7), and nothing here can gate or delay one.
+import { sentenceParserFromEnv, type SentenceParser } from "../mandate/sentence";
+import { PROVIDER_UNSET } from "../mandate/proposer";
 import type { PlanGate } from "./subscription";
 import { createHmac, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
 import { Hono, type Context } from "hono";
@@ -97,6 +99,8 @@ export interface ApiDeps {
   logLine?: (s: string) => void;
   /** Plan limits (Solo / Plus) where an account or a mandate is opened; absent until the router is live and read. */
   plans?: PlanGate;
+  /** The plain-language mandate parser (the enclave LLM); unset = no provider, the route answers llm_provider_unset. */
+  sentence?: SentenceParser;
 }
 
 /** Sealed: linkId -> master only. r2-enclave-06: link codes live in memory (10 minutes; a restart just drops them). */
@@ -119,7 +123,7 @@ const MAC_RE = /^[0-9a-f]{64}$/;
 const TS_RE = /^[0-9]{1,16}$/;
 const EPOCH_RE = /^[0-9a-f]{1,32}\.[0-9a-f]{8}\.[0-9a-f]{1,13}$/;
 const MASTERS_PREFIX = "/v1/masters/";
-const ROUTE_METHOD: Record<Route, "GET" | "POST"> = { agents: "POST", "agents/active": "POST", mandate: "POST", "reduce-only": "POST", "tg-link": "POST", status: "GET" };
+const ROUTE_METHOD: Record<Route, "GET" | "POST"> = { agents: "POST", "agents/active": "POST", mandate: "POST", "mandate/parse": "POST", "reduce-only": "POST", "tg-link": "POST", status: "GET" };
 
 /** What the admission step hands a handler: the class, the seat (owners), and the parsed body. Never a raw field. */
 /** keyless: a seated master whose owner check failed, served on the stranger's path and refused at its end (ADM-2). */
@@ -348,9 +352,23 @@ export function buildApi(d: ApiDeps): Hono {
     if (d.plans) {
       const why = await d.plans.gate(a.master, a.t, { kind: "mandate", template: a.body.mandate.template });
       if (why) return c.json({ error: why }, 402);
+    } else if (a.body.mandate.template === "custom") {
+      // custom mandates are a Plus feature (Overview 149): with no plan gate to read, fail closed
+      return c.json({ error: "plan_custom_mandate" }, 402);
     }
     await d.runner.setMandate(a.master, a.body.mandate);
     return c.json({ mandateHash: a.body.mandate.hash });
+  });
+
+  // The plain-language mandate (Overview 34): one sentence -> the parsed rules, for the user to read and confirm. It
+  // saves nothing; the confirmed object goes through the mandate route above (strict parser and plan gate again).
+  app.post(`${MASTERS_PREFIX}:master/mandate/parse`, regionMiddleware("mandate", d.region), async (c) => {
+    const a = admitted<"mandate/parse">(c), s = a.seat!;
+    if (!s.req.take(1, a.t)) return limited(c, s.req.waitMs(1, a.t));
+    if (!s.write.take(1, a.t)) return limited(c, s.write.waitMs(1, a.t));
+    const r = await (d.sentence ?? sentenceParserFromEnv({})).parse(a.body.text, d.network, a.t);
+    if (!r.ok) return c.json({ error: r.error, ...(r.field ? { field: r.field } : {}) }, r.error === PROVIDER_UNSET ? 503 : 422);
+    return c.json(r.preview);
   });
 
   // The user's own brake: on by default; {on:false} lifts it, and only this owner can. Engaging it is never counted

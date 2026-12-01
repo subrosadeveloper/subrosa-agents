@@ -26,7 +26,7 @@ describe("body shape", () => {
     for (const route of ["agents", "agents/active", "mandate"] as const) expect(err(route, "")).toBe("400 bad_body");
   });
   test("an unknown field is a 400 on every route, including prototype names", () => {
-    const base: Record<Route, object> = { agents: { venue: "hl-kinetiq" }, "agents/active": { ticket: "t", signature: SIG, reqKey: KEY }, mandate: { template: "quiet-dip", params: QD }, "reduce-only": { on: true }, "tg-link": {}, status: {} };
+    const base: Record<Route, object> = { agents: { venue: "hl-kinetiq" }, "agents/active": { ticket: "t", signature: SIG, reqKey: KEY }, mandate: { template: "quiet-dip", params: QD }, "mandate/parse": { text: "hedge my stocks over the weekend" }, "reduce-only": { on: true }, "tg-link": {}, status: {} };
     for (const route of ROUTES) {
       if (route === "status") continue;
       for (const k of ["x", "__proto__", "constructor", "toString", "Venue", "venue "]) {

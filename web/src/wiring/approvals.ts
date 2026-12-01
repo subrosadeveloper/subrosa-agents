@@ -44,3 +44,10 @@ export async function setMandate(m: Master, template: string, params: unknown): 
   const r = await enclaveCall<{ mandateHash: `0x${string}` }>(m, "POST", `/v1/masters/${m.address.toLowerCase()}/mandate`, { template, params });
   return r.mandateHash;
 }
+
+/** The enclave's reading of one sentence (the plain-language mandate): the rules to show, and the exact template and
+ *  params to save once the user confirms. Saves nothing. */
+export interface MandatePreview { template: string; params: unknown; rules: string[]; clamped: string[]; hash: `0x${string}` }
+export async function previewMandate(m: Master, text: string): Promise<MandatePreview> {
+  return enclaveCall<MandatePreview>(m, "POST", `/v1/masters/${m.address.toLowerCase()}/mandate/parse`, { text });
+}
