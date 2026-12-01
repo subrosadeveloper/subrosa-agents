@@ -128,7 +128,8 @@ const TAG_RE = /^0x[0-9a-f]{64}$/;
 const ZERO_TAG = `0x${"0".repeat(64)}`;
 export const SUB_TAG_PREFIX = "sub/";
 
-export interface TagBook { get(master: string): Promise<Hex | null>; put(master: string, tag: Hex): Promise<void> }
+/** `mirror` (D81, the trading enclave's book only): re-writes the reporter's plain copy of a tag already sealed. */
+export interface TagBook { get(master: string): Promise<Hex | null>; put(master: string, tag: Hex): Promise<void>; mirror?(master: string, tag: Hex): Promise<void> }
 
 /** Sealed master -> tag records. A bad stored value reads as no tag. */
 export function sealedTagBook(s: { seal(n: string, b: Uint8Array): Promise<void>; unseal(n: string): Promise<Uint8Array>; has(n: string): Promise<boolean> }): TagBook {

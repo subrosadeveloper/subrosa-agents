@@ -274,11 +274,12 @@ export function buildApi(d: ApiDeps): Hono {
   };
 
   /** The agent and its approval for (master, venue, t): a pure function of its inputs and the enclave root (one derivation). */
-  /** Seals a seated master's subscription tag (only called once a seat exists). A repeat of the sealed tag writes
-   *  nothing; a failed seal is one alert line and the request goes on: the plan check then reads what is sealed. */
+  /** Seals a seated master's subscription tag (only called once a seat exists). A repeat of the sealed tag seals
+   *  nothing (D81: it only re-writes the reporter's copy if that is missing); a failed seal is one alert line and the
+   *  request goes on: the plan check then reads what is sealed. */
   const keepTag = async (master: `0x${string}`, tag: `0x${string}`): Promise<void> => {
     if (!d.tags) return;
-    try { if ((await d.tags.get(master)) !== tag) await d.tags.put(master, tag); }
+    try { if ((await d.tags.get(master)) !== tag) await d.tags.put(master, tag); else await d.tags.mirror?.(master, tag); }
     catch { logLine("ALERT sub_tag_seal_failed"); }
   };
 

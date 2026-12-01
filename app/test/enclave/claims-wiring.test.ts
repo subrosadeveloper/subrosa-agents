@@ -195,7 +195,7 @@ describe("claimReaderFromEnv (enclave plan gate and statements weekly gate)", ()
     const src = (f: string) => readFileSync(join(import.meta.dir, "../../src", f), "utf8");
     expect(src("enclave/main.ts")).toMatch(/claimReaderFromEnv\(env, sealer\)/);
     expect(src("enclave/main.ts")).toMatch(/planGate\(brand\.plans, TEMPLATE_IDS, claims\.read, sealer\)/);
-    expect(src("statements/main.ts")).toMatch(/claimReaderFromEnv\(env, sealer\)/);
+    expect(src("statements/main.ts")).toMatch(/claimReaderFromEnv\(env, sealer, "reporter"\)/); // D81: tags from the subtags volume
     expect(src("statements/main.ts")).toMatch(/weeklyGate\(brand\.plans, read \?\?/);
   });
 });

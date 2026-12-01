@@ -1,5 +1,5 @@
 // R13: `docker compose -f app/compose.yaml config` is valid; the image runs as non-root on a read-only root fs; the
-// only writable volume is the sealed data dir; a DevSealer in the image is impossible (build arg + deletion).
+// writable volumes are the sealed data dir and the tags-only subtags dir (D81); a DevSealer in the image is impossible (build arg + deletion).
 // Docker parts run when Docker is installed; the image checks run when `subrosa-enclave-lane:test` has been built
 // (docker build -f app/Dockerfile -t subrosa-enclave-lane:test .), else they say so and skip.
 // FS-2: every image is named by digest (base images, the enclave image, the simulator), the install runs no package
@@ -27,7 +27,7 @@ describe("R13 compose and image", () => {
     expect(users.at(-1)).toBe("1000:1000");
   });
 
-  test.skipIf(!hasDocker)("compose config is valid; read-only, non-root, one writable volume at /data", () => {
+  test.skipIf(!hasDocker)("compose config is valid; read-only, non-root, writable volumes at /data and /subtags (D81) only", () => {
     const r = sh(["docker", "compose", "-f", "compose.yaml", "config", "--format", "json"]);
     expect(r.code).toBe(0);
     const svc = JSON.parse(r.out).services.enclave;
@@ -38,7 +38,7 @@ describe("R13 compose and image", () => {
     expect(svc.image).toMatch(/^subrosa-enclave@sha256:[0-9a-f]{64}$/);
     const vols = svc.volumes as { type: string; target: string; source: string }[];
     const storage = vols.filter((v) => !v.target.endsWith(".sock"));
-    expect(storage).toEqual([expect.objectContaining({ type: "volume", target: "/data" })]);
+    expect(storage).toEqual([expect.objectContaining({ type: "volume", target: "/data" }), expect.objectContaining({ type: "volume", source: "subtags", target: "/subtags" })]);
     for (const v of vols.filter((x) => x.target.endsWith(".sock"))) expect(v.target).toBe("/var/run/dstack.sock");
     expect(svc.tmpfs ?? []).toEqual([]);
   });

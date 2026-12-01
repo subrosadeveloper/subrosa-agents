@@ -20,7 +20,8 @@ RUN rm -f app/src/enclave/sealer-dev.ts \
 FROM oven/bun:1.4.4-alpine@sha256:4cf82f5686b196504fe119db3fcd9185b191f82ece82c40680e597228ec6070a
 COPY --from=build --chown=0:0 /srv /srv
 ENV NODE_ENV=production ENCLAVE_SEALER=dstack ENCLAVE_DATA_DIR=/data ENCLAVE_HOST=0.0.0.0
-RUN mkdir -p /data && chown 1000:1000 /data && chmod 700 /data
+# D81: /subtags is the tags-only volume's mount point; a new named volume takes this owner and mode
+RUN mkdir -p /data /subtags && chown 1000:1000 /data /subtags && chmod 700 /data && chmod 750 /subtags
 USER 1000:1000
 WORKDIR /srv/app
 VOLUME ["/data"]

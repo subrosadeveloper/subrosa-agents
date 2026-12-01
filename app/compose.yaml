@@ -6,6 +6,8 @@
 # per service (never from the host env) and each container's sealer refuses the other roles' signing roots
 # (app/src/enclave/keyroles.ts): enclave = trading key (agent root), keeper = keeper intent signer, reporter =
 # ReceiptBoard reporter. Each has its own sealed volume. The KMS release policy is app/kms.json (pinned devices).
+# D81: one more volume, `subtags`, holds subscription tags only (no keys): the enclave mounts it read-write, the
+# reporter read-only, the keeper not at all.
 name: subrosa-enclave
 services:
   enclave:
@@ -37,12 +39,18 @@ services:
       SUBSCRIPTION_ROUTER: ${SUBSCRIPTION_ROUTER:-}
       SUBSCRIPTION_USDC: ${SUBSCRIPTION_USDC:-}
       SUBSCRIPTION_FROM_BLOCK: ${SUBSCRIPTION_FROM_BLOCK:-}
+      # D81: the tags-only volume (no keys, no secrets); a literal, never from the host env
+      SUBSCRIPTION_TAGS_DIR: /subtags
     ports:
       - "8787:8787"
     volumes:
       - type: volume
         source: sealed-data
         target: /data
+      # D81: the enclave writes each seated master's subscription tag here (read-write); the reporter mounts it read-only
+      - type: volume
+        source: subtags
+        target: /subtags
       - type: bind
         source: /var/run/dstack.sock
         target: /var/run/dstack.sock
@@ -90,10 +98,17 @@ services:
       SUBSCRIPTION_ROUTER: ${SUBSCRIPTION_ROUTER:-}
       SUBSCRIPTION_USDC: ${SUBSCRIPTION_USDC:-}
       SUBSCRIPTION_FROM_BLOCK: ${SUBSCRIPTION_FROM_BLOCK:-}
+      # D81: the tags-only volume (no keys, no secrets); a literal, never from the host env
+      SUBSCRIPTION_TAGS_DIR: /subtags
     volumes:
       - type: volume
         source: reporter-data
         target: /data
+      # D81: read-only: the weekly Plus check reads the tags the enclave wrote, and writes nothing
+      - type: volume
+        source: subtags
+        target: /subtags
+        read_only: true
       - type: bind
         source: /var/run/dstack.sock
         target: /var/run/dstack.sock
@@ -102,3 +117,4 @@ volumes:
   sealed-data: {}
   keeper-data: {}
   reporter-data: {}
+  subtags: {}

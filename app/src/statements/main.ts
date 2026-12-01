@@ -34,14 +34,15 @@ const sealedNav = (s: Sealer, space = "nav"): NavMemory => {
 };
 
 /** `claims`: the subscription claim reader for the weekly Plus check. Unset: the same chain reader the enclave's plan
- *  gate uses, from SUBSCRIPTION_* (claims-env.ts) over this container's sealer; with those unset too nobody is Plus,
+ *  gate uses, from SUBSCRIPTION_* (claims-env.ts), reading tags read-only from the subtags volume the enclave writes
+ *  (D81, SUBSCRIPTION_TAGS_DIR); with those unset too nobody is Plus,
  *  so a weekly epoch posts the padding leaf only (fail closed). The weekly job runs only when STATEMENTS_WEEKLY_BOOK_ID is set. */
 export async function start(env: Record<string, string | undefined> = processEnv(), argv: string[] = process.argv.slice(2), claims?: ClaimReader) {
   const c = loadStatementsConfig(env);
   // the reporter container: it may derive the reporter key, never the agent root or the keeper key (keyroles.ts)
   const sealer = bindKeyRole(await makeSealer(c), keyRole(env.ENCLAVE_KEY_ROLE, "reporter"));
   const reporter = await reporterSigner(sealer);
-  const read = claims ?? claimReaderFromEnv(env, sealer)?.read; // AV2-I4: the weekly gate reads the chain, not "nobody"
+  const read = claims ?? claimReaderFromEnv(env, sealer, "reporter")?.read; // AV2-I4: the weekly gate reads the chain, not "nobody"
   const board = new Board(loadDeployments(c.STATEMENTS_CHAIN_ID, c.STATEMENTS_DEPLOYMENTS_DIR).ReceiptBoard, c.STATEMENTS_RPC_URL);
   const chainId = await board.client.getChainId();
   if (chainId !== c.STATEMENTS_CHAIN_ID) throw new StatementsConfigError(`STATEMENTS_RPC_URL is chain ${chainId}, not ${c.STATEMENTS_CHAIN_ID}`);
