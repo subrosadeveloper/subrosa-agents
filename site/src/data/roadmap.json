@@ -212,8 +212,8 @@
    "day": 1,
    "hours": 20,
    "area": "Hyperliquid",
-   "title": "Replacement keys reuse the name slot",
-   "line": "A replacement agent key takes over the name slot of the key it replaces instead of using up a new one.",
+   "title": "Groundwork for reusing key name slots",
+   "line": "The key approval code can reuse a replaced key's name slot and refuses a name it did not make. Rotations keep using a new slot for now.",
    "kind": "fix",
    "releaseTitle": "Update 21: Agent and key names carry no fixed pattern"
   },
