@@ -41,9 +41,11 @@ jobs:
           epoch="$(sed -n 's/^SOURCE_DATE_EPOCH=\([0-9][0-9]*\)$/\1/p' app/scripts/enclave/lib.sh)"
           [ -n "$epoch" ] || { echo "no SOURCE_DATE_EPOCH in app/scripts/enclave/lib.sh" >&2; exit 1; }
           owner="$(printf '%s' "$OWNER" | tr '[:upper:]' '[:lower:]')"
-          echo "sha=$sha" >> "$GITHUB_OUTPUT"
-          echo "epoch=$epoch" >> "$GITHUB_OUTPUT"
-          echo "image=ghcr.io/$owner/subrosa-enclave" >> "$GITHUB_OUTPUT"
+          {
+            echo "sha=$sha"
+            echo "epoch=$epoch"
+            echo "image=ghcr.io/$owner/subrosa-enclave"
+          } >> "$GITHUB_OUTPUT"
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
