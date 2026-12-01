@@ -6,9 +6,9 @@ Format: a section per milestone, newest first.
 ## Unreleased
 
 ### Region gate restored (D77, replaces D67)
-- The region limits removed under D67 (below) are back, as the spec requires. One country list in
-  `sdk/src/geofence.ts`: US, CA, GB, CH, AE, SG (the venues' own restricted lists) plus CU, IR, KP, SY, RU, BY
-  (sanctions; refreshed before launch). An unknown location is closed. No identity is collected.
+- The region limits removed under D67 (below) are back, as the spec requires: one closed-region list in
+  `sdk/src/geofence.ts` (the venues' own restricted lists plus sanctions, refreshed before launch). An unknown
+  location is closed. No identity is collected.
 - The region service (`app/src/region/`, `GET /v1/region`, template `app/env/region.env.example`) is back. The enclave
   refuses new agents and mandates from a closed region and the relayer refuses open and bind, each with 403
   `{allowed:false}`; the relayer's `REGION_*` keys are back. The web app asks the service before agent setup and
