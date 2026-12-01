@@ -6,7 +6,8 @@ import { join } from "node:path";
 import { loadConfig } from "../../src/enclave/config";
 import { testDir } from "./helpers";
 
-const base = (dir: string) => ({ NET: "mainnet", ENCLAVE_DATA_DIR: dir, ENCLAVE_SEALER: "dstack", ENCLAVE_VENUES: "hl-tradexyz,hl-kinetiq" });
+// D84: a mainnet enclave also needs the edge secret hash; set here so these tests reach the proofs guard
+const base = (dir: string) => ({ NET: "mainnet", ENCLAVE_DATA_DIR: dir, ENCLAVE_SEALER: "dstack", ENCLAVE_VENUES: "hl-tradexyz,hl-kinetiq", ENCLAVE_EDGE_SECRET_SHA256: "ab".repeat(32) });
 
 describe("R11 mainnet guard", () => {
   test("no flag file: refused", () => {

@@ -1,5 +1,8 @@
 # api.subrosa-agents.com (2026-12-01): PROXIED Cloudflare record, same origin rules as mcp. Path routes only;
 # anything else (including /metrics and /v1/admin/*) is 404. The relayer and region stay on the box (127.0.0.1).
+# D84: the gateway URLs are public, so the CVM services trust CF-IPCountry and X-Forwarded-For only with the edge secret
+# header x-subrosa-edge, added here on the statements and enclave upstreams only, from SUBROSA_EDGE_SECRET in Caddy's
+# root-only systemd env file (app/hosting/README.md). Every other upstream drops a client-sent copy.
 # D83: TEMPLATE. The statements service and the enclave api run in the Phala CVM; their upstreams are the gateway URLs
 # in app/deployments/99901.enclave.json. Never install this file as is: render it first
 #   /bin/bash app/hosting/render-api-caddy.sh [app/deployments/99901.enclave.json] [app/hosting/out/api.Caddyfile]
@@ -25,6 +28,7 @@ api.subrosa-agents.com {
 		@region path /v1/region
 		reverse_proxy @relayer 127.0.0.1:8788 {
 			header_up X-Forwarded-For {http.request.header.CF-Connecting-IP}
+			header_up -x-subrosa-edge
 			header_up -CF-Connecting-IP
 			header_up -CF-IPCountry
 			header_up -CF-Ray
@@ -35,6 +39,7 @@ api.subrosa-agents.com {
 		reverse_proxy @statements https://@@STATEMENTS_HOSTPORT@@ {
 			header_up Host @@STATEMENTS_HOST@@
 			header_up X-Forwarded-For {http.request.header.CF-Connecting-IP}
+			header_up x-subrosa-edge {env.SUBROSA_EDGE_SECRET}
 			header_up -CF-Connecting-IP
 			header_up -CF-IPCountry
 			header_up -CF-Ray
@@ -49,6 +54,7 @@ api.subrosa-agents.com {
 		reverse_proxy @enclave https://@@ENCLAVE_HOSTPORT@@ {
 			header_up Host @@ENCLAVE_HOST@@
 			header_up X-Forwarded-For {http.request.header.CF-Connecting-IP}
+			header_up x-subrosa-edge {env.SUBROSA_EDGE_SECRET}
 			header_up -CF-Connecting-IP
 			header_up -CF-Ray
 			header_up -CF-Visitor
@@ -60,6 +66,7 @@ api.subrosa-agents.com {
 		}
 		reverse_proxy @region 127.0.0.1:8789 {
 			header_up X-Forwarded-For {http.request.header.CF-Connecting-IP}
+			header_up -x-subrosa-edge
 			header_up -CF-Connecting-IP
 			header_up -CF-Ray
 			header_up -CF-Visitor

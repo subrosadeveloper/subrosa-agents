@@ -111,11 +111,12 @@ export function net48(bucket: string): string {
   return `${bucket.slice(0, -5).split(":").slice(0, 3).join(":")}::/48`;
 }
 
-/** The transport peer, or, only when the peer itself is a trusted proxy (the gateway's own address), the right-most
- *  X-Forwarded-For hop it did not vouch for. Left-most hops are whatever the client sent and are never read. */
-export function clientIp(req: Request, peer: string | undefined, trustedProxies: string[]): string {
+/** The transport peer, or, only when the peer itself is a trusted proxy (the gateway's own address) and (D84) the
+ *  request carries the edge secret when one is configured, the right-most X-Forwarded-For hop it did not vouch for. Left-most hops are whatever the client sent and are never read. */
+export function clientIp(req: Request, peer: string | undefined, trustedProxies: string[], edge?: (req: Request) => boolean): string {
   if (!peer) return "unknown";
   if (!inRange(peer, trustedProxies)) return ipBucket(peer);
+  if (edge && !edge(req)) return ipBucket(peer); // D84: no edge secret = X-Forwarded-For not ours, never read
   const hops = (req.headers.get("x-forwarded-for") ?? "").split(",").map((s) => s.trim()).filter(Boolean);
   for (let i = hops.length - 1; i >= 0; i--) if (!inRange(hops[i], trustedProxies)) return ipBucket(hops[i]);
   return ipBucket(peer);

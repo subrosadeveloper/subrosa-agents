@@ -38,6 +38,25 @@ def render(rec, out_name="api.Caddyfile"):
     return r, body
 
 
+def render_with(template_text, rec=GOOD):
+    """render() against a modified copy of the template (SUBROSA_API_CADDY_TEMPLATE)."""
+    d = tempfile.mkdtemp(prefix="render-caddy-")
+    t = os.path.join(d, "api.Caddyfile")
+    with open(t, "w") as f:
+        f.write(template_text)
+    p = os.path.join(d, "99901.enclave.json")
+    with open(p, "w") as f:
+        json.dump(rec, f)
+    out = os.path.join(d, "out", "api.Caddyfile")
+    r = subprocess.run(["/bin/bash", SCRIPT, p, out], capture_output=True, text=True,
+                       env={"PATH": "/usr/bin:/bin:/opt/homebrew/bin", "LC_ALL": "C", "SUBROSA_API_CADDY_TEMPLATE": t})
+    return r, (slurp(out) if os.path.exists(out) else None)
+
+
+EDGE_SET = "\t\t\theader_up x-subrosa-edge {env.SUBROSA_EDGE_SECRET}\n"
+EDGE_DROP = "\t\t\theader_up -x-subrosa-edge\n"
+
+
 def site_block(text):
     """The api.subrosa-agents.com { ... } block: its route's matchers and proxies, in order."""
     start = text.index("api.subrosa-agents.com {")
@@ -99,6 +118,45 @@ class RenderApiCaddy(unittest.TestCase):
         self.assertNotIn("@@", body)
         self.assertTrue(body.startswith("# RENDERED by app/hosting/render-api-caddy.sh"))
         self.assertNotIn("TEMPLATE", body)
+
+    def test_edge_secret_header_reaches_the_cvm_upstreams_only(self):
+        """D84: the box Caddy vouches for CF-IPCountry and X-Forwarded-For with x-subrosa-edge, taken from its own env
+        at request time; the box upstreams drop a client-sent copy; no secret value is ever written into the file."""
+        r, body = render(GOOD)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        _, proxies, _ = site_block(body)
+        by = {name: blk for name, _, blk in proxies}
+        for name in ("statements", "enclave"):
+            self.assertEqual(by[name].count(EDGE_SET), 1, name)
+            self.assertNotIn(EDGE_DROP, by[name], name)
+        for name in ("relayer", "region"):
+            self.assertNotIn(EDGE_SET, by[name], name)
+            self.assertEqual(by[name].count(EDGE_DROP), 1, name)
+        code = [l for l in body.splitlines() if not l.lstrip().startswith("#")]
+        self.assertEqual(sum("x-subrosa-edge" in l for l in code), 4)
+        self.assertNotRegex(body, r"x-subrosa-edge [^{\n]")  # only the env placeholder, never a literal value
+        self.assertIn("x-subrosa-edge", r.stdout)
+
+    def test_a_template_that_misplaces_the_edge_header_renders_nothing(self):
+        t = slurp(TEMPLATE)
+        e_host = "\t\t\theader_up Host @@ENCLAVE_HOST@@\n"
+        relayer = "\t\treverse_proxy @relayer 127.0.0.1:8788 {\n"
+        bad = {
+            "missing on enclave": t.replace(e_host + "\t\t\theader_up X-Forwarded-For {http.request.header.CF-Connecting-IP}\n" + EDGE_SET,
+                                            e_host + "\t\t\theader_up X-Forwarded-For {http.request.header.CF-Connecting-IP}\n", 1),
+            "sent to the relayer": t.replace(relayer, relayer + EDGE_SET, 1),
+            "not dropped on region": t.replace("\t\treverse_proxy @region 127.0.0.1:8789 {\n\t\t\theader_up X-Forwarded-For {http.request.header.CF-Connecting-IP}\n" + EDGE_DROP,
+                                               "\t\treverse_proxy @region 127.0.0.1:8789 {\n\t\t\theader_up X-Forwarded-For {http.request.header.CF-Connecting-IP}\n", 1),
+            "a literal secret": t.replace("{env.SUBROSA_EDGE_SECRET}", "s3cr3t-literal", 1),
+        }
+        for name, text in bad.items():
+            self.assertNotEqual(text, t, f"{name}: the fixture did not change the template")
+            r, body = render_with(text)
+            self.assertNotEqual(r.returncode, 0, name)
+            self.assertIn("x-subrosa-edge", r.stderr, name)
+            self.assertIsNone(body, f"{name}: a file was rendered")
+        r, body = render_with(t)
+        self.assertEqual(r.returncode, 0, r.stderr)
 
     def test_cloudflare_gate_and_http_redirect_kept(self):
         _, body = render(GOOD)

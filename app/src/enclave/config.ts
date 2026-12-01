@@ -15,6 +15,7 @@ export type Job = (typeof JOBS)[number];
 const KNOWN = [
   "ENCLAVE_PORT", "ENCLAVE_HOST", "ENCLAVE_DATA_DIR", "ENCLAVE_SEALER", "ENCLAVE_VENUES", "ENCLAVE_JOBS", "ENCLAVE_MAINNET_PROOFS", "ENCLAVE_MAINNET_PROOFS_JSON",
   "ENCLAVE_OPERATOR_TOKEN_SHA256", "ENCLAVE_BOT_TOKEN_SHA256", "ENCLAVE_TICK_MS", "ENCLAVE_SEATS_MAX", "ENCLAVE_VERSION", "ENCLAVE_HL_DEXES", "ENCLAVE_CORS_ORIGINS", "ENCLAVE_KEY_ROLE",
+  "ENCLAVE_EDGE_SECRET_SHA256",
 ] as const;
 
 export class ConfigError extends Error {}
@@ -53,6 +54,9 @@ const Schema = z.object({
   ENCLAVE_MAINNET_PROOFS_JSON: z.string().max(4096).optional(),
   ENCLAVE_OPERATOR_TOKEN_SHA256: hash.optional(),
   ENCLAVE_BOT_TOKEN_SHA256: hash.optional(),
+  // D84: sha256 hex of the edge secret the box Caddy sends as x-subrosa-edge (src/edge.ts). Only a request carrying it
+  // may assert CF-IPCountry or X-Forwarded-For; required on mainnet (the gateway URLs are public).
+  ENCLAVE_EDGE_SECRET_SHA256: z.string().regex(/^[0-9a-f]{64}$/, "must be 64 lowercase hex chars (sha256 of the edge secret)").optional(),
   ENCLAVE_TICK_MS: z.coerce.number().int().min(1000).max(3_600_000).default(60_000),
   // D37: seat capacity N_MAX, an operator setting (no new image to change it); alert lines at 80% and on refusals
   ENCLAVE_SEATS_MAX: z.coerce.number().int().min(1).max(1_000_000).default(10_000),
@@ -91,6 +95,7 @@ export function loadConfig(raw: Record<string, string | undefined>): EnclaveConf
     const d = HL_VENUE_DEX[v as HlVenue];
     if (d !== undefined && !c.ENCLAVE_HL_DEXES.includes(d)) throw new ConfigError(`venue ${v} trades on dex "${d || "core"}", which ENCLAVE_HL_DEXES does not allow`);
   }
+  if (c.NET === "mainnet" && !c.ENCLAVE_EDGE_SECRET_SHA256) throw new ConfigError("NET=mainnet needs ENCLAVE_EDGE_SECRET_SHA256 (D84: without it anyone reaching the gateway URL could assert a country)");
   if (c.NET === "mainnet") mainnetGuard(c.ENCLAVE_VENUES, c.ENCLAVE_MAINNET_PROOFS, c.ENCLAVE_MAINNET_PROOFS_JSON);
   return c;
 }

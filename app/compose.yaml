@@ -27,6 +27,9 @@ services:
       ENCLAVE_KEY_ROLE: trading
       ENCLAVE_OPERATOR_TOKEN_SHA256: ${ENCLAVE_OPERATOR_TOKEN_SHA256:-}
       ENCLAVE_BOT_TOKEN_SHA256: ${ENCLAVE_BOT_TOKEN_SHA256:-}
+      # D84: sha256 of the edge secret the box Caddy sends (x-subrosa-edge); only then are CF-IPCountry and
+      # X-Forwarded-For trusted. Required on mainnet (config.ts). The trading enclave only; the secret never enters the CVM.
+      ENCLAVE_EDGE_SECRET_SHA256: ${ENCLAVE_EDGE_SECRET_SHA256:-}
       # R11: a NET=mainnet enclave refuses to boot without this path to the agent-cannot-withdraw flag file
       # (app/src/enclave/config.ts mainnetGuard); testnet ignores it. The trading enclave only.
       ENCLAVE_MAINNET_PROOFS: ${ENCLAVE_MAINNET_PROOFS:-}
@@ -107,6 +110,9 @@ services:
       STATEMENTS_WEEKLY_BOOK_ID: ${STATEMENTS_WEEKLY_BOOK_ID:-}
       STATEMENTS_WEEKLY_BOOK_OPENED: ${STATEMENTS_WEEKLY_BOOK_OPENED:-}
       STATEMENTS_DATABASE_URL: ${STATEMENTS_DATABASE_URL:-}
+      # D84: the site's origins may read bundles and register from a browser (exact https origins, never *). The
+      # reporter reads no client address, so it needs no edge secret.
+      STATEMENTS_CORS_ORIGINS: ${STATEMENTS_CORS_ORIGINS:-https://subrosa-agents.com,https://www.subrosa-agents.com}
       # D79: the plan gate and the weekly Plus check read the SubscriptionRouter (app/src/enclave/claims-env.ts)
       SUBSCRIPTION_RPC_URL: ${SUBSCRIPTION_RPC_URL:-}
       SUBSCRIPTION_ROUTER: ${SUBSCRIPTION_ROUTER:-}

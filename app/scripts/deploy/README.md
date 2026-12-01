@@ -56,11 +56,12 @@ Before it, the owner (once, in his own Terminal): signs up at Phala Cloud, tops 
 Inputs:
 - `app/deployments/99901.json` (the deploy record, step 4) and `app/deployments/99901.books.env` (`book-env.sh 99901 <rpcUrl>`).
 - `~/.subrosa/phala/99901.operator.env`, mode 600, one `KEY=value` per line: `ENCLAVE_OPERATOR_TOKEN_SHA256`,
-  `ENCLAVE_BOT_TOKEN_SHA256`, the `REGION_*` values, `STATEMENTS_RPC_URL`, `STATEMENTS_DATABASE_URL`,
+  `ENCLAVE_BOT_TOKEN_SHA256`, `ENCLAVE_EDGE_SECRET_SHA256` (D84, required on mainnet: written by
+  `app/hosting/owner/make-edge-secret.sh`, runbook in app/hosting/README.md), the `REGION_*` values, `STATEMENTS_RPC_URL`, `STATEMENTS_DATABASE_URL`,
   `ENCLAVE_MAINNET_PROOFS_JSON` (the agent-cannot-withdraw flags as one line of compact JSON, e.g.
   `{"hl-tradexyz":"VERIFIED","hl-kinetiq":"VERIFIED"}`, sealed with the rest; `ENCLAVE_MAINNET_PROOFS`, a path inside
-  the CVM, is the other option, never both), optionally `ENCLAVE_CORS_ORIGINS`
-  (the compose default is `https://subrosa-agents.com,https://www.subrosa-agents.com`). Only keys the compose forwards
+  the CVM, is the other option, never both), optionally `ENCLAVE_CORS_ORIGINS` and `STATEMENTS_CORS_ORIGINS`
+  (both compose defaults are `https://subrosa-agents.com,https://www.subrosa-agents.com`; never `*`). Only keys the compose forwards
   are accepted; `NET`, the chain id and the four book keys (daily and weekly, from `99901.books.env`) are derived.
 - `PHALA_IMAGE_REPO`: the registry path of the linux/amd64 image (the digest stays the one in `app/compose.yaml`).
 
@@ -75,16 +76,20 @@ Still open on launch day (the 2026-12-01 dry run found them; nothing here closes
   arm64, no amd64 emulation installed) `DOCKER_DEFAULT_PLATFORM=linux/amd64 bash app/scripts/enclave/build.sh --pin`
   stops at the first RUN step (exit 255). Run it on an amd64 docker host, commit `app/compose.yaml` and
   `app/app-compose.json`, then push that image to the registry named by `PHALA_IMAGE_REPO`.
-- Compose hash after the 2026-12-01 forwards, the inline proofs key and the D83 reporter port, before that pin: `8a7ffc4dbfe8005f6b303891dd04ceaff43c05ac1d8d2b1cb28c216a364e15f8` (`bash app/scripts/enclave/app-compose.sh --check`; was `5626014a...` before D83).
+- Compose hash after the 2026-12-01 forwards, the inline proofs key, the D83 reporter port and the D84 forwards
+  (`ENCLAVE_EDGE_SECRET_SHA256` to the enclave, `STATEMENTS_CORS_ORIGINS` to the reporter), before that pin:
+  `b493bed931be5b1a01b3814f9fcf86dfded4b968749b57948363872d92c3ab0e` (`bash app/scripts/enclave/app-compose.sh --check`;
+  was `8a7ffc4d...` before D84, `5626014a...` before D83).
 
 Steps:
 1. Dry run (default): `PHALA_IMAGE_REPO=<registry>/subrosa-enclave /bin/bash app/scripts/deploy/phala-deploy.sh`. It checks
    the CLI is logged in (`phala status`, read-only), writes the CVM compose to `app/scripts/deploy/out/99901/phala-compose.yaml`
    (every image `<registry>/subrosa-enclave@sha256:<digest>`), writes the sealed env to `~/.subrosa/phala/99901.sealed.env`
    (mode 600), prints the plan and the hourly cost, and sends nothing. Any missing input is listed by variable name, never
-   by value. The compose forwards, each to its own container only: `ENCLAVE_MAINNET_PROOFS_JSON`, `ENCLAVE_MAINNET_PROOFS` and `ENCLAVE_CORS_ORIGINS`
-   to the trading enclave, `STATEMENTS_WEEKLY_BOOK_ID` and `STATEMENTS_WEEKLY_BOOK_OPENED` to the reporter (sealed from
-   `99901.books.env` like the daily pair). A NET=mainnet enclave still refuses to boot unless exactly one of the inline proofs or the
+   by value. The compose forwards, each to its own container only: `ENCLAVE_MAINNET_PROOFS_JSON`, `ENCLAVE_MAINNET_PROOFS`,
+   `ENCLAVE_CORS_ORIGINS` and `ENCLAVE_EDGE_SECRET_SHA256` to the trading enclave, `STATEMENTS_WEEKLY_BOOK_ID`,
+   `STATEMENTS_WEEKLY_BOOK_OPENED` (sealed from `99901.books.env` like the daily pair) and `STATEMENTS_CORS_ORIGINS` to
+   the reporter. On mainnet the dry run refuses a missing or malformed `ENCLAVE_EDGE_SECRET_SHA256` (D84). A NET=mainnet enclave still refuses to boot unless exactly one of the inline proofs or the
    proofs path is set and it names every enabled venue VERIFIED, known venue ids only (app/src/enclave/config.ts
    mainnetGuard); the dry run applies the same check to the inline JSON.
 2. Apply: the same command with `--apply`. It refuses without the deploy record or a passing dry run of the same inputs,
@@ -103,6 +108,9 @@ Steps:
 
 ### Launch day in order (D83: statements and the enclave api run in the CVM, the api host reaches them)
 
+0. The edge secret (D84, app/hosting/README.md "Runbook: the edge secret"):
+   `SUBROSA_SSH=<the server's root ssh alias> /bin/bash app/hosting/owner/make-edge-secret.sh` (secret root-only on the
+   box, its sha256 in the operator env; neither shown).
 1. Deploy the CVM: dry run, then `--apply` (above). It writes `app/deployments/99901.enclave.json` with `enclaveUrl`
    and `statementsUrl`; commit it.
 2. Render the api host Caddyfile on this Mac: `/bin/bash app/hosting/render-api-caddy.sh` (reads that record, writes
@@ -121,7 +129,8 @@ Steps:
    c. Validate: `caddy validate --config /etc/caddy/Caddyfile`; on a failure restore the backup and stop. Then
       `chown caddy:caddy /var/log/caddy/subrosa-api.log` (validate as root can recreate it root-owned and break the reload).
    d. `systemctl reload caddy` (reload, never restart), then `journalctl -u caddy -n 50 --no-pager`: no TLS or upstream
-      errors.
+      errors. Exception, once: the first install after step 0 needs `systemctl restart caddy` instead, because Caddy
+      reads the edge secret env file only at start (app/hosting/README.md, D84 step 2).
 4. Check from outside (any network, through Cloudflare): `curl -sS https://api.subrosa-agents.com/v1/epochs/latest`
    names the daily book id (same as `99901.books.env`); `/v1/weekly/epochs/latest` answers 200 or the not-mounted 404
    from the statements service (JSON), never Caddy's empty 404; `curl -sS -X POST https://api.subrosa-agents.com/v1/holders`

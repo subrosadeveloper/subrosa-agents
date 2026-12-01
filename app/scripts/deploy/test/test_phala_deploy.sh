@@ -23,6 +23,7 @@ SECRET_DB="postgres://subrosa:${DB_MARK}@db.internal:5432/statements"
 SECRET_RPC="https://rpc.example/v2/${RPC_MARK}"
 OP_HASH="aa$(printf '%062d' 7)"
 BOT_HASH="bb$(printf '%062d' 9)"
+EDGE_HASH="ee$(printf '%062d' 5)"
 
 BIN="$WORK/bin"; STATE="$WORK/stub"; mkdir -p "$BIN" "$STATE"
 cat > "$BIN/npx" <<EOF
@@ -65,8 +66,8 @@ setup_inputs() { # fresh deploy record, books env and operator env
   rm -rf "$WORK/phala" "$STATE"/*; mkdir -p "$WORK/phala"
   printf '{"chainId":99901,"addresses":{},"commit":"abc"}\n' > "$DEPLOY_DIR/99901.json"
   printf 'STATEMENTS_BOOK_ID=0x%064d\nSTATEMENTS_BOOK_OPENED=2026-12-02\nSTATEMENTS_WEEKLY_BOOK_ID=0x%064d\nSTATEMENTS_WEEKLY_BOOK_OPENED=2026-12-02\nNOT_FORWARDED_PROBE=1\n' 1 2 > "$DEPLOY_DIR/99901.books.env"
-  ( umask 077; printf 'ENCLAVE_OPERATOR_TOKEN_SHA256=%s\nENCLAVE_BOT_TOKEN_SHA256=%s\nREGION_MODE=header\nREGION_TRUSTED_PROXIES=10.0.0.0/8\nREGION_COUNTRY_HEADER=cf-ipcountry\nSTATEMENTS_RPC_URL=%s\nSTATEMENTS_DATABASE_URL=%s\nENCLAVE_MAINNET_PROOFS_JSON=%s\n' \
-    "$OP_HASH" "$BOT_HASH" "$SECRET_RPC" "$SECRET_DB" "$PROOFS_JSON" > "$WORK/phala/99901.operator.env" )
+  ( umask 077; printf 'ENCLAVE_OPERATOR_TOKEN_SHA256=%s\nENCLAVE_BOT_TOKEN_SHA256=%s\nREGION_MODE=header\nREGION_TRUSTED_PROXIES=10.0.0.0/8\nREGION_COUNTRY_HEADER=cf-ipcountry\nSTATEMENTS_RPC_URL=%s\nSTATEMENTS_DATABASE_URL=%s\nENCLAVE_MAINNET_PROOFS_JSON=%s\nENCLAVE_EDGE_SECRET_SHA256=%s\n' \
+    "$OP_HASH" "$BOT_HASH" "$SECRET_RPC" "$SECRET_DB" "$PROOFS_JSON" "$EDGE_HASH" > "$WORK/phala/99901.operator.env" )
 }
 run() { # run <outfile> <args...>; never fails the shell
   local out="$1"; shift
@@ -77,7 +78,7 @@ run() { # run <outfile> <args...>; never fails the shell
 no_secrets() { # every output so far and the CLI argv log hold no secret value
   for f in "$WORK"/out-*.txt "$STATE/argv.log"; do
     [ -f "$f" ] || continue
-    for s in "$DB_MARK" "$RPC_MARK" "$OP_HASH" "$BOT_HASH"; do
+    for s in "$DB_MARK" "$RPC_MARK" "$OP_HASH" "$BOT_HASH" "$EDGE_HASH"; do
       grep -qF "$s" "$f" && fail "secret value leaked into $(basename "$f")"
     done
   done
@@ -138,6 +139,29 @@ setup_inputs; chmod 644 "$WORK/phala/99901.operator.env"
 run "$WORK/out-mode.txt" && fail "644 operator env accepted"
 grep -q 'mode 600' "$WORK/out-mode.txt" || fail "mode message missing"
 ok "config errors name the variable and refuse a loose file"
+
+# 5b. D84: the edge secret hash is sealed for the trading enclave; missing, malformed, or a compose that does not
+# forward it is refused by name (a NET=mainnet enclave refuses to boot without it)
+setup_inputs
+run "$WORK/out-edge.txt" || fail "dry run with the edge hash failed: $(cat "$WORK/out-edge.txt")"
+grep -qxF "ENCLAVE_EDGE_SECRET_SHA256=$EDGE_HASH" "$WORK/phala/99901.sealed.env" || fail "edge hash not sealed as given"
+grep -q 'ENCLAVE_EDGE_SECRET_SHA256' "$WORK/out-edge.txt" || fail "edge hash not listed among the sealed keys"
+grep 'not sealed' "$WORK/out-edge.txt" | grep -q 'ENCLAVE_EDGE_SECRET_SHA256' && fail "edge hash reported as not sealed"
+grep -q '^STATEMENTS_CORS_ORIGINS=' "$WORK/phala/99901.sealed.env" && fail "a CORS value was sealed though the operator env did not set it"
+EDGE_OPF="$WORK/phala/99901.operator.env"
+setup_inputs; /usr/bin/grep -v '^ENCLAVE_EDGE_SECRET_SHA256=' "$EDGE_OPF" > "$EDGE_OPF.t"; cat "$EDGE_OPF.t" > "$EDGE_OPF"; rm -f "$EDGE_OPF.t"
+run "$WORK/out-edge-none.txt" && fail "mainnet without the edge hash passed"
+grep -q 'ENCLAVE_EDGE_SECRET_SHA256 must be the sha256' "$WORK/out-edge-none.txt" || fail "missing edge hash not named: $(cat "$WORK/out-edge-none.txt")"
+[ ! -f "$WORK/phala/99901.sealed.env" ] || fail "a sealed env was written without the edge hash"
+setup_inputs; /usr/bin/sed -i '' "s/^ENCLAVE_EDGE_SECRET_SHA256=.*/ENCLAVE_EDGE_SECRET_SHA256=${RPC_MARK}/" "$EDGE_OPF"
+run "$WORK/out-edge-bad.txt" && fail "a malformed edge hash passed"
+grep -q 'ENCLAVE_EDGE_SECRET_SHA256' "$WORK/out-edge-bad.txt" || fail "malformed edge hash not named"
+NOEDGE="$WORK/compose-noedge.yaml"
+/usr/bin/grep -v 'ENCLAVE_EDGE_SECRET_SHA256' "$APP_DIR/compose.yaml" > "$NOEDGE"
+setup_inputs; /usr/bin/grep -v '^ENCLAVE_EDGE_SECRET_SHA256=' "$EDGE_OPF" > "$EDGE_OPF.t"; cat "$EDGE_OPF.t" > "$EDGE_OPF"; rm -f "$EDGE_OPF.t"
+T_COMPOSE="$NOEDGE" run "$WORK/out-edge-compose.txt" && fail "a compose without the edge hash forward passed"
+grep -q 'does not forward ENCLAVE_EDGE_SECRET_SHA256' "$WORK/out-edge-compose.txt" || fail "compose edge blocker not named: $(cat "$WORK/out-edge-compose.txt")"
+ok "D84: the edge secret hash is sealed; missing, malformed or not forwarded is refused by name"
 
 # 6. a compose that does not forward ENCLAVE_MAINNET_PROOFS: a mainnet enclave would refuse to boot
 setup_inputs

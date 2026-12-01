@@ -11,6 +11,9 @@ export interface CountryOpts {
   trustedProxies?: string[]; // CIDRs or exact IPs allowed to assert the header (header mode)
   header?: string; // default CF-IPCountry
   lookup?: (ip: string) => string | undefined; // db mode: ip -> ISO2 (in memory)
+  /** D84: when set, the proxy headers (country, X-Forwarded-For) are read only if this passes (the edge secret
+   *  header the box Caddy adds, src/edge.ts); otherwise the country is unknown = closed to new risk. */
+  edge?: (req: Request) => boolean;
 }
 
 // IP helpers live in ../net (IPv4 and IPv6 ranges, 119ef4f); one copy for every caller.
@@ -21,6 +24,7 @@ export function countryFrom(req: Request, mode: Mode, opts: CountryOpts = {}): s
   try {
     if (mode === "header") {
       if (!inRange(opts.peerIp, opts.trustedProxies)) return undefined; // header not from our proxy
+      if (opts.edge && !opts.edge(req)) return undefined; // D84: reached the port without the box Caddy
       const v = req.headers.get(opts.header ?? "cf-ipcountry")?.trim();
       return v ? v : undefined;
     }
@@ -29,6 +33,7 @@ export function countryFrom(req: Request, mode: Mode, opts: CountryOpts = {}): s
     // client sent. Walk from the right past our own proxies and use the first address they did not vouch for.
     let client: string | undefined = opts.peerIp;
     if (inRange(opts.peerIp, opts.trustedProxies)) {
+      if (opts.edge && !opts.edge(req)) return undefined; // D84: X-Forwarded-For not vouched for by the box Caddy
       const hops = (req.headers.get("x-forwarded-for") ?? "").split(",").map((s) => s.trim()).filter(Boolean);
       client = undefined;
       for (let i = hops.length - 1; i >= 0; i--) {
@@ -65,6 +70,8 @@ export interface RegionConfig {
   trustedProxies: string[];
   header?: string;
   lookup?: (ip: string) => string | undefined;
+  /** D84: the edge secret check (src/edge.ts); unset = proxy address alone (dev and fork only, mainnet refuses). */
+  edge?: (req: Request) => boolean;
 }
 
 export function defaultConfig(): RegionConfig {

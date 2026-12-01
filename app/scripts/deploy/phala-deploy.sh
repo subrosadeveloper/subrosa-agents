@@ -161,7 +161,7 @@ else
   block "no books env at $BOOKS (run: /bin/bash app/scripts/deploy/book-env.sh $CHAIN <rpcUrl>)"
 fi
 if [ ! -f "$OP_ENV" ]; then
-  block "no operator env at $OP_ENV (mode 600; keys: ENCLAVE_OPERATOR_TOKEN_SHA256 ENCLAVE_BOT_TOKEN_SHA256 REGION_* STATEMENTS_RPC_URL STATEMENTS_DATABASE_URL ENCLAVE_MAINNET_PROOFS_JSON)"
+  block "no operator env at $OP_ENV (mode 600; keys: ENCLAVE_OPERATOR_TOKEN_SHA256 ENCLAVE_BOT_TOKEN_SHA256 ENCLAVE_EDGE_SECRET_SHA256 REGION_* STATEMENTS_RPC_URL STATEMENTS_DATABASE_URL ENCLAVE_MAINNET_PROOFS_JSON)"
 else
   [ "$($STAT -f %Lp "$OP_ENV")" = 600 ] || block "operator env $OP_ENV must be mode 600 (chmod 600 it)"
   [ -O "$OP_ENV" ] || block "operator env $OP_ENV is not owned by this user"
@@ -181,6 +181,13 @@ val() { env_get "$1" "$TMPE"; }
 for k in ENCLAVE_OPERATOR_TOKEN_SHA256 ENCLAVE_BOT_TOKEN_SHA256; do
   is_hex64 "$(val "$k")" || block "$k must be the sha256 (64 lower-case hex) of the token"
 done
+# D84: the sha256 of the edge secret the box Caddy sends (x-subrosa-edge). The gateway URLs are public, so without it
+# anyone could assert a country; a NET=mainnet enclave refuses to boot without it (app/src/enclave/config.ts).
+if [ "$NET_FOR_CHAIN" = mainnet ] && ! in_list ENCLAVE_EDGE_SECRET_SHA256 "$ALLOWED"; then
+  block "the compose does not forward ENCLAVE_EDGE_SECRET_SHA256: a NET=mainnet enclave refuses to boot (D84); add it to app/compose.yaml and re-run app/scripts/enclave/app-compose.sh"
+elif [ "$NET_FOR_CHAIN" = mainnet ] || [ -n "$(val ENCLAVE_EDGE_SECRET_SHA256)" ]; then
+  is_hex64 "$(val ENCLAVE_EDGE_SECRET_SHA256)" || block "ENCLAVE_EDGE_SECRET_SHA256 must be the sha256 (64 lower-case hex) of the edge secret in Caddy's env file (app/hosting/README.md, D84)"
+fi
 if [ "$(val REGION_CLOSED)" != "1" ]; then
   case "$(val REGION_MODE)" in
     ''|header) [ -n "$(val REGION_TRUSTED_PROXIES)" ] || block "REGION_TRUSTED_PROXIES is empty (REGION_MODE=header), or set REGION_CLOSED=1" ;;

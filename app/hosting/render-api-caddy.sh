@@ -4,7 +4,8 @@
 # Defaults: app/deployments/99901.enclave.json (written by phala-deploy.sh --apply) and app/hosting/out/api.Caddyfile.
 # The statements routes (@statements) and the enclave api routes (@enclave) go to the gateway over https, with the
 # gateway host as the TLS server name and the Host header; the relayer and region routes stay on the box. Reads no
-# secret and touches no server: installing the output is the launch-day step in app/scripts/deploy/README.md.
+# secret (D84: the edge secret stays the Caddy env placeholder {env.SUBROSA_EDGE_SECRET}) and touches no server:
+# installing the output is the launch-day step in app/scripts/deploy/README.md.
 # macOS bash 3.2 and Linux bash.
 set -eu
 umask 022
@@ -16,6 +17,7 @@ TEMPLATE="${SUBROSA_API_CADDY_TEMPLATE:-$H_DIR/api.Caddyfile}"
 REC="${1:-$APP_DIR/deployments/99901.enclave.json}"
 OUT="${2:-$H_DIR/out/api.Caddyfile}"
 JQ="$(command -v jq || true)"
+AWK=/usr/bin/awk
 ENCLAVE_PORT=8787
 STATEMENTS_PORT=8790
 
@@ -56,10 +58,22 @@ if grep -q '@@' "$TMP"; then die "the template has a field this script does not 
 for h in "$S_HOST" "$E_HOST"; do
   [ "$(grep -c "tls_server_name $h\$" "$TMP")" = 1 ] || die "rendered file does not name $h as the TLS server name once"
 done
+# D84: the edge secret header goes to the two CVM upstreams only (from Caddy's env, never written here); the box
+# upstreams drop a client-sent copy. Anything else renders nothing.
+EDGE_SET="$("$AWK" '
+  /^\t\treverse_proxy @[a-z]+ / { cur = substr($2, 2); next }
+  /^\t\t\}$/ { cur = "" ; next }
+  $0 == "\t\t\theader_up x-subrosa-edge {env.SUBROSA_EDGE_SECRET}" { set[cur ? cur : "-"]++ }
+  $0 == "\t\t\theader_up -x-subrosa-edge" { drop[cur ? cur : "-"]++ }
+  !/^[ \t]*#/ && tolower($0) ~ /x-subrosa-edge/ { any++ }
+  END { printf "statements=%d enclave=%d relayer=%d region=%d drop_relayer=%d drop_region=%d any=%d", set["statements"], set["enclave"], set["relayer"], set["region"], drop["relayer"], drop["region"], any }
+' "$TMP")"
+[ "$EDGE_SET" = "statements=1 enclave=1 relayer=0 region=0 drop_relayer=1 drop_region=1 any=4" ] \
+  || die "the edge secret header (x-subrosa-edge) must be set on the statements and enclave upstreams only and dropped on the relayer and region (got $EDGE_SET)"
 { printf '# RENDERED by app/hosting/render-api-caddy.sh from %s (%s); do not edit, re-render.\n' \
     "$(basename "$REC")" "$("$JQ" -r '.composeHash // "no composeHash"' "$REC")"; cat "$TMP"; } > "$OUT.new.$$"
 rm -f "$TMP"
 chmod 644 "$OUT.new.$$"
 mv "$OUT.new.$$" "$OUT"
-printf 'rendered %s\n  @statements -> https://%s (SNI and Host %s)\n  @enclave    -> https://%s (SNI and Host %s)\n  @relayer -> 127.0.0.1:8788, @region -> 127.0.0.1:8789 (on the box)\n' \
+printf 'rendered %s\n  @statements -> https://%s (SNI and Host %s)\n  @enclave    -> https://%s (SNI and Host %s)\n  @relayer -> 127.0.0.1:8788, @region -> 127.0.0.1:8789 (on the box)\n  x-subrosa-edge from {env.SUBROSA_EDGE_SECRET} on @statements and @enclave only (D84)\n' \
   "$OUT" "$S_HP" "$S_HOST" "$E_HP" "$E_HOST"

@@ -1,4 +1,5 @@
 // Enclave service entry point: `bun run enclave`. Config is validated before anything else (R11, R12).
+import { edgeCheck } from "../edge";
 import { proposerFromEnv } from "../mandate/proposer";
 import { sentenceParserFromEnv } from "../mandate/sentence";
 import { bindKeyRole, keyRole } from "./keyroles";
@@ -67,7 +68,7 @@ export async function start(env: Record<string, string | undefined> = processEnv
   const app = buildApi({ corsOrigins: c.ENCLAVE_CORS_ORIGINS, vault, runner, sealer, network: net, version: c.ENCLAVE_VERSION, composeHash, confirm: httpConfirmer(net), allowedVenues: c.ENCLAVE_VENUES, now: clock,
     ...(claims && plans ? { plans, tags: claims.tags } : {}),
     sentence: sentenceParserFromEnv(env), // the plain-language mandate: same provider and key as the proposer
-    region: { mode: c.REGION_MODE, trustedProxies: c.REGION_TRUSTED_PROXIES, header: c.REGION_COUNTRY_HEADER,
+    region: { mode: c.REGION_MODE, trustedProxies: c.REGION_TRUSTED_PROXIES, header: c.REGION_COUNTRY_HEADER, edge: edgeCheck(c.ENCLAVE_EDGE_SECRET_SHA256),
       lookup: c.REGION_MODE === "db" && c.REGION_DBIP_CSV ? loadDbip(c.REGION_DBIP_CSV) : undefined } });
   const server = c.ENCLAVE_JOBS.includes("api") ? Bun.serve({ port: c.ENCLAVE_PORT, hostname: c.ENCLAVE_HOST, fetch: app.fetch, maxRequestBodySize: 64 * 1024 }) : null;
   let timer: ReturnType<typeof setInterval> | null = null;

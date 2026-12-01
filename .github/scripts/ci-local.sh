@@ -67,6 +67,8 @@ step service-names  .         python3 -I app/hosting/test_service_names.py
 step api-caddy      .         python3 -I app/hosting/test_api_caddy.py
 # D83: the rendered api host Caddyfile sends statements and enclave paths to the CVM gateway, the rest stays put
 step api-caddy-render . python3 -I app/hosting/test_render_api_caddy.py
+# D84: the edge secret is written root-only on the box, only its sha256 reaches the operator env, neither printed
+step edge-secret   .         python3 -I app/hosting/test_edge_secret.py
 step uptime-test    .         python3 -I app/hosting/test_uptime.py
 # DR3-1: subrosa-deploy (root) never runs the runner's git config: planted gpg.ssh.program and smudge filter stay inert
 step deploy-git     .         python3 -I app/hosting/test_deploy_git.py
