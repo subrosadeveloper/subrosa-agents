@@ -16,7 +16,7 @@ api.subrosa-agents.com {
 			max_size 128KB
 		}
 		@relayer path /v1/relay /v1/relay/* /v1/health
-		@statements path /v1/epochs/*
+		@statements path /v1/epochs/* /v1/weekly/epochs/*
 		@region path /v1/region
 		reverse_proxy @relayer 127.0.0.1:8788 {
 			header_up X-Forwarded-For {http.request.header.CF-Connecting-IP}

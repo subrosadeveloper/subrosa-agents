@@ -26,6 +26,8 @@ step forge          contracts forge test
 # the deep invariant profile (256 runs x 500 calls each, not-vacuous check after every run)
 step forge-deep     contracts env FOUNDRY_PROFILE=deep forge test --match-path "test/invariant/*"
 step sdk-install    sdk       bun install --frozen-lockfile
+# the sdk tests and tsc import app code (app/src/config.ts needs zod): install app deps first, as the CI sdk job does
+step app-install    app       bun install --frozen-lockfile
 step sdk-test       sdk       bun run test
 step sdk-tsc        sdk       bunx tsc --noEmit
 step forge-build    contracts forge build
@@ -34,7 +36,6 @@ step storage-layout .         /bin/bash .github/scripts/check-storage-layout.sh
 step contract-sizes .         /bin/bash .github/scripts/check-contract-sizes.sh
 # ARMED-GUARD: Deploy.s.sol and Apply.s.sol refuse an unarmed broadcast to 99901 (local anvil, port 48100-48149)
 step armed-guard    .         /bin/bash app/scripts/deploy/test/test_forge_scripts_refuse_unarmed_99901.sh
-step app-install    app       bun install --frozen-lockfile
 step app-test       app       bun test
 # the admission model, P1 to P6 after every step: 200 seeds x 2,000 steps (app-test above runs its default 20 seeds)
 step app-admission  app       env ADMISSION_MODEL=enforce ADMISSION_MODEL_SEEDS=200 ADMISSION_MODEL_STEPS=2000 bun test ./test/enclave/admission-model.test.ts
@@ -61,6 +62,8 @@ step sync-test      .         python3 -I .github/scripts/sync/test_sync_public.p
 step token-ca-test  .         python3 -I app/scripts/token-ca/test/test_token_ca.py
 # one name per service: sudoers, subrosa-deploy and subrosa-restart name only unit files in the repo
 step service-names  .         python3 -I app/hosting/test_service_names.py
+step api-caddy      .         python3 -I app/hosting/test_api_caddy.py
+step uptime-test    .         python3 -I app/hosting/test_uptime.py
 # DR3-1: subrosa-deploy (root) never runs the runner's git config: planted gpg.ssh.program and smudge filter stay inert
 step deploy-git     .         python3 -I app/hosting/test_deploy_git.py
 # the release runner's rules and its GitHub Release root wrapper (posters: plain PNG files only, never a link)

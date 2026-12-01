@@ -246,6 +246,8 @@ All routes are versioned under `/v1`.
 | `GET /metrics` | Relayer: counters, no user data |
 | `GET /v1/epochs/latest` | Statements: the latest epoch |
 | `GET /v1/epochs/:epoch/bundle` | Statements: one epoch's statement bundle |
+| `GET /v1/weekly/epochs/latest` | Statements: the latest Plus weekly attestation epoch (when the weekly book is set) |
+| `GET /v1/weekly/epochs/:epoch/bundle` | Statements: one weekly attestation bundle |
 
 ## Checks
 
