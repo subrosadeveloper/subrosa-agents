@@ -3,7 +3,7 @@
 # runs under /bin/bash (asserted 3.2), uses absolute tool paths, and mkdir -p's its outputs.
 . "$(cd "$(dirname "$0")" && pwd -P)/helpers.sh"
 case "$(/bin/bash --version | head -1)" in *"version 3.2."*) ok "/bin/bash is 3.2" ;; *) fail "/bin/bash is not 3.2" ;; esac
-FILES="$D_DIR/lib.sh $D_DIR/doctor.sh $D_DIR/deploy.sh $D_DIR/check-deploy.sh $D_DIR/queue-listings.sh $D_DIR/apply-listings.sh $(ls "$T_DIR"/*.sh)"
+FILES="$D_DIR/lib.sh $D_DIR/phala-deploy.sh $D_DIR/doctor.sh $D_DIR/deploy.sh $D_DIR/check-deploy.sh $D_DIR/queue-listings.sh $D_DIR/apply-listings.sh $(ls "$T_DIR"/*.sh)"
 for f in $FILES; do
   b="$(basename "$f")"
   [ "$b" = "test_bash32_lint.sh" ] && continue

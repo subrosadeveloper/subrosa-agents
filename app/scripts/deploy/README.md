@@ -38,3 +38,45 @@ Nothing is deployed to mainnet. These steps are what the owner scripts do; run t
 
 Checks that run in the test suite: `app/scripts/deploy/test/` (owners are the Safe, unarmed is a dry run, a re-run skips,
 the batch holds only queue calls, apply waits for the eta, the wallet doctor). Local public CI steps: `bash .github/scripts/ci-local.sh`.
+
+## Enclave on Phala Cloud (launch day, after the owner's "go")
+
+`/bin/bash app/scripts/deploy/phala-deploy.sh` puts the enclave (`app/compose.yaml`) on a Phala Cloud TDX CVM for 99901. The
+Phala CLI is pinned (`npx -y phala@1.2.7`, published 2026-11-12); tdx.medium costs $0.116 an hour (about $84.68 a month).
+
+Before it, the owner (once, in his own Terminal): signs up at Phala Cloud, tops up the balance, and runs
+`/opt/homebrew/bin/npx -y phala@1.2.7 login` (device flow; the CLI keeps the login on this Mac, no token is handled here).
+
+Inputs:
+- `app/deployments/99901.json` (the deploy record, step 4) and `app/deployments/99901.books.env` (`book-env.sh 99901 <rpcUrl>`).
+- `~/.subrosa/phala/99901.operator.env`, mode 600, one `KEY=value` per line: `ENCLAVE_OPERATOR_TOKEN_SHA256`,
+  `ENCLAVE_BOT_TOKEN_SHA256`, the `REGION_*` values, `STATEMENTS_RPC_URL`, `STATEMENTS_DATABASE_URL`,
+  `ENCLAVE_MAINNET_PROOFS`. Only keys the compose forwards are accepted; `NET`, the chain id and the book ids are derived.
+- `PHALA_IMAGE_REPO`: the registry path of the linux/amd64 image (the digest stays the one in `app/compose.yaml`).
+
+Steps:
+1. Dry run (default): `PHALA_IMAGE_REPO=<registry>/subrosa-enclave /bin/bash app/scripts/deploy/phala-deploy.sh`. It checks
+   the CLI is logged in (`phala status`, read-only), writes the CVM compose to `app/scripts/deploy/out/99901/phala-compose.yaml`
+   (every image `<registry>/subrosa-enclave@sha256:<digest>`), writes the sealed env to `~/.subrosa/phala/99901.sealed.env`
+   (mode 600), prints the plan and the hourly cost, and sends nothing. Any missing input is listed by variable name, never
+   by value. A NET=mainnet enclave needs `ENCLAVE_MAINNET_PROOFS` forwarded by the compose, or it refuses to boot.
+2. Apply: the same command with `--apply`. It refuses without the deploy record or a passing dry run of the same inputs,
+   and refuses if a CVM of that name exists. It runs `phala deploy` (tdx.medium, 20G, `--no-public-logs`, `--secure-time`,
+   `--wait`, no env on that call), then seals the env with `phala envs encrypt` and pushes only the ciphertext
+   (`phala envs update --encrypted-env`). It reads the public URL and compose hash from `phala cvms get`, requires
+   `<url>/v1/health` to report that composeHash and the app version, saves `phala cvms attestation` to
+   `app/scripts/deploy/out/99901/attestation.json` (must name the compose hash), and writes
+   `app/deployments/99901.enclave.json` (url, composeHash). CLI output goes to `~/.subrosa/phala/logs/`.
+3. Teardown: `--teardown` prints `npx -y phala@1.2.7 cvms delete subrosa-enclave` for the owner; it runs nothing. Users'
+   exits never depend on the enclave.
+
+What the lead does next:
+- Commit `app/deployments/99901.enclave.json`.
+- Point the services at the enclave: the relayer holds no enclave URL (`app/env/relayer.env.example`); the Telegram bot
+  does (`BOT_ENCLAVE_URL` in the bot env, `app/env/bot.env.example`). Set it on the server and restart that one service,
+  watching its log for 60 seconds.
+- Point the web app at it: `VITE_ENCLAVE_URL` (`web/env.example`) in the Vercel env, redeploy, and check the live page
+  calls the same URL as `99901.enclave.json` and that `<url>/v1/health` reports its composeHash. The compose does not
+  forward `ENCLAVE_CORS_ORIGINS`, so browser calls from the site's origin need it added to the compose first.
+
+Test: `app/scripts/deploy/test/test_phala_deploy.sh` (stub CLI and curl; nothing reaches Phala Cloud).

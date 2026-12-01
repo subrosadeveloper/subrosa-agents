@@ -36,6 +36,8 @@ step storage-layout .         /bin/bash .github/scripts/check-storage-layout.sh
 step contract-sizes .         /bin/bash .github/scripts/check-contract-sizes.sh
 # ARMED-GUARD: Deploy.s.sol and Apply.s.sol refuse an unarmed broadcast to 99901 (local anvil, port 48100-48149)
 step armed-guard    .         /bin/bash app/scripts/deploy/test/test_forge_scripts_refuse_unarmed_99901.sh
+# launch-day Phala enclave deploy: stub CLI and curl, nothing reaches Phala Cloud
+step phala-deploy   .         /bin/bash app/scripts/deploy/test/test_phala_deploy.sh
 step app-test       app       bun test
 # the admission model, P1 to P6 after every step: 200 seeds x 2,000 steps (app-test above runs its default 20 seeds)
 step app-admission  app       env ADMISSION_MODEL=enforce ADMISSION_MODEL_SEEDS=200 ADMISSION_MODEL_STEPS=2000 bun test ./test/enclave/admission-model.test.ts

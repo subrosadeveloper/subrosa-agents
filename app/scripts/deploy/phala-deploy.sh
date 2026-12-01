@@ -1,0 +1,278 @@
+#!/bin/bash
+# Launch day: put the enclave (app/compose.yaml) on Phala Cloud as a TDX CVM for chain 99901.
+#   /bin/bash app/scripts/deploy/phala-deploy.sh [--dry-run]   checks and prints the plan, sends nothing (default)
+#   /bin/bash app/scripts/deploy/phala-deploy.sh --apply       deploys after a passing dry run (lead, after the "go")
+#   /bin/bash app/scripts/deploy/phala-deploy.sh --teardown    prints the delete command for the owner (runs nothing)
+# The owner logs the CLI in once in his own Terminal (`npx -y phala@<pin> login`, device flow); this script never sees a
+# token. Secrets go only into the sealed env file (mode 600 under ~/.subrosa/phala) and reach the CVM encrypted to its
+# key (`phala envs encrypt`, X25519, readable only inside the CVM). Values are never printed: errors name the variable.
+# Inputs: app/deployments/99901.json (deploy record), app/deployments/99901.books.env (book-env.sh),
+# ~/.subrosa/phala/99901.operator.env (600: token hashes, region, statements RPC and database), PHALA_IMAGE_REPO (the
+# registry path of the linux/amd64 image; the digest comes from app/compose.yaml). macOS bash 3.2.
+set -eu
+umask 077
+
+# phala CLI pin: 1.2.7, published 2026-11-12T16:17:27Z (npm view phala time, read 2026-12-01; latest was 1.2.9 of 11-26)
+PHALA_PIN="1.2.7"
+PHALA_PIN_DATE="2026-11-12"
+CHAIN=99901
+NET_FOR_CHAIN=mainnet
+INSTANCE=tdx.medium
+DISK=20G
+HOURLY_USD=0.116
+
+NPX="${PHALA_NPX:-/opt/homebrew/bin/npx}"
+CURL="${PHALA_CURL:-/usr/bin/curl}"
+JQ=/usr/bin/jq
+SHASUM=/usr/bin/shasum
+STAT=/usr/bin/stat
+SED=/usr/bin/sed
+AWK=/usr/bin/awk
+GREP=/usr/bin/grep
+SORT=/usr/bin/sort
+DATE=/bin/date
+
+D_DIR="$(cd "$(dirname "$0")" && pwd -P)"
+APP_DIR="$(cd "$D_DIR/../.." && pwd -P)"
+DEPLOY_DIR="${SUBROSA_DEPLOYMENTS_DIR:-$APP_DIR/deployments}"
+OUT_DIR="${SUBROSA_OUT_DIR:-$D_DIR/out}/$CHAIN"
+PHALA_DIR="${SUBROSA_PHALA_DIR:-$HOME/.subrosa/phala}"
+SRC_COMPOSE="${SUBROSA_PHALA_COMPOSE:-$APP_DIR/compose.yaml}"
+NAME="${PHALA_CVM_NAME:-subrosa-enclave}"
+REPO="${PHALA_IMAGE_REPO:-}"
+TRIES="${PHALA_HEALTH_TRIES:-30}"
+NAP="${PHALA_HEALTH_SLEEP:-10}"
+
+RECORD="$DEPLOY_DIR/$CHAIN.json"
+BOOKS="$DEPLOY_DIR/$CHAIN.books.env"
+OP_ENV="$PHALA_DIR/$CHAIN.operator.env"
+SEALED="$PHALA_DIR/$CHAIN.sealed.env"
+STAMP="$PHALA_DIR/$CHAIN.dryrun.ok"
+LOG_DIR="$PHALA_DIR/logs"
+CVM_COMPOSE="$OUT_DIR/phala-compose.yaml"
+ENCLAVE_REC="$DEPLOY_DIR/$CHAIN.enclave.json"
+CLI_SHOWN="$NPX -y phala@$PHALA_PIN"
+export NO_UPDATE_NOTIFIER=1 npm_config_update_notifier=false npm_config_fund=false
+
+die() { printf 'STOP: %s\n' "$*" >&2; exit 1; }
+say() { printf '%s\n' "$*"; }
+phala() { "$NPX" -y "phala@$PHALA_PIN" "$@"; }
+BLOCKERS=""
+NBLOCK=0
+block() { BLOCKERS="$BLOCKERS
+  - $*"; NBLOCK=$((NBLOCK + 1)); }
+is_hex64() { printf '%s' "$1" | $GREP -Eq '^[0-9a-f]{64}$'; }
+in_list() { case " $2 " in *" $1 "*) return 0 ;; esac; return 1; }
+env_get() { $AWK -v k="$1" 'index($0, k "=") == 1 { print substr($0, length(k) + 2); exit }' "$2"; }
+
+MODE="${1:---dry-run}"
+case "$MODE" in
+  --dry-run|--apply|--teardown) ;;
+  -h|--help) $SED -n '2,13p' "$0"; exit 0 ;;
+  *) die "usage: phala-deploy.sh [--dry-run|--apply|--teardown]" ;;
+esac
+[ $# -le 1 ] || die "usage: phala-deploy.sh [--dry-run|--apply|--teardown]"
+printf '%s' "$NAME" | $GREP -Eq '^[a-z0-9][a-z0-9-]{2,39}$' || die "PHALA_CVM_NAME must be 3 to 40 of a-z 0-9 -"
+
+if [ "$MODE" = "--teardown" ]; then
+  say "Teardown is the owner's step (it deletes the CVM and its sealed volumes; nothing here runs it)."
+  say "Users' exits do not depend on the enclave: withdrawals stay on chain."
+  say "Run in your own Terminal:"
+  say "  $CLI_SHOWN cvms delete $NAME"
+  exit 0
+fi
+
+[ -x "$JQ" ] || die "jq not found at $JQ"
+[ -x "$NPX" ] || die "npx not found at $NPX (install Node, or set PHALA_NPX to its full path)"
+if [ "$MODE" = "--apply" ] && [ ! -f "$RECORD" ]; then
+  die "no deploy record at $RECORD: deploy the contracts (deploy.sh $CHAIN) before the enclave"
+fi
+mkdir -p "$OUT_DIR" "$PHALA_DIR" "$LOG_DIR"
+
+# 1. the CLI is logged in (read-only; the owner logs in, never this script)
+STATUS_OUT="$(phala status 2>&1)" && st=0 || st=$?
+if [ "$st" -ne 0 ] || printf '%s' "$STATUS_OUT" | $GREP -Eqi 'not authenticated|not logged in'; then
+  block "phala CLI is not logged in: the owner runs '$CLI_SHOWN login' in his own Terminal"
+else
+  say "phala status: logged in"
+fi
+STATUS_OUT=""
+
+# 2. the compose for the CVM: every image pinned by the one digest in app/compose.yaml, under the registry path
+[ -f "$SRC_COMPOSE" ] || die "compose not found: $SRC_COMPOSE"
+DIGESTS="$($SED -n 's/^[[:space:]]*image:[[:space:]]*//p' "$SRC_COMPOSE" | $SORT -u)"
+DIGEST=""
+for img in $DIGESTS; do
+  d="$(printf '%s' "$img" | $SED -n 's/^subrosa-enclave@sha256:\([0-9a-f]\{64\}\)$/\1/p')"
+  if [ -z "$d" ]; then block "compose image '$img' is not subrosa-enclave@sha256:<64 hex>"; continue; fi
+  [ -z "$DIGEST" ] || [ "$DIGEST" = "$d" ] || block "compose images use different digests"
+  DIGEST="$d"
+done
+[ -n "$DIGEST" ] || block "compose names no image digest"
+if [ -z "$REPO" ]; then
+  block "PHALA_IMAGE_REPO is not set (registry path of the linux/amd64 image, e.g. docker.io/<org>/subrosa-enclave)"
+elif ! printf '%s' "$REPO" | $GREP -Eq '^[a-z0-9.-]+(:[0-9]+)?(/[a-z0-9._-]+)+$'; then
+  block "PHALA_IMAGE_REPO is not a registry path (host/path, lower case, no tag or digest)"
+fi
+TMPC="$CVM_COMPOSE.tmp.$$"
+$SED "s#^\([[:space:]]*image:[[:space:]]*\)subrosa-enclave@sha256:#\1$REPO@sha256:#" "$SRC_COMPOSE" > "$TMPC"
+mv "$TMPC" "$CVM_COMPOSE"
+chmod 644 "$CVM_COMPOSE"
+COMPOSE_SHA="$($SHASUM -a 256 "$CVM_COMPOSE" | $AWK '{print $1}')"
+ALLOWED="$($GREP -o '\${[A-Z_][A-Z0-9_]*' "$CVM_COMPOSE" | $SED 's/^\${//' | $SORT -u | tr '\n' ' ')"
+
+# 3. the sealed env: derived values, the books env, the operator env; only keys the compose forwards
+TMPE="$PHALA_DIR/.sealed.$$"
+trap 'rm -f "$TMPE"' EXIT
+: > "$TMPE"
+SEEN=""
+DROPPED=""
+add() { # add <key> <value> <source>
+  if ! in_list "$1" "$ALLOWED"; then DROPPED="$DROPPED $1"; return 0; fi
+  if in_list "$1" "$SEEN"; then block "$1 is set twice ($3)"; return 0; fi
+  SEEN="$SEEN $1"
+  printf '%s=%s\n' "$1" "$2" >> "$TMPE"
+}
+if [ -f "$RECORD" ]; then
+  rc="$($JQ -r '.chainId // empty' "$RECORD" 2>/dev/null || true)"
+  [ "$rc" = "$CHAIN" ] || block "deploy record $RECORD has chainId '$rc', expected $CHAIN"
+  add NET "$NET_FOR_CHAIN" derived
+  add STATEMENTS_CHAIN_ID "$CHAIN" derived
+else
+  block "no deploy record at $RECORD (needed for the sealed env; --apply refuses without it)"
+fi
+DERIVED="NET STATEMENTS_CHAIN_ID STATEMENTS_BOOK_ID STATEMENTS_BOOK_OPENED STATEMENTS_WEEKLY_BOOK_ID STATEMENTS_WEEKLY_BOOK_OPENED"
+if [ -f "$BOOKS" ]; then
+  for k in STATEMENTS_BOOK_ID STATEMENTS_BOOK_OPENED STATEMENTS_WEEKLY_BOOK_ID STATEMENTS_WEEKLY_BOOK_OPENED; do
+    v="$(env_get "$k" "$BOOKS")"
+    case "$k" in
+      STATEMENTS_BOOK_ID) printf '%s' "$v" | $GREP -Eq '^0x[0-9a-fA-F]{64}$' || block "$k in $BOOKS is not a 32-byte hex id" ;;
+      STATEMENTS_BOOK_OPENED) printf '%s' "$v" | $GREP -Eq '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' || block "$k in $BOOKS is not YYYY-MM-DD" ;;
+    esac
+    [ -z "$v" ] || add "$k" "$v" "$BOOKS"
+  done
+else
+  block "no books env at $BOOKS (run: /bin/bash app/scripts/deploy/book-env.sh $CHAIN <rpcUrl>)"
+fi
+if [ ! -f "$OP_ENV" ]; then
+  block "no operator env at $OP_ENV (mode 600; keys: ENCLAVE_OPERATOR_TOKEN_SHA256 ENCLAVE_BOT_TOKEN_SHA256 REGION_* STATEMENTS_RPC_URL STATEMENTS_DATABASE_URL ENCLAVE_MAINNET_PROOFS)"
+else
+  [ "$($STAT -f %Lp "$OP_ENV")" = 600 ] || block "operator env $OP_ENV must be mode 600 (chmod 600 it)"
+  [ -O "$OP_ENV" ] || block "operator env $OP_ENV is not owned by this user"
+  n=0
+  while IFS= read -r line || [ -n "$line" ]; do
+    n=$((n + 1))
+    case "$line" in ''|'#'*) continue ;; *=*) ;; *) block "operator env line $n has no '='"; continue ;; esac
+    k="${line%%=*}"; v="${line#*=}"
+    printf '%s' "$k" | $GREP -Eq '^[A-Z_][A-Z0-9_]*$' || { block "operator env line $n: bad variable name"; continue; }
+    if in_list "$k" "$DERIVED"; then block "operator env sets $k, which comes from the deploy record or books env"; continue; fi
+    in_list "$k" "$ALLOWED" || { block "operator env sets $k, which the compose does not forward"; continue; }
+    add "$k" "$v" "$OP_ENV"
+  done < "$OP_ENV"
+  line=""; v=""
+fi
+val() { env_get "$1" "$TMPE"; }
+for k in ENCLAVE_OPERATOR_TOKEN_SHA256 ENCLAVE_BOT_TOKEN_SHA256; do
+  is_hex64 "$(val "$k")" || block "$k must be the sha256 (64 lower-case hex) of the token"
+done
+if [ "$(val REGION_CLOSED)" != "1" ]; then
+  case "$(val REGION_MODE)" in
+    ''|header) [ -n "$(val REGION_TRUSTED_PROXIES)" ] || block "REGION_TRUSTED_PROXIES is empty (REGION_MODE=header), or set REGION_CLOSED=1" ;;
+    db) [ -n "$(val REGION_DBIP_CSV)" ] || block "REGION_DBIP_CSV is empty (REGION_MODE=db), or set REGION_CLOSED=1" ;;
+    *) block "REGION_MODE must be header or db" ;;
+  esac
+fi
+if in_list STATEMENTS_RPC_URL "$ALLOWED"; then
+  case "$(val STATEMENTS_RPC_URL)" in https://*) ;; *) block "STATEMENTS_RPC_URL must be an https URL" ;; esac
+fi
+if in_list STATEMENTS_DATABASE_URL "$ALLOWED"; then
+  case "$(val STATEMENTS_DATABASE_URL)" in postgres://*|postgresql://*) ;; *) block "STATEMENTS_DATABASE_URL must be a postgres:// URL" ;; esac
+fi
+if [ "$NET_FOR_CHAIN" = mainnet ]; then
+  if ! in_list ENCLAVE_MAINNET_PROOFS "$ALLOWED"; then
+    block "the compose does not forward ENCLAVE_MAINNET_PROOFS: a NET=mainnet enclave refuses to boot (app/src/enclave/config.ts mainnetGuard); add it to app/compose.yaml and re-run app/scripts/enclave/app-compose.sh"
+  elif [ -z "$(val ENCLAVE_MAINNET_PROOFS)" ]; then
+    block "ENCLAVE_MAINNET_PROOFS is not set (path of the agent-cannot-withdraw flag file inside the CVM)"
+  fi
+fi
+
+if [ "$NBLOCK" -gt 0 ]; then
+  rm -f "$TMPE" "$STAMP"
+  printf 'STOP: %s blocker(s), nothing sent:%s\n' "$NBLOCK" "$BLOCKERS" >&2
+  exit 1
+fi
+mv "$TMPE" "$SEALED"
+chmod 600 "$SEALED"
+KEYS="$($AWK -F= '{print $1}' "$SEALED" | tr '\n' ' ')"
+DIGEST_ALL="$(printf '%s %s %s %s %s' "$PHALA_PIN" "$NAME" "$COMPOSE_SHA" "$($SHASUM -a 256 "$SEALED" | $AWK '{print $1}')" "$INSTANCE/$DISK" | $SHASUM -a 256 | $AWK '{print $1}')"
+VERSION="$($JQ -r .version "$APP_DIR/package.json")"
+
+say ""
+say "Phala enclave deploy plan (chain $CHAIN, NET=$NET_FOR_CHAIN)"
+say "  CLI:        $CLI_SHOWN (published $PHALA_PIN_DATE)"
+say "  CVM:        $NAME, $INSTANCE, disk $DISK, logs private (--no-public-logs), secure time on"
+$AWK -v h="$HOURLY_USD" 'BEGIN { printf "  cost:       $%.3f per hour (about $%.2f a day, $%.2f a month of 730 h); $30 lasts about %d h (%.1f days)\n", h, h*24, h*730, 30/h, 30/h/24 }'
+say "  compose:    $CVM_COMPOSE (sha256 $COMPOSE_SHA)"
+say "  image:      $REPO@sha256:$DIGEST"
+say "  sealed env: $SEALED (mode 600; values never shown)"
+say "  keys:       $KEYS"
+[ -z "$DROPPED" ] || say "  not sealed (the compose does not forward them):$DROPPED"
+say "  on --apply:"
+say "    1. $CLI_SHOWN deploy -c $CVM_COMPOSE -n $NAME -t $INSTANCE --disk-size $DISK --no-public-logs --secure-time --wait   (no env on this call)"
+say "    2. $CLI_SHOWN envs encrypt $NAME -n -e $SEALED   (X25519 to the CVM's key, kept in memory)"
+say "    3. $CLI_SHOWN envs update $NAME --encrypted-env <that hex>"
+say "    4. cvms get $NAME --json: public URL and compose hash; GET <url>/v1/health must report that composeHash and version $VERSION"
+say "    5. cvms attestation $NAME --json saved to $OUT_DIR/attestation.json, must name the compose hash"
+say "    6. writes $ENCLAVE_REC (url, composeHash)"
+
+if [ "$MODE" = "--dry-run" ]; then
+  printf '%s\n' "$DIGEST_ALL" > "$STAMP"
+  say "DRY RUN: nothing sent (only the read-only 'phala status'). Next: --apply after the owner's go."
+  exit 0
+fi
+
+# ---- apply ----
+[ -f "$STAMP" ] && [ "$(cat "$STAMP")" = "$DIGEST_ALL" ] || die "no passing dry run for these inputs: run --dry-run first and read the plan"
+LOG="$LOG_DIR/deploy-$($DATE -u +%Y%m%dT%H%M%SZ).log"
+: > "$LOG"
+if phala cvms get "$NAME" --json >> "$LOG" 2>&1; then
+  die "a CVM named $NAME already exists: this script only creates (owner: --teardown, or set PHALA_CVM_NAME)"
+fi
+say "deploying $NAME (log: $LOG)"
+phala deploy -c "$CVM_COMPOSE" -n "$NAME" -t "$INSTANCE" --disk-size "$DISK" --no-public-logs --secure-time --wait >> "$LOG" 2>&1 \
+  || die "phala deploy failed (log: $LOG)"
+ENC="$(phala envs encrypt "$NAME" -n -e "$SEALED" 2>> "$LOG")" || die "phala envs encrypt failed (log: $LOG)"
+printf '%s' "$ENC" | $GREP -Eq '^[0-9a-fA-F]+$' || die "phala envs encrypt returned no hex (log: $LOG)"
+phala envs update "$NAME" --encrypted-env "$ENC" >> "$LOG" 2>&1 || die "phala envs update failed (log: $LOG)"
+ENC=""
+say "sealed env pushed (encrypted to the CVM)"
+
+i=0; URL=""; CVM_HASH=""; GOT_HASH=""; GOT_VER=""
+while [ "$i" -lt "$TRIES" ]; do
+  i=$((i + 1))
+  J="$(phala cvms get "$NAME" --json 2>> "$LOG" || true)"
+  URL="$(printf '%s' "$J" | $JQ -r '.public_urls[0].app // empty' 2>/dev/null || true)"
+  CVM_HASH="$(printf '%s' "$J" | $JQ -r '.compose_hash // empty' 2>/dev/null || true)"
+  if [ -n "$URL" ] && [ -n "$CVM_HASH" ]; then
+    H="$("$CURL" -fsS --max-time 10 "${URL%/}/v1/health" 2>> "$LOG" || true)"
+    GOT_HASH="$(printf '%s' "$H" | $JQ -r '.composeHash // empty' 2>/dev/null || true)"
+    GOT_VER="$(printf '%s' "$H" | $JQ -r '.version // empty' 2>/dev/null || true)"
+    [ "$GOT_HASH" = "$CVM_HASH" ] && [ "$GOT_VER" = "$VERSION" ] && break
+  fi
+  [ "$i" -lt "$TRIES" ] && sleep "$NAP"
+done
+[ -n "$URL" ] || die "no public URL from cvms get after $TRIES tries (log: $LOG)"
+if [ "$GOT_HASH" != "$CVM_HASH" ] || [ "$GOT_VER" != "$VERSION" ]; then
+  die "health mismatch at ${URL%/}/v1/health: composeHash '${GOT_HASH:-none}' vs CVM '${CVM_HASH:-none}', version '${GOT_VER:-none}' vs '$VERSION' (the CVM is up; owner: --teardown if it stays wrong)"
+fi
+ATT="$OUT_DIR/attestation.json"
+phala cvms attestation "$NAME" --json > "$ATT" 2>> "$LOG" || die "phala cvms attestation failed (log: $LOG)"
+$GREP -qF "$CVM_HASH" "$ATT" || die "attestation $ATT does not name compose hash $CVM_HASH"
+$JQ -n --arg url "${URL%/}" --arg ch "$CVM_HASH" --arg v "$VERSION" --arg name "$NAME" --arg img "$REPO@sha256:$DIGEST" \
+  --arg cs "$COMPOSE_SHA" --arg cli "phala@$PHALA_PIN" --arg at "$($DATE -u +%Y-%m-%dT%H:%M:%SZ)" --argjson chain "$CHAIN" \
+  '{chainId:$chain, cvm:$name, url:$url, composeHash:$ch, version:$v, image:$img, composeFileSha256:$cs, cli:$cli, instance:"'"$INSTANCE"'", deployedAt:$at}' \
+  > "$ENCLAVE_REC.tmp.$$"
+chmod 644 "$ENCLAVE_REC.tmp.$$"
+mv "$ENCLAVE_REC.tmp.$$" "$ENCLAVE_REC"
+say "enclave live: ${URL%/} (composeHash $CVM_HASH, version $VERSION, attestation $ATT)"
+say "wrote $ENCLAVE_REC. Next: point the relayer and site env at the enclave URL (app/scripts/deploy/README.md)."
