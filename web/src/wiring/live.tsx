@@ -13,7 +13,7 @@ import { exitAll } from "./exit";
 import { vaultBalances, vaultsOf } from "./factory";
 import { clear, currentMasters, derive, sessionVersion, subscribeSession, type Master } from "./session";
 import { keysFromStatus, nextRunText, positionsFromStatus, serviceStateOf, SERVICE_COPY, statementRows, type CheckedStatement, type StatusKey } from "./live-map";
-import { loadStatements } from "./statements";
+import { loadStatements, registerForStatements } from "./statements";
 import { accountNote, addedAccounts, noteAccount, setAddedAccounts, shouldAskStatus } from "./seats";
 import { ACCOUNT_SALT, bindHyperCore, isBound, openPolicy, openVault, predictedVault, setVenueAccount } from "./vault";
 import { savePasskey, unlockPasskey } from "./passkey";
@@ -249,6 +249,9 @@ export function LiveProvider({ children, render }: { children?: ReactNode; rende
       const chainId = chainRef.current ?? (await getWallet()?.chainId());
       if (chainId === undefined) throw new Error("Connect a wallet before this.");
       return loadStatements(m, week, { chainId, book: "weekly" });
+    },
+    async optInStatements() {
+      await registerForStatements(pick());
     },
   }), [state.keys]);
 

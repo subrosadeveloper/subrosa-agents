@@ -45,6 +45,8 @@ export interface Actions {
   decrypt(epoch: number): Promise<{ statement: unknown; proofOk: boolean; day?: string }>;
   /** The Plus weekly performance attestation for week `week` (its own book, /v1/weekly), decrypted in this browser. */
   decryptWeekly?(week: number): Promise<{ statement: unknown; proofOk: boolean; day?: string }>;
+  /** Opt in to statements for the selected account: registers its tag and statement public key, once. */
+  optInStatements?(): Promise<void>;
 }
 
 export const ActionsContext = createContext<Actions | null>(null);

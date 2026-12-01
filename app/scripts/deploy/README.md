@@ -61,8 +61,10 @@ Inputs:
 Still open on launch day (the 2026-12-01 dry run found them; nothing here closes them):
 - The mainnet proofs: closed 2026-12-01 by `ENCLAVE_MAINNET_PROOFS_JSON` (inline, sealed by the encrypted env; nothing
   can place a file inside the CVM, whose root fs is read-only and whose `/data` is the sealed volume).
-- Holder registration: no route registers a statements holder for either book, so the daily and weekly books post the
-  padding leaf only (`site/CLAIMS-WIRING.md` row 5). The reporter also publishes no port in `app/compose.yaml`.
+- Holder registration: the route exists since 2026-12-01 (`POST /v1/holders`, app/src/statements/register.ts, proxied by
+  app/hosting/api.Caddyfile; the web Statements page opts in). Still open: the reporter publishes no port in
+  `app/compose.yaml`, so on the CVM the route and the bundles are unreachable until the owner decides how the
+  reporter is exposed (`site/CLAIMS-WIRING.md` row 5).
 - The linux/amd64 pin: `app/compose.yaml` still names the digest pinned before 2026-12-01. On this Mac (colima,
   arm64, no amd64 emulation installed) `DOCKER_DEFAULT_PLATFORM=linux/amd64 bash app/scripts/enclave/build.sh --pin`
   stops at the first RUN step (exit 255). Run it on an amd64 docker host, commit `app/compose.yaml` and

@@ -28,6 +28,20 @@ class ApiCaddy(unittest.TestCase):
             for p in (f"{b}/epochs/latest", f"{b}/epochs/1/bundle"):
                 self.assertTrue(any(fnmatch.fnmatchcase(p, q) for q in pats), f"{p} is not proxied: answers 404")
 
+    def test_holder_registration_is_proxied(self):
+        """Launch item A (2026-12-01): POST /v1/holders (statements/register.ts) reaches the statements service, and
+        only that exact path: nothing under it, and the other services' matchers do not claim it."""
+        caddy = read("app/hosting/api.Caddyfile")
+        m = re.search(r'HOLDERS_PATH = "([^"]+)"', read("app/src/statements/register.ts"))
+        self.assertIsNotNone(m, "no HOLDERS_PATH in register.ts")
+        path = m.group(1)
+        pats = re.search(r"@statements\s+path\s+([^\n#]+)", caddy).group(1).split()
+        self.assertIn(path, pats, f"{path} is not proxied to the statements service: answers 404")
+        self.assertFalse(any(fnmatch.fnmatchcase(path + "/x", q) for q in pats), f"{path}/* must not be proxied")
+        for other in ("relayer", "region"):
+            o = re.search(r"@" + other + r"\s+path\s+([^\n#]+)", caddy).group(1).split()
+            self.assertFalse(any(fnmatch.fnmatchcase(path, q) for q in o), f"@{other} also claims {path}")
+
 
 if __name__ == "__main__":
     unittest.main()

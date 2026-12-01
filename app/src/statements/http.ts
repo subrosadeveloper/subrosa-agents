@@ -1,12 +1,13 @@
 // Public statements API (R7). Only whole-epoch bundles are served, so a reader's request says nothing about which
 // leaf is theirs. There is no per-tag or per-item route. The access log keeps method, path and status: no IP, no
-// headers, no query string.
+// headers, no query string. The one write is POST /v1/holders (register.ts), mounted only when `register` is given.
 import { Hono } from "hono";
 import { cors } from "../cors";
+import { HOLDERS_PATH, registerHandler, type RegisterDeps } from "./register";
 import type { BundleStore } from "./store";
 import type { Hex } from "./types";
 
-export function statementsApi(o: { store: BundleStore; bookId: Hex; accessLog?: (line: string) => void; corsOrigins?: readonly string[]; weeklyBookId?: Hex }) {
+export function statementsApi(o: { store: BundleStore; bookId: Hex; accessLog?: (line: string) => void; corsOrigins?: readonly string[]; weeklyBookId?: Hex; register?: RegisterDeps }) {
   const app = new Hono();
   app.use("*", cors(o.corsOrigins ?? []));
   const log = o.accessLog ?? ((l: string) => console.log(l));
@@ -33,6 +34,7 @@ export function statementsApi(o: { store: BundleStore; bookId: Hex; accessLog?: 
   mount("/v1", o.bookId);
   // the weekly performance attestation (Plus) is its own ReceiptBoard book, served the same way
   if (o.weeklyBookId) mount("/v1/weekly", o.weeklyBookId);
+  if (o.register) app.post(HOLDERS_PATH, registerHandler(o.register));
   app.notFound((c) => c.json({ error: "not found" }, 404));
   return app;
 }

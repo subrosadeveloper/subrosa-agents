@@ -90,7 +90,7 @@ export async function memReporter(): Promise<ReporterSigner> { return (await Key
 export function makeHolder(i: number, venues: string[] = []) {
   const root = rootFromSignature(toHex(randomBytes(65)));
   const keys = statementKeyPair(root, 0);
-  const holder: Holder = { masterId: toHex(randomBytes(20)), label: `account ${i}`, secret: receiptSecret(root, 0), statementPublicKey: keys.publicKey, venues };
+  const holder: Holder & { secret: Hex } = { masterId: toHex(randomBytes(20)), label: `account ${i}`, secret: receiptSecret(root, 0), statementPublicKey: keys.publicKey, venues };
   return { root, holder, privateKey: keys.privateKey };
 }
 

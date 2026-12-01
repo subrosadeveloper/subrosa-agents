@@ -8,7 +8,9 @@ import { concat, concatHex, hexToBytes, encodeAbiParameters, keccak256, parseAbi
 import { contractsFor } from "./contracts";
 import { publicClient } from "./factory";
 import { service } from "./env";
-import { receiptSecretFor, withRoot, type Master } from "./session";
+import { masterSigner, receiptSecretFor, subscribeSession, currentMasters, withRoot, type Master } from "./session";
+import { sha256Hex } from "./auth";
+import { newcomerSignMessage } from "../../../sdk/src/derive";
 
 export interface Sealed { epk: string; iv: string; ct: string; tag: string }
 export interface Bundle { bookId: Hex; epoch: number; day: string; root: Hex; dataHash: Hex; count: number; items: { tag: Hex; sealed: Sealed; payloadHash: Hex; proof: Hex[] }[] }
@@ -89,3 +91,36 @@ export async function loadStatements(m: Master, epoch: number, o: { chainId: num
   return { statement, proofOk, day: b.day, file: file(statement) };
 }
 export type { Address };
+
+// Launch item A (2026-12-01): the opt-in. POST /v1/holders on the statements service tells the reporter this account's
+// tag (keccak256 of the receipt secret: the secret itself never leaves this browser) and its statement PUBLIC key,
+// signed by the account's master (EIP-191, the enclave's newcomer scheme). One registration serves the daily book
+// and the Plus weekly one. Sent at most once per account per unlocked session.
+export const HOLDERS_PATH = "/v1/holders";
+const SPKI_X25519 = "302a300506032b656e032100"; // DER prefix of an X25519 SubjectPublicKeyInfo (as sdk statementKeyPair)
+/** Same value as sdk statementKeyPair(root, index).publicKey: base64 SPKI DER. */
+export function statementPublicKeyFor(m: Master): string {
+  const pub = withRoot((root) => x25519.getPublicKey(hexToBytes(statementScalar(root, m.index))));
+  const der = new Uint8Array([...hexToBytes(`0x${SPKI_X25519}`), ...pub]);
+  return btoa(String.fromCharCode(...der));
+}
+const registered = new Set<string>();
+subscribeSession(() => { if (!currentMasters().length) registered.clear(); }); // lock forgets it
+export const _resetRegisteredForTests = () => registered.clear();
+export const isRegisteredForStatements = (m: Master): boolean => registered.has(m.address.toLowerCase());
+
+export async function registerForStatements(m: Master, now: () => number = Date.now): Promise<void> {
+  const id = m.address.toLowerCase();
+  if (registered.has(id)) return;
+  const raw = JSON.stringify({ master: m.address, tag: keccak256(receiptSecretFor(m)), statementPublicKey: statementPublicKeyFor(m), label: `Account ${m.index + 1}`, venues: ["hl-tradexyz"] });
+  const ts = now();
+  const sig = await masterSigner(m).signMessage({ message: newcomerSignMessage("POST", HOLDERS_PATH, sha256Hex(raw), ts) });
+  const r = await fetch(`${service("statements")}${HOLDERS_PATH}`, { method: "POST", body: raw, credentials: "omit", referrerPolicy: "no-referrer",
+    headers: { "content-type": "application/json", "x-subrosa-ts": String(ts), "x-subrosa-sig": sig.toLowerCase() } });
+  if (r.ok) { registered.add(id); return; }
+  const code = ((await r.json().catch(() => ({}))) as { error?: string }).error;
+  if (code === "not_seated") throw new Error("This account has no agent yet. Approve an agent for it first.");
+  if (code === "rate_limited") throw new Error("Too many tries. Wait a minute and try again.");
+  if (code === "stale_ts") throw new Error("This device's clock is off. Fix the time and try again.");
+  throw new Error("The statements service did not accept the request. Try again later.");
+}

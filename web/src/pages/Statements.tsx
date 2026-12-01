@@ -20,6 +20,12 @@ export function Statements({ state }: { state: AppState }) {
   const [saveErr, setSaveErr] = useState<Record<number, string>>({});
   const [week, setWeek] = useState(1);
   const [weekly, setWeekly] = useState<string | null>(null);
+  const [optIn, setOptIn] = useState<"idle" | "busy" | "on" | string>("idle");
+  const turnOn = async () => {
+    if (!act?.optInStatements || optIn === "busy" || optIn === "on") return;
+    setOptIn("busy");
+    try { await act.optInStatements(); setOptIn("on"); } catch (e) { setOptIn(errorText(e)); }
+  };
   const openWeek = async () => {
     if (!act?.decryptWeekly) return;
     setWeekly("Decrypting in this browser.");
@@ -45,6 +51,14 @@ export function Statements({ state }: { state: AppState }) {
       <section className="gw-panel">
         <p>One statement per day. They are encrypted to you and decrypted in this browser.</p>
         {state.statements.length === 0 && <p className="muted">No statements yet.</p>}
+        {act?.optInStatements && (
+          <p className="row">
+            <button className="btn secondary" disabled={optIn === "busy" || optIn === "on"} onClick={() => void turnOn()}>
+              {optIn === "on" ? "Statements are on for this account" : "Turn on statements for this account"}
+            </button>
+          </p>
+        )}
+        {optIn !== "idle" && optIn !== "busy" && optIn !== "on" && <p role="alert" className="err">{optIn}</p>}
       </section>
       <section className="card" aria-labelledby="weekly-h">
         <h2 id="weekly-h">Weekly performance attestation</h2>

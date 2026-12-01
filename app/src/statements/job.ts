@@ -55,7 +55,7 @@ export class StatementsJob {
     const inputs: SealInput[] = [];
     for (const h of await this.d.holders()) {
       const statement = await buildStatement({ epoch, day, dayStartMs: start, dayEndMs: end, holder: h, entries, readers: this.d.readers, nav: this.nav });
-      inputs.push({ secret: h.secret, recipientPublicKey: h.statementPublicKey, statement });
+      inputs.push({ ...(h.tag ? { tag: h.tag } : { secret: h.secret }), recipientPublicKey: h.statementPublicKey, statement });
     }
     return sealBundle(this.d.bookId, epoch, day, inputs);
   }

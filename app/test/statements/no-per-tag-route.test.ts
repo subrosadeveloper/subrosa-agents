@@ -51,9 +51,10 @@ describe("R7 privacy of reads", () => {
     for (const l of lines) expect(l).not.toMatch(/203\.0\.113|198\.51\.100|probe|tag=/);
   });
 
-  test("source: only the two GET routes exist", () => {
+  test("source: only the two GET routes exist (plus the one write, holder registration, which reads nothing back)", () => {
     const src = readFileSync(join(import.meta.dir, "../../src/statements/http.ts"), "utf8");
-    expect([...src.matchAll(/app\.(get|post|put|delete|all|on)\(/g)].map((m) => m[0])).toEqual(["app.get(", "app.get("]);
+    expect([...src.matchAll(/app\.(get|post|put|delete|all|on)\(/g)].map((m) => m[0])).toEqual(["app.get(", "app.get(", "app.post("]);
+    expect(src).toContain("app.post(HOLDERS_PATH, registerHandler(o.register))");
     expect(src).not.toMatch(/remoteAddr|requestIP|x-forwarded|cf-connecting/i);
   });
 });

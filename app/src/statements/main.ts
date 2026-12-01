@@ -42,7 +42,8 @@ export async function start(env: Record<string, string | undefined> = processEnv
   // the reporter container: it may derive the reporter key, never the agent root or the keeper key (keyroles.ts)
   const sealer = bindKeyRole(await makeSealer(c), keyRole(env.ENCLAVE_KEY_ROLE, "reporter"));
   const reporter = await reporterSigner(sealer);
-  const read = claims ?? claimReaderFromEnv(env, sealer, "reporter")?.read; // AV2-I4: the weekly gate reads the chain, not "nobody"
+  const fromEnv = claimReaderFromEnv(env, sealer, "reporter");
+  const read = claims ?? fromEnv?.read; // AV2-I4: the weekly gate reads the chain, not "nobody"
   const board = new Board(loadDeployments(c.STATEMENTS_CHAIN_ID, c.STATEMENTS_DEPLOYMENTS_DIR).ReceiptBoard, c.STATEMENTS_RPC_URL);
   const chainId = await board.client.getChainId();
   if (chainId !== c.STATEMENTS_CHAIN_ID) throw new StatementsConfigError(`STATEMENTS_RPC_URL is chain ${chainId}, not ${c.STATEMENTS_CHAIN_ID}`);
@@ -70,7 +71,12 @@ export async function start(env: Record<string, string | undefined> = processEnv
     await store.close();
     return null;
   }
-  const app = statementsApi({ store, bookId, corsOrigins: c.STATEMENTS_CORS_ORIGINS, ...(weeklyBookId ? { weeklyBookId } : {}) });
+  // holder registration (register.ts): only a master the trading enclave seated, i.e. one whose subscription tag it
+  // wrote to the subtags volume (D81). With no tags volume a testnet or local reporter admits any signed master; a
+  // mainnet reporter without it admits nobody (fail closed).
+  const tags = fromEnv?.tags;
+  const admit = tags ? async (m: Hex) => (await tags.get(m)) !== null : async () => c.STATEMENTS_NET !== "mainnet";
+  const app = statementsApi({ store, bookId, corsOrigins: c.STATEMENTS_CORS_ORIGINS, ...(weeklyBookId ? { weeklyBookId } : {}), register: { registry: holders, admit } });
   const server = Bun.serve({ port: c.STATEMENTS_PORT, hostname: c.STATEMENTS_HOST, fetch: app.fetch });
   let timer: ReturnType<typeof setTimeout> | null = null;
   const schedule = () => {

@@ -17,7 +17,8 @@ export function shuffle<T>(a: T[], rand: (max: number) => number = randomInt): T
   return a;
 }
 
-export interface SealInput { secret: Hex; recipientPublicKey: string; statement: StatementV1 }
+/** `tag` (the account tag) or `secret` (its keccak preimage, Backend §7): exactly one. */
+export interface SealInput { secret?: Hex; tag?: Hex; recipientPublicKey: string; statement: StatementV1 }
 
 export function sealBundle(bookId: Hex, epoch: number, day: string, entries: SealInput[]): EpochBundle {
   if (!Number.isInteger(epoch) || epoch < 1) throw new Error("epoch must be >= 1");
@@ -25,7 +26,8 @@ export function sealBundle(bookId: Hex, epoch: number, day: string, entries: Sea
   const seen = new Set<string>();
   const rows = entries.map((e) => {
     if (e.statement.epoch !== epoch) throw new Error("statement epoch does not match");
-    const tag = accountTag(e.secret);
+    if ((e.tag === undefined) === (e.secret === undefined)) throw new Error("exactly one of tag or secret");
+    const tag = e.tag ? (e.tag.toLowerCase() as Hex) : accountTag(e.secret!);
     if (seen.has(tag)) throw new Error("duplicate account tag");
     seen.add(tag);
     // seal() only JSON-serialises its input; the v1 statement is the richer shape the holder decrypts

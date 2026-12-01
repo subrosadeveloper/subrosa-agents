@@ -38,7 +38,7 @@ export class WeeklyAttestationJob extends StatementsJob {
     for (const h of await this.w.holders()) {
       if (!(await this.w.weeklyFor(h.masterId, end).catch(() => false))) continue;
       const s = await buildStatement({ epoch, day, dayStartMs: start, dayEndMs: end, holder: h, entries, readers: this.w.readers, nav: this.nav });
-      inputs.push({ secret: h.secret, recipientPublicKey: h.statementPublicKey, statement: { ...s, kind: "weekly", to: isoDay(end - DAY_MS) } });
+      inputs.push({ ...(h.tag ? { tag: h.tag } : { secret: h.secret }), recipientPublicKey: h.statementPublicKey, statement: { ...s, kind: "weekly", to: isoDay(end - DAY_MS) } });
     }
     return sealBundle(this.w.bookId, epoch, day, inputs);
   }
