@@ -85,9 +85,9 @@ contract, the steps to reproduce and the impact. We will acknowledge the report 
 | Key | Can | Cannot |
 |---|---|---|
 | Owner wallet | Derive accounts, set the policy, revoke the agent, withdraw any token to any address, at any time | Nothing is gated on another party |
-| Agent key on the vault | Swap listed assets through listed adapters within per-trade and per-day caps and the slippage bound (W1 lists USDC only, so no swap runs until a price source exists on Elysium) | Withdraw, choose a destination, raise its own limits, add assets or adapters |
+| Agent key on the vault | Swap listed assets through listed adapters within per-trade and per-day caps and the owner's slippage bound (default 1%, at most 20% by spec, `MAX_SLIPPAGE_BPS = 2000`); fund a listed venue gateway (`fundVenue`) only into the account the owner set for that venue (`venueAccount`), inside the same caps (W1 lists USDC only and no venue gateway, so neither runs until a price source and a gateway are listed on Elysium) | Withdraw, choose a destination (the venue account is owner-set), raise its own limits, add assets, adapters or venue gateways |
 | Agent key on Hyperliquid | Place, cancel and modify orders; set leverage; expires | Withdraw or send funds out of the account (protocol rule). It could move funds between the owner's own Hyperliquid balances or stake; our signer refuses both |
-| Registry admin (a Safe) | Queue additions (public delay); remove assets and adapters instantly | Add anything without the delay; touch vault funds or the exit |
+| Registry admin (a Safe) | Queue additions (public delay); remove assets, adapters and venue gateways instantly | Add anything without the delay; pick the account a venue gateway credits; touch vault funds or the exit |
 | Relayer | Submit owner-signed calls and pay gas | Change a signed call (any change fails the signature check); gate an exit |
 | Public MCP server (keyless) | Read the chain; prepare unsigned transactions for the vault owner's wallet | Sign or send anything; hold a key (start is refused); gate or delay an exit (an exit never calls it) |
 | Reporter key (enclave) | Post one commitment per epoch to the receipt board | Move funds; read other holders' statements |

@@ -244,5 +244,114 @@ class OwnerTokenScript(unittest.TestCase):
         self.assertEqual(src.count('"$V"'), 2)  # the format check and the printf into the file
 
 
+ANNOUNCER = os.path.join(HERE, "sbin", "subrosa-release-announce")
+
+
+class FakeTelegram(http.server.BaseHTTPRequestHandler):
+    photos, ok = [], True
+
+    def log_message(self, *a):
+        pass
+
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        FakeTelegram.photos.append((self.path, body))
+        b = json.dumps({"ok": FakeTelegram.ok, "description": "chat not found"}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(b)))
+        self.end_headers()
+        self.wfile.write(b)
+
+
+class AnnounceWrapper(unittest.TestCase):
+    """The release announcer (launch-visible gate: a Telegram poster announcer, not only the text notifier)."""
+
+    def setUp(self):
+        self.assertTrue(os.path.exists(ANNOUNCER), "no release announcer wrapper: sbin/subrosa-release-announce")
+        self.d = tempfile.mkdtemp()
+        self.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeTelegram)
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        FakeTelegram.photos, FakeTelegram.ok = [], True
+        self.conf, self.posters = os.path.join(self.d, "etc") + "/", os.path.join(self.d, "posters")
+        os.makedirs(self.conf)
+        os.makedirs(self.posters)
+        with open(self.conf + "paths.conf", "w") as f:
+            f.write("SANDBOX=1\nTG_API=http://127.0.0.1:%d\nPOSTERS_DIR=%s\n" % (self.srv.server_address[1], self.posters))
+        with open(self.conf + "env", "w") as f:
+            f.write(SECRET)
+        src = open(ANNOUNCER).read()
+        self.assertIn('"/etc/subrosa-release/paths.conf"', src)
+        self.w = os.path.join(self.d, "announce")
+        with open(self.w, "w") as f:
+            f.write(src.replace("/etc/subrosa-release/", self.conf))
+
+    def tearDown(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+        shutil.rmtree(self.d, ignore_errors=True)
+
+    def poster(self, name, data=PNG):
+        with open(os.path.join(self.posters, name), "wb") as f:
+            f.write(data)
+
+    def run_w(self, tag="update-01"):
+        req = {"tag": tag, "caption": "Update 1 of 72: t\n\nhttp://127.0.0.1/rel/1", "wide_caption": "For X: Update 1"}
+        return subprocess.run([sys.executable, "-I", self.w], input=json.dumps(req), capture_output=True, text=True, timeout=60)
+
+    def test_square_then_wide_poster_are_sent_with_captions(self):
+        self.poster("update-01.png")
+        self.poster("update-01-wide.png")
+        p = self.run_w()
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(len(FakeTelegram.photos), 2)
+        self.assertTrue(FakeTelegram.photos[0][0].endswith("/sendPhoto"))
+        self.assertIn(b'filename="update-01.png"', FakeTelegram.photos[0][1])
+        self.assertIn(b"http://127.0.0.1/rel/1", FakeTelegram.photos[0][1])
+        self.assertIn(b'filename="update-01-wide.png"', FakeTelegram.photos[1][1])
+        self.assertIn(b"-1001", FakeTelegram.photos[0][1])
+
+    def test_square_only_when_no_wide_poster(self):
+        self.poster("update-01.png")
+        self.assertEqual(self.run_w().returncode, 0)
+        self.assertEqual(len(FakeTelegram.photos), 1)
+
+    def test_missing_square_poster_fails_and_sends_nothing(self):
+        p = self.run_w()
+        self.assertNotEqual(p.returncode, 0)
+        self.assertEqual(FakeTelegram.photos, [])
+
+    def test_symlinked_poster_to_root_env_is_refused(self):
+        os.symlink(self.conf + "env", os.path.join(self.posters, "update-01.png"))
+        p = self.run_w()
+        self.assertNotEqual(p.returncode, 0)
+        self.assertFalse(any(b"secret" in b for _, b in FakeTelegram.photos))
+
+    def test_non_png_poster_is_refused(self):
+        self.poster("update-01.png", SECRET.encode())
+        self.assertNotEqual(self.run_w().returncode, 0)
+        self.assertEqual(FakeTelegram.photos, [])
+
+    def test_bad_tag_is_refused(self):
+        self.poster("update-01.png")
+        self.assertNotEqual(self.run_w("../env").returncode, 0)
+        self.assertEqual(FakeTelegram.photos, [])
+
+    def test_telegram_refusal_is_a_failure_and_never_prints_the_token(self):
+        self.poster("update-01.png")
+        FakeTelegram.ok = False
+        p = self.run_w()
+        self.assertNotEqual(p.returncode, 0)
+        self.assertNotIn("tg_secret", p.stdout + p.stderr)
+
+    def test_sandbox_refuses_the_real_telegram_api(self):
+        with open(self.conf + "paths.conf", "w") as f:
+            f.write("SANDBOX=1\nTG_API=https://api.telegram.org\nPOSTERS_DIR=%s\n" % self.posters)
+        self.poster("update-01.png")
+        p = self.run_w()
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("sandbox", p.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

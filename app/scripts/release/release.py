@@ -867,6 +867,27 @@ def release_tick(st, s):
         t["release"], t["releaseUrl"] = "done", out.strip().splitlines()[-1][:200]
 
 
+def announce_tick(st, s):
+    """The release announcer: after each GitHub Release, post the square poster with the Release link to the team
+    Telegram group, then the wide X poster (root wrapper subrosa-release-announce; the runner never sees the token).
+    In slot order, once per slot; a failure alerts once per cause and is retried first on the next pass."""
+    for u in s["slots"]:
+        t = st["slots"][str(u["slot"])]
+        if t.get("release") != "done" or t.get("announce") == "done":
+            continue
+        url = t.get("releaseUrl", "")
+        req = {"tag": tag(u), "caption": f"Update {u['slot']} of {len(s['slots'])}: {u['title']}\n\n{url}",
+               "wide_caption": f"Wide poster for X. Update {u['slot']}: {u['title']} {url}"}
+        code, out = run(sudo(os.path.join(CFG["SBIN"], "subrosa-release-announce")), inp=json.dumps(req), timeout=180)
+        if code:
+            t["announceTries"] = t.get("announceTries", 0) + 1
+            say(f"Telegram poster {tag(u)} failed (exit {code}), retried next pass: {out.strip()[-200:]}")
+            notify(st, f"TELEGRAM POSTER FAILED for {tag(u)} (the update itself is out; retried every pass): {out.strip()[-200:]}",
+                   key="tg-announce")
+            return
+        t["announce"] = "done"
+
+
 # ---------------------------------------------------------------- the pass
 class locked:
     def __enter__(self):
@@ -988,7 +1009,7 @@ def tick_pass():
         release_one(st, s, u)
     else:
         say(f"no release this pass: {why}")
-    for fn in (public_tick, release_tick):
+    for fn in (public_tick, release_tick, announce_tick):
         try:
             fn(st, s)
         except (Transient, OSError) as e:

@@ -8,7 +8,7 @@ layout. Nothing here is installed or armed; see "Installing on the box" below.
 | `release.py` | the state machine: `tick` (one pass), `status`, `init`, `set-times`, `hold`, `resume`, `resolve` |
 | `paths.conf.example` | `/etc/subrosa-release/paths.conf` (no secrets) |
 | `needs.json` | declared dependencies from RELEASE-ORDER-ELYSIUM.md; same-file needs are derived by `init` |
-| `sbin/` | root wrappers in `/usr/local/sbin`: `-status`, `-hold`, `-resume`, `-resolve`, `-move-launch` (ops), `-notify`, `-ghrelease` (runner, stdin only, read the root-only tokens), `-vercel <sha>` (runner: the Vercel production state of that sha) |
+| `sbin/` | root wrappers in `/usr/local/sbin`: `-status`, `-hold`, `-resume`, `-resolve`, `-move-launch` (ops), `-notify`, `-ghrelease`, `-announce` (runner, stdin only, read the root-only tokens; `-announce` posts the square poster with the Release link and then the wide X poster to the team Telegram group after each GitHub Release), `-vercel <sha>` (runner: the Vercel production state of that sha) |
 | `systemd/` | `subrosa-release.service` (oneshot, flock, nice, idle IO, MemoryMax, sets `SUBROSA_RELEASE_ARMED=1`) and `.timer` (every minute, installed disabled) |
 | `sudoers/subrosa-release` | literal rules for sudo-rs (Ubuntu 26.04); also `subrosa-deploy` and `subrosa-restart <unit>` (app/hosting/sbin), one literal unit name each, checked against the unit files by `app/hosting/test_service_names.py` |
 | `sandbox/` | Ubuntu 26.04 + sudo-rs + CI's Bun and Foundry; local bare remotes, fake GitHub/Telegram; `run-sandbox.sh clean|inject` |

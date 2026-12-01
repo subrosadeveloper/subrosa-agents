@@ -10,9 +10,11 @@ import {MockUSDC} from "../../src/mocks/MockUSDC.sol";
 import {MockERC20} from "../../src/mocks/MockERC20.sol";
 import {MockPriceSource} from "../../src/mocks/MockPriceSource.sol";
 import {MockSwapAdapter} from "../../src/mocks/MockSwapAdapter.sol";
+import {MockVenueGateway} from "../../src/mocks/MockVenueGateway.sol";
 
 /// @notice Drives the vault through random agent swaps, day rollovers, policy changes, feed
-///         updates, delistings, prices going stale, HyperCore binds and revokes. Ghost state records every successful
+///         updates, delistings, prices going stale, HyperCore binds and revokes, and agent venue funding (fundVenue)
+///         through a listed gateway into the account the owner set (two owner accounts, or none). Ghost state records every successful
 ///         agent action and checks it against the policy in force at that moment.
 contract VaultHandler {
     AgentVault public vault;
@@ -37,6 +39,11 @@ contract VaultHandler {
     uint256 public tried; //      swap calls the policy and the registry allow at that moment
     uint256 public relists; //    adapter or asset put back after a removal (removal is never permanent for a run)
     mapping(address token => Asset) internal listing; // the fixture's listing, used to relist after a delist
+    MockVenueGateway public gateway; // listed in setUp through the registry timelock
+    bytes32 public constant ACCT_A = bytes32(uint256(0xA11CE)); // the two venue accounts the owner may name
+    bytes32 public constant ACCT_B = bytes32(uint256(0xB0B));
+    uint256 public funded; //       successful fundVenue calls
+    uint256 public venueStray; //   a fundVenue that landed with no owner-set account, an unlisted gateway, or elsewhere
 
     struct Deps {
         AgentVault vault;
@@ -56,7 +63,9 @@ contract VaultHandler {
         (vault, registry, usdc, nvda, tsla) = (d.vault, d.registry, d.usdc, d.nvda, d.tsla);
         (nvdaFeed, tslaFeed, adapter) = (d.nvdaFeed, d.tslaFeed, d.adapter);
         (agent, owner, safe) = (d.agent, d.owner, d.safe);
-        for (uint256 i; i < 3; i++) listing[_token(i)] = registry.asset(_token(i));
+        for (uint256 i; i < 3; i++) {
+            listing[_token(i)] = registry.asset(_token(i));
+        }
     }
 
     /// Feeds tick near the adapter's rates after a long warp, so a relisted asset can trade again at once.
@@ -100,7 +109,10 @@ contract VaultHandler {
     function _shouldPass(address tin, address tout, uint256 usd6) internal view returns (bool) {
         if (usd6 == 0 || !vault.agentLive() || !registry.isAdapter(address(adapter))) return false;
         if (!registry.asset(tin).listed || !registry.asset(tout).listed) return false;
-        try registry.priceUsd18(tout) returns (uint256) {} catch { return false; }
+        try registry.priceUsd18(tout) returns (uint256) {}
+        catch {
+            return false;
+        }
         (,, uint64 dayCap, uint64 maxTrade,) = vault.policy();
         return usd6 <= maxTrade && vault.dayUsedUsd6() + usd6 <= dayCap;
     }
@@ -110,7 +122,9 @@ contract VaultHandler {
     /// sequence the fuzzer builds leaves the rest of a run with nothing to do (review r1 P-D-03).
     function _heal() internal {
         _relistAdapter();
-        for (uint256 i; i < 3; i++) _relistAsset(_token(i));
+        for (uint256 i; i < 3; i++) {
+            _relistAsset(_token(i));
+        }
         if (!vault.agentLive()) {
             (,, uint64 dayCap, uint64 maxTrade, uint16 slip) = vault.policy();
             vmx.prank(owner);
@@ -142,6 +156,60 @@ contract VaultHandler {
 
     /// Time passes (0 to 30 h, so days roll over); feeds usually tick near the adapter's rates ($200 NVDA,
     /// $400 TSLA, +-0.3%), sometimes go quiet (weekend-style staleness).
+    function setGateway(MockVenueGateway g) external {
+        require(address(gateway) == address(0));
+        gateway = g;
+    }
+
+    /// The agent funds the venue: sized around maxTrade like a swap, counted against the same caps (_record). The credit
+    /// must land in the account the owner set at that moment; with none set, or the gateway removed, it must revert.
+    function fundVenue(uint256 idx, uint256 seed) external {
+        if (streak >= 8) _heal();
+        address t = _token(idx);
+        (uint256 amount, uint256 usd6) = _size(t, seed);
+        if (amount == 0) return;
+        bytes32 acct = vault.venueAccount(address(gateway));
+        bool listed = registry.isVenue(address(gateway));
+        uint256 beforeA = gateway.credited(ACCT_A, t);
+        uint256 beforeB = gateway.credited(ACCT_B, t);
+        vmx.prank(agent);
+        try vault.fundVenue(address(gateway), t, amount) {
+            _record(usd6);
+            funded++;
+            uint256 dA = gateway.credited(ACCT_A, t) - beforeA;
+            uint256 dB = gateway.credited(ACCT_B, t) - beforeB;
+            if (acct == bytes32(0) || !listed) {
+                venueStray++;
+            } else if (acct == ACCT_A ? (dA != amount || dB != 0) : acct == ACCT_B ? (dB != amount || dA != 0) : true) {
+                venueStray++;
+            }
+        } catch {}
+    }
+
+    /// The owner names account A, account B, or none (bytes32(0) disables funding).
+    function setVenueAccount(uint8 dice) external {
+        bytes32 a = dice % 4 == 0 ? bytes32(0) : dice % 2 == 0 ? ACCT_A : ACCT_B;
+        vmx.prank(owner);
+        vault.setVenueAccount(address(gateway), a);
+    }
+
+    /// The Safe removes the gateway (instant) on 1 call in 8, or lists it again through the timelock.
+    function toggleVenue(uint8 dice) external {
+        if (registry.isVenue(address(gateway))) {
+            if (dice % 8 != 0) return;
+            vmx.prank(safe);
+            registry.removeVenue(address(gateway));
+            return;
+        }
+        if (registry.pendingVenue(address(gateway)) == 0) {
+            vmx.prank(safe);
+            registry.queueVenue(address(gateway));
+        }
+        vmx.warp(registry.pendingVenue(address(gateway)));
+        registry.applyVenue(address(gateway));
+        _freshFeeds();
+    }
+
     function warp(uint256 secs, bool feedsTick, uint256 px) external {
         vmx.warp(block.timestamp + (secs % 30 hours));
         if (feedsTick) {
@@ -252,6 +320,18 @@ contract AgentVaultInvariantTest is AgentFixture {
         handler = new VaultHandler(
             VaultHandler.Deps(vault, registry, usdc, nvda, tsla, nvdaFeed, tslaFeed, adapter, agent, owner, safe)
         );
+        // a venue gateway listed through the timelock, and the owner's own account on it
+        MockVenueGateway gw = new MockVenueGateway();
+        vm.prank(safe);
+        registry.queueVenue(address(gw));
+        vm.warp(registry.pendingVenue(address(gw)));
+        registry.applyVenue(address(gw));
+        nvdaFeed.pushNow(200e8);
+        tslaFeed.pushNow(400e8);
+        bytes32 acctA = handler.ACCT_A();
+        vm.prank(owner);
+        vault.setVenueAccount(address(gw), acctA);
+        handler.setGateway(gw);
     }
 
     function targetContracts() public view returns (address[] memory t) {
@@ -280,6 +360,21 @@ contract AgentVaultInvariantTest is AgentFixture {
     function afterInvariant() public view {
         if (handler.tried() >= 4) assertGt(handler.actions(), 0, "vacuous: allowed swaps tried, none succeeded");
         assertTrue(handler.maxStreak() < 24, "vacuous: 24 swap attempts in a row with no swap possible");
+    }
+
+    /// @notice Venue funding only ever credits the account the owner set for that venue at that moment, and only
+    ///         through a listed gateway; the gateway holds exactly what was credited to the owner's two accounts.
+    function invariant_venue_funding_lands_only_in_the_owner_account() public view {
+        assertEq(handler.venueStray(), 0, "venue funding landed outside the owner-set account");
+        MockVenueGateway gw = handler.gateway();
+        address[3] memory toks = [address(usdc), address(nvda), address(tsla)];
+        for (uint256 i; i < 3; i++) {
+            assertEq(
+                MockUSDC(toks[i]).balanceOf(address(gw)),
+                gw.credited(handler.ACCT_A(), toks[i]) + gw.credited(handler.ACCT_B(), toks[i]),
+                "gateway holds funds credited to no owner account"
+            );
+        }
     }
 
     /// @notice The HyperCore binding is always whole (both set or both zero).

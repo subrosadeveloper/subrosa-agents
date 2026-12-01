@@ -2,7 +2,9 @@
 """Unit tests for release.py (stdlib only, no network, no real remote): python3 app/scripts/release/test_release.py
 The whole-runner proof is the Linux sandbox (sandbox/run-sandbox.sh); these pin the rules that need no repo."""
 import importlib.util
+import json
 import os
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -409,6 +411,70 @@ class Frontend(unittest.TestCase):
         ok, st, t = self.pass_(self.site_sha, ["NOTOKEN"])
         self.assertTrue(ok)
         self.assertIn("unchecked", t["frontend"])
+
+
+class Announce(unittest.TestCase):
+    """Launch-visible gate: after each GitHub Release, the poster goes to the team Telegram group through the root
+    announcer wrapper (square poster + Release link, then the wide X poster), in slot order, once per slot."""
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        sbin = os.path.join(self.d, "sbin")
+        os.makedirs(sbin)
+        self.calls, self.fail = os.path.join(self.d, "calls"), os.path.join(self.d, "fail")
+        w = os.path.join(sbin, "subrosa-release-announce")
+        with open(w, "w") as f:
+            f.write('#!/bin/sh\ncat >> "%s"; echo >> "%s"\n[ -e "%s" ] && { echo "telegram said: no" >&2; exit 1; }\necho announced\n'
+                    % (self.calls, self.calls, self.fail))
+        os.chmod(w, 0o755)
+        R.CFG = dict(R.DEFAULTS, STATE_DIR=self.d, SANDBOX="1", SBIN=sbin, SUDO="")
+        self.sent = []
+        self.saved = (R.notify,)
+        R.notify = lambda st, text, key=None, every=3600: self.sent.append((key, text))
+        self.s = {"slots": [{"slot": 1, "id": "U01", "title": "one"}, {"slot": 2, "id": "U02", "title": "two"},
+                            {"slot": 3, "id": "U03", "title": "three"}]}
+
+    def tearDown(self):
+        (R.notify,) = self.saved
+        shutil.rmtree(self.d, ignore_errors=True)
+
+    def reqs(self):
+        if not os.path.exists(self.calls):
+            return []
+        return [json.loads(l) for l in open(self.calls).read().splitlines() if l.strip()]
+
+    def test_announces_each_released_slot_once_in_order(self):
+        st = {"slots": {"1": {"release": "done", "releaseUrl": "https://x/rel/1"},
+                        "2": {"release": "done", "releaseUrl": "https://x/rel/2"},
+                        "3": {"release": "pending"}}}
+        R.announce_tick(st, self.s)
+        r = self.reqs()
+        self.assertEqual([x["tag"] for x in r], ["update-01", "update-02"])
+        self.assertIn("Update 1 of 3: one", r[0]["caption"])
+        self.assertIn("https://x/rel/1", r[0]["caption"])
+        self.assertIn("https://x/rel/1", r[0]["wide_caption"])
+        self.assertEqual(st["slots"]["1"]["announce"], "done")
+        self.assertNotIn("announce", st["slots"]["3"])
+        R.announce_tick(st, self.s)
+        self.assertEqual(len(self.reqs()), 2)  # never twice
+
+    def test_failure_alerts_once_keeps_order_and_retries(self):
+        open(self.fail, "w").close()
+        st = {"slots": {"1": {"release": "done", "releaseUrl": "u1"}, "2": {"release": "done", "releaseUrl": "u2"},
+                        "3": {"release": "pending"}}}
+        R.announce_tick(st, self.s)
+        self.assertEqual([x["tag"] for x in self.reqs()], ["update-01"])  # stops at the first failure
+        self.assertNotEqual(st["slots"]["1"].get("announce"), "done")
+        self.assertEqual(self.sent[0][0], "tg-announce")
+        self.assertIn("the update itself is out", self.sent[0][1])
+        os.remove(self.fail)
+        R.announce_tick(st, self.s)
+        self.assertEqual(st["slots"]["1"]["announce"], "done")
+        self.assertEqual(st["slots"]["2"]["announce"], "done")
+
+    def test_tick_pass_runs_the_announcer_after_releases(self):
+        src = open(R.__file__).read()
+        self.assertIn("(public_tick, release_tick, announce_tick)", src)
 
 
 class SiteGate(unittest.TestCase):
