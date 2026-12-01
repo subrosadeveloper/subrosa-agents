@@ -20,7 +20,8 @@ contracts tree changes; deps reinstalled when a lock file changes; an update tha
 from paths.conf, `npm ci --ignore-scripts` when site's lock hash changes, then `npm exec --no -- tsc --noEmit`,
 `npm test` and `NEXT_PUBLIC_SITE_URL=$SITE_URL npm run build`) -> push private main (the switch) -> check ->
 frontend (updates that change site/: Vercel READY for the landed sha) ->
-side channels: sync-public.py into the mirror + push public; GitHub Release `update-NN` with both posters; Telegram.
+side channels: sync-public.py into the mirror + push public; GitHub Release `update-NN` with both posters; Telegram;
+the enclave batch (below).
 
 - Before the switch: a fetch/push/install failure (and, for a `site/` update, node or npm missing or `SITE_URL` empty)
   stays pending and is retried every pass (alert after 3 tries, keyed);
@@ -48,6 +49,44 @@ side channels: sync-public.py into the mirror + push public; GitHub Release `upd
 - Public copy, Release and Telegram failures never block the next update; they retry each pass, alerts keyed by cause, hourly.
 - Times are UTC only (`Z`); `subrosa-release-move-launch <ISO Z>` is refused once an update is out.
 
+## Enclave batches (D86)
+37 of the 72 updates change code that runs in the Phala CVM. The CVM is upgraded in batches, not per update: at most
+once per `ENCLAVE_BATCH_SECONDS` (21600 s = 6 h) window, windows aligned to the launch time (the first batch is due
+one period after launch; 12 over the 3 days). Each pass after the side channels, `enclave_tick`:
+1. Waits (at most `ENCLAVE_PUBLIC_WAIT_MINUTES`, 60, after the window opens) for the updates due by the window's
+   opening to be out and public, then diffs the image inputs of `app/Dockerfile` (`app/package.json`, `app/bun.lock`,
+   `app/tsconfig.json`, `app/src/`, `sdk/src/`) between the public sha of the last good batch (first batch:
+   `ENCLAVE_BASE_PUBLIC`, else the public copy of the schedule base) and the public mirror's main. Nothing changed:
+   the window is skipped (logged, no alert).
+2. Dispatches `.github/workflows/enclave-image.yml` on the public repo for that public tip through the root wrapper
+   `sudo subrosa-release-enclave` (request JSON on stdin; the runner never sees the token). The run is found by its
+   title `enclave-image <sha>` on later passes; the build has `ENCLAVE_BUILD_DEADLINE_MINUTES` (60).
+3. Reads the digest from the run's `enclave-image-digest=sha256:...` log line (the wrapper follows GitHub's log
+   redirect without the token) and writes `ENCLAVE_DIR/compose.next.yaml`: the public tip's `app/compose.yaml` with
+   every enclave image pinned to that digest (mode 0644, the runner's own copy; private main gets no commit).
+4. Runs private main's `app/scripts/deploy/phala-deploy.sh --upgrade` (`PHALA_NPX=$NPX`, `PHALA_CURL=$CURL`, record
+   `ENCLAVE_DIR/99901.enclave.json`): the linked CVM gets the new compose only (sealed `/data` and the encrypted env
+   stay, never a second CVM, never a delete), then `/v1/health` composeHash equals the CVM's compose hash and the
+   version equals `app/package.json`, the statements book is unchanged, and the attestation names the hash. Passed:
+   `compose.next.yaml` becomes `compose.yaml`; the state (`enclave` in state.json: `builtPublic`, `digest`,
+   `composeHash`, `history`) and `STATE_DIR/log/enclave-batch.log` record it, and a short Telegram line goes out.
+- Any failure (dispatch, build, digest, upgrade, health, attestation, timeout): no other attempt until the next
+  window, alert `ENCLAVE BATCH HELD` with the reason and the next window, the changes roll into the next window's
+  batch. Stopped before sending (exit 1): the old CVM is untouched. Sent and a check failed (exit 3): the runner
+  sends the previous `compose.yaml` back with the same `--upgrade` (the alert says whether that worked).
+- An image with the same digest as the live one is recorded without an upgrade. `ENCLAVE_BATCH=0` turns it off (the
+  sandbox does). Exits never touch the enclave, so a held batch delays enclave code only, never a withdrawal.
+- Release notes: the GitHub Release body, the CHANGELOG entry and the Telegram text of an update that changes an image
+  input get one line, computed from the schedule (the first window opening at or after the slot time): "The enclave
+  part of this update goes live in the next enclave batch at HH:MM UTC." The posters are unchanged.
+- Token: the public repo's fine-grained token in `/etc/subrosa-release/env` (`GH_TOKEN`, or `GH_ACTIONS_TOKEN` when
+  set) needs, on the public repo only, Actions: Read and write (dispatch, runs, job logs) besides Contents: Read and
+  write (Releases). Metadata read is implied. No packages scope: the workflow pushes with its own `GITHUB_TOKEN`.
+- Launch steps on the box: copy `app/deployments/99901.enclave.json` (written by the launch `--apply`) to
+  `ENCLAVE_DIR` (owned by `subrosa-release`, 0755); jq, curl and shasum present; the owner logs the phala CLI in once
+  as the runner user (`sudo -u subrosa-release -H /opt/subrosa/bin/npx -y phala@1.2.7 login`, device flow in his own
+  terminal; the runner never sees a token value); set `ENCLAVE_IMAGE_REPO` (lower case) in paths.conf.
+
 ## Arming
 A pass releases only when `/etc/subrosa-release/ALLOW_REAL_RELEASE` (fixed path) exists AND the unit set
 `SUBROSA_RELEASE_ARMED=1`. With `SANDBOX=1` every target must be local; the fake clock and `inject.json` work only there.
@@ -62,6 +101,6 @@ user a random git identity (the sandbox uses `rr-<12 hex>@release.invalid`) and 
 Root installer (users `subrosa-release`, `subrosa-ops`; `/opt/subrosa-release`, wrappers, sudoers with `visudo -cf`
 then `visudo -c` and a root session open, units with the timer disabled); three keys made on the server (private
 deploy, public deploy, signing) with ssh aliases; `queue.git` push from the Mac; notes and posters copied to
-`NOTES_DIR`/`POSTERS_DIR`; `sync.env`, `env` (GH_TOKEN fine-grained, TG_TOKEN, TG_CHAT) saved by the owner; Bun 1.4.4
+`NOTES_DIR`/`POSTERS_DIR`; `sync.env`, `env` (GH_TOKEN fine-grained: Contents and Actions read/write on the public repo, TG_TOKEN, TG_CHAT) saved by the owner; the enclave batch launch steps above; Bun 1.4.4
 and Foundry v1.8.4 in the release user's home; `release.py init`; then crypto-release-hardening steps 3 to 5
 (rehearsal, alert test, calibration) and the arming step.

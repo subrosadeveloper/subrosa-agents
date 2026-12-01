@@ -15,5 +15,8 @@ subrosa-release ALL=(root) NOPASSWD: SUBROSA_DEPLOY, SUBROSA_RESTART, /usr/local
 # Frontend live = the Vercel production deployment of the landed sha is READY: one argument, the 40-hex sha, which
 # the wrapper validates itself; it reads the owner-saved token (/etc/subrosa-release/vercel-token) and never prints it.
 subrosa-release ALL=(root) NOPASSWD: /usr/local/sbin/subrosa-release-vercel
+# D86 enclave batch: dispatch the public enclave-image workflow, read its run and digest (request JSON on stdin, no
+# arguments); it reads the public token from /etc/subrosa-release/env and never prints it.
+subrosa-release ALL=(root) NOPASSWD: /usr/local/sbin/subrosa-release-enclave ""
 # The developer login: status, hold, resume, resolve, move-launch (each validates its own arguments).
 subrosa-ops ALL=(root) NOPASSWD: /usr/local/sbin/subrosa-release-status "", /usr/local/sbin/subrosa-release-resume, /usr/local/sbin/subrosa-release-hold, /usr/local/sbin/subrosa-release-resolve, /usr/local/sbin/subrosa-release-move-launch

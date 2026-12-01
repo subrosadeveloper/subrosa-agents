@@ -4,6 +4,8 @@
 # no SBOM, rewritten layer timestamps), so the pushed digest is the one `build.sh --pin` writes into app/compose.yaml.
 # Every action is pinned by full commit SHA. The only credential is the job's own GITHUB_TOKEN.
 name: enclave-image
+# D86: the release runner finds its run by this title and reads the digest from the "enclave-image-digest=" log line
+run-name: enclave-image ${{ inputs.ref }}
 
 on:
   workflow_dispatch:
@@ -74,6 +76,7 @@ jobs:
         run: |
           set -eu
           case "$DIGEST" in sha256:*) ;; *) echo "no digest from the build" >&2; exit 1 ;; esac
+          echo "enclave-image-digest=$DIGEST"
           {
             echo "### Enclave image (linux/amd64)"
             echo ""

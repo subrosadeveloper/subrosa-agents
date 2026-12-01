@@ -52,3 +52,21 @@ FRONTEND_DEADLINE_MINUTES=30
 # token is saved: the live site's hashed /_next/static assets must change (warns, never rolls back)
 SITE_URL=
 SANDBOX=0
+# D86 enclave batch: at most once per ENCLAVE_BATCH_SECONDS (6 h) window from the launch time, only when the public
+# tip changed an image input (app/package.json, app/bun.lock, app/tsconfig.json, app/src/, sdk/src/). The root
+# wrapper subrosa-release-enclave dispatches the public enclave-image workflow (GH_TOKEN in /etc/subrosa-release/env
+# needs Actions read and write on the public repo), the digest is pinned in ENCLAVE_DIR/compose.yaml (the runner's own
+# copy, never a commit) and phala-deploy.sh --upgrade moves the linked CVM (record ENCLAVE_DIR/99901.enclave.json,
+# copied from the launch --apply). The phala CLI is logged in once as this user: `npx -y phala@1.2.7 login`.
+ENCLAVE_BATCH=1
+ENCLAVE_BATCH_SECONDS=21600
+ENCLAVE_DIR=/var/lib/subrosa-release/enclave
+# lower case: ghcr.io/<public owner in lower case>/subrosa-enclave
+ENCLAVE_IMAGE_REPO=ghcr.io/<public-owner>/subrosa-enclave
+ENCLAVE_BUILD_DEADLINE_MINUTES=60
+ENCLAVE_PUBLIC_WAIT_MINUTES=60
+# the public sha the launch CVM was built from; empty = the public copy of the schedule base (D82: launch main)
+ENCLAVE_BASE_PUBLIC=
+NPX=/opt/subrosa/bin/npx
+CURL=/usr/bin/curl
+ENCLAVE_UPGRADE_TIMEOUT=3600

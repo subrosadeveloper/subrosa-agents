@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for the root wrappers subrosa-release-ghrelease and subrosa-release-vercel and the owner Vercel token script
+"""Tests for the root wrappers subrosa-release-ghrelease, subrosa-release-vercel and subrosa-release-enclave and the owner Vercel token script
 (stdlib only, local fake GitHub and Vercel APIs, no network):
   python3 -I app/scripts/release/test_wrappers.py
 The wrapper runs as root and reads posters from POSTERS_DIR, a folder the release user owns. It must upload only a
@@ -349,6 +349,128 @@ class AnnounceWrapper(unittest.TestCase):
             f.write("SANDBOX=1\nTG_API=https://api.telegram.org\nPOSTERS_DIR=%s\n" % self.posters)
         self.poster("update-01.png")
         p = self.run_w()
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("sandbox", p.stderr)
+
+
+GTOKEN = "ghp_" + "enclaveTEST" + "0" * 20
+DIGEST = "sha256:" + "ab" * 32
+
+
+class FakeActions(http.server.BaseHTTPRequestHandler):
+    """The four GitHub Actions calls the enclave wrapper makes, plus the signed log URL GitHub redirects to."""
+    seen, runs, logs, conclusion = [], [], {}, "success"
+
+    def log_message(self, *a):
+        pass
+
+    def reply(self, code, obj=None, raw=None, loc=None):
+        b = raw if raw is not None else (json.dumps(obj).encode() if obj is not None else b"")
+        self.send_response(code)
+        if loc:
+            self.send_header("Location", loc)
+        self.send_header("Content-Length", str(len(b)))
+        self.end_headers()
+        self.wfile.write(b)
+
+    def do_POST(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        FakeActions.seen.append(("POST", self.path, self.headers.get("Authorization"), json.loads(self.rfile.read(n) or b"{}")))
+        self.reply(204)
+
+    def do_GET(self):
+        FakeActions.seen.append(("GET", self.path, self.headers.get("Authorization"), None))
+        p = self.path
+        if "/actions/workflows/enclave-image.yml/runs" in p:
+            return self.reply(200, {"workflow_runs": FakeActions.runs})
+        if p.startswith("/signed/"):
+            return self.reply(200, raw=FakeActions.logs.get(p, b""))
+        if "/actions/jobs/" in p and p.endswith("/logs"):
+            jid = p.split("/")[-2]
+            return self.reply(302, loc=f"http://127.0.0.1:{self.server.server_address[1]}/signed/{jid}")
+        if p.endswith("/jobs"):
+            return self.reply(200, {"jobs": [{"id": 7}, {"id": 8}]})
+        if "/actions/runs/" in p:
+            rid = int(p.rsplit("/", 1)[-1])
+            r = next((x for x in FakeActions.runs if x["id"] == rid), None)
+            return self.reply(200, dict(r, conclusion=FakeActions.conclusion)) if r else self.reply(404, {"message": "nope " + GTOKEN})
+        self.reply(404, {"message": "unknown"})
+
+
+class EnclaveWrapper(unittest.TestCase):
+    """subrosa-release-enclave: dispatch, find the run by title, read exactly one digest from its logs; token never
+    printed and never sent to the log download host."""
+    SHA = "d" * 40
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeActions)
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        FakeActions.seen, FakeActions.conclusion = [], "success"
+        FakeActions.runs = [{"id": 41, "display_title": "enclave-image " + "e" * 40, "status": "completed", "conclusion": "success", "created_at": "2026-12-01T21:01:00Z"},
+                            {"id": 42, "display_title": "enclave-image " + self.SHA, "status": "in_progress", "conclusion": None, "created_at": "2026-12-01T21:02:00Z"}]
+        FakeActions.logs = {"/signed/7": b"2026-12-01T21:05:00.1Z ##[group]Run echo \"enclave-image-digest=$DIGEST\"\n"
+                                         b"2026-12-01T21:05:00.2Z enclave-image-digest=" + DIGEST.encode() + b"\n",
+                            "/signed/8": b"2026-12-01T21:05:00.3Z nothing here\n"}
+        self.conf = os.path.join(self.d, "etc") + "/"
+        os.makedirs(self.conf)
+        with open(self.conf + "paths.conf", "w") as f:
+            f.write("SANDBOX=1\nGH_API=http://127.0.0.1:%d\nGH_REPO=pub/subrosa\n" % self.srv.server_address[1])
+        with open(self.conf + "env", "w") as f:
+            f.write("GH_TOKEN=%s\n" % GTOKEN)
+        src = open(os.path.join(HERE, "sbin", "subrosa-release-enclave")).read()
+        self.assertIn('"/etc/subrosa-release/env"', src)
+        self.w = os.path.join(self.d, "enclave")
+        with open(self.w, "w") as f:
+            f.write(src.replace("/etc/subrosa-release/", self.conf))
+
+    def tearDown(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+        shutil.rmtree(self.d, ignore_errors=True)
+
+    def run_w(self, req, *args):
+        p = subprocess.run([sys.executable, "-I", self.w, *args], input=json.dumps(req), capture_output=True, text=True, timeout=60)
+        self.assertNotIn(GTOKEN, p.stdout + p.stderr, "the GitHub token was printed")
+        return p
+
+    def test_dispatch_main_with_the_sha(self):
+        p = self.run_w({"action": "dispatch", "sha": self.SHA})
+        self.assertEqual((p.returncode, p.stdout.strip()), (0, "dispatched"), p.stderr)
+        m, path, auth, body = FakeActions.seen[-1]
+        self.assertEqual((m, path), ("POST", "/repos/pub/subrosa/actions/workflows/enclave-image.yml/dispatches"))
+        self.assertEqual(body, {"ref": "main", "inputs": {"ref": self.SHA}})
+        self.assertEqual(auth, "Bearer " + GTOKEN)
+
+    def test_run_by_title(self):
+        p = self.run_w({"action": "run", "sha": self.SHA})
+        self.assertEqual(json.loads(p.stdout)["id"], 42, p.stderr)
+        p = self.run_w({"action": "run", "sha": "f" * 40})
+        self.assertEqual(p.stdout.strip(), "none")
+
+    def test_digest_from_logs_without_token_on_redirect(self):
+        p = self.run_w({"action": "digest", "sha": self.SHA, "run": 42})
+        self.assertEqual((p.returncode, p.stdout.strip()), (0, DIGEST), p.stderr)
+        signed = [s for s in FakeActions.seen if s[1].startswith("/signed/")]
+        self.assertEqual(len(signed), 2)
+        self.assertTrue(all(s[2] is None for s in signed), "the token went to the log download URL")
+
+    def test_digest_refused_for_wrong_run_failure_or_two_digests(self):
+        self.assertEqual(self.run_w({"action": "digest", "sha": self.SHA, "run": 41}).returncode, 4)  # other sha's run
+        FakeActions.conclusion = "failure"
+        self.assertEqual(self.run_w({"action": "digest", "sha": self.SHA, "run": 42}).returncode, 4)
+        FakeActions.conclusion = "success"
+        FakeActions.logs["/signed/8"] = b"enclave-image-digest=sha256:" + b"cd" * 32 + b"\n"
+        self.assertEqual(self.run_w({"action": "digest", "sha": self.SHA, "run": 42}).returncode, 4)
+
+    def test_bad_requests_and_real_api_in_sandbox(self):
+        self.assertEqual(self.run_w({"action": "delete", "sha": self.SHA}).returncode, 2)
+        self.assertEqual(self.run_w({"action": "dispatch", "sha": "main"}).returncode, 2)
+        self.assertNotEqual(self.run_w({"action": "dispatch", "sha": self.SHA}, "x").returncode, 0)
+        self.assertFalse([s for s in FakeActions.seen if s[0] == "POST"], "a bad request reached GitHub")
+        with open(self.conf + "paths.conf", "w") as f:
+            f.write("SANDBOX=1\nGH_API=https://api.github.com\nGH_REPO=pub/subrosa\n")
+        p = self.run_w({"action": "dispatch", "sha": self.SHA})
         self.assertNotEqual(p.returncode, 0)
         self.assertIn("sandbox", p.stderr)
 

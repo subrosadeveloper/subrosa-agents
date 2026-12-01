@@ -34,15 +34,22 @@ printf '%s\n' "\$*" >> "$STATE/argv.log"
 case "\$1 \${2:-}" in
   "status "*) [ "\${STUB_LOGGED_IN:-0}" = 1 ] && { echo "Logged in as stub-user"; exit 0; }
               echo "Not authenticated. Run phala login"; exit 1 ;;
-  "deploy "*) touch "$STATE/deployed"; echo "CVM created"; exit 0 ;;
+  "deploy "*) case " \$* " in
+                *" --cvm-id "*) [ "\${STUB_UPGRADE_FAIL:-0}" = 1 ] && { echo "update failed"; exit 1; }
+                                printf '%s' "\${STUB_NEXT_HASH:-}" > "$STATE/hash"; echo "CVM updated"; exit 0 ;;
+              esac
+              touch "$STATE/deployed"; echo "CVM created"; exit 0 ;;
   "envs encrypt") f=""; while [ \$# -gt 0 ]; do [ "\$1" = "-e" ] && f="\$2"; shift; done
                   [ -f "\$f" ] || { echo "stub: no env file" >&2; exit 2; }
                   [ "\$(/usr/bin/stat -f %Lp "\$f")" = 600 ] || { echo "stub: env file not 600" >&2; exit 2; }
                   printf 'e1e2e3e4'; exit 0 ;;
   "envs update") touch "$STATE/env-updated"; echo "updated"; exit 0 ;;
   "cvms get") [ -f "$STATE/deployed" ] || { echo "CVM not found" >&2; exit 1; }
-              printf '{"name":"subrosa-enclave","status":"running","compose_hash":"%s","app_id":"%s","gateway_domain":"%s","public_urls":%s}\n' "\${STUB_CVM_HASH:-$HASH_OK}" "\${STUB_APP_ID:-}" "\${STUB_GW_DOMAIN:-}" "\$STUB_PUBLIC_URLS"; exit 0 ;;
-  "cvms attestation") printf '{"app_compose_hash":"%s","quote":"00"}\n' "\${STUB_CVM_HASH:-$HASH_OK}"; exit 0 ;;
+              h="\${STUB_CVM_HASH:-$HASH_OK}"; [ -s "$STATE/hash" ] && h="\$(cat "$STATE/hash")"
+              printf '{"name":"subrosa-enclave","status":"running","compose_hash":"%s","app_id":"%s","gateway_domain":"%s","public_urls":%s}\n' "\$h" "\${STUB_APP_ID:-}" "\${STUB_GW_DOMAIN:-}" "\$STUB_PUBLIC_URLS"; exit 0 ;;
+  "cvms attestation") h="\${STUB_CVM_HASH:-$HASH_OK}"; [ -s "$STATE/hash" ] && h="\$(cat "$STATE/hash")"
+                      [ -n "\${STUB_ATT_HASH:-}" ] && h="\$STUB_ATT_HASH"
+                      printf '{"app_compose_hash":"%s","quote":"00"}\n' "\$h"; exit 0 ;;
   *) echo "stub: unexpected \$*" >&2; exit 3 ;;
 esac
 EOF
@@ -272,6 +279,81 @@ for v in "STUB_HEALTH_HASH=ffff$(printf '%060d' 3)" "STUB_HEALTH_VERSION=9.9.9";
   [ ! -f "$DEPLOY_DIR/99901.enclave.json" ] || fail "record written after a mismatch"
 done
 ok "a health composeHash or version mismatch fails and writes nothing"
+
+# 11. D86 --upgrade: compose only on the LINKED CVM (sealed /data and the encrypted env stay), never creates or deletes
+HASH_NEW="beef00$(printf '%058d' 2)"
+REC="$DEPLOY_DIR/99901.enclave.json"
+up_reset() { # a running CVM at HASH_OK, the record linking it, a fresh argv log
+  rm -f "$STATE/hash" "$STATE/argv.log"; touch "$STATE/deployed"
+  printf '{"chainId":99901,"cvm":"subrosa-enclave","enclaveUrl":"https://stub-8787.example","statementsUrl":"https://stub-8790.example","composeHash":"%s"}\n' "$HASH_OK" > "$REC"
+}
+no_send() { ! grep -q -- '--cvm-id' "$STATE/argv.log" 2>/dev/null || fail "$1: an update was sent"; }
+
+up_reset; rm -f "$REC"
+code=0; run "$WORK/out-up-norec.txt" --upgrade || code=$?; [ "$code" = 1 ] || fail "upgrade without an enclave record did not exit 1"
+grep -q "no enclave record" "$WORK/out-up-norec.txt" || fail "no-record message missing: $(cat "$WORK/out-up-norec.txt")"
+no_send "no record"
+up_reset; /usr/bin/jq '.cvm = "other-cvm"' "$REC" > "$REC.t" && mv "$REC.t" "$REC"
+run "$WORK/out-up-other.txt" --upgrade && fail "upgrade of an unlinked CVM passed"
+grep -q "only moves the linked CVM" "$WORK/out-up-other.txt" || fail "unlinked message missing"
+no_send "unlinked"
+up_reset; rm -f "$STATE/deployed"
+code=0; run "$WORK/out-up-nocvm.txt" --upgrade || code=$?; [ "$code" = 1 ] || fail "upgrade with no CVM did not exit 1"
+grep -q "never creates one" "$WORK/out-up-nocvm.txt" || fail "no-CVM message missing: $(cat "$WORK/out-up-nocvm.txt")"
+grep -q '^deploy' "$STATE/argv.log" && fail "upgrade with no CVM called deploy"
+up_reset
+code=0; STUB_LOGGED_IN=0 run "$WORK/out-up-loggedout.txt" --upgrade || code=$?; [ "$code" = 1 ] || fail "logged-out upgrade did not exit 1"
+no_send "logged out"
+ok "upgrade: no record, an unlinked CVM, no CVM or logged out stop with exit 1 and send nothing"
+
+up_reset
+STUB_NEXT_HASH="$HASH_NEW" STUB_HEALTH_HASH="$HASH_NEW" run "$WORK/out-up-ok.txt" --upgrade || fail "upgrade failed: $(cat "$WORK/out-up-ok.txt")"
+D_LINE="$(grep '^deploy' "$STATE/argv.log")"
+[ "$(printf '%s\n' "$D_LINE" | wc -l | tr -d ' ')" = 1 ] || fail "upgrade called deploy more than once"
+case "$D_LINE" in "deploy --cvm-id subrosa-enclave -c $OUT_DIR/99901/phala-compose.yaml --wait") ;; *) fail "upgrade deploy argv: $D_LINE" ;; esac
+for bad in ' -e ' '--env' 'confirm-data-wipe' ' -n ' ' -t ' 'disk-size' 'secure-time' 'delete' 'envs '; do
+  grep -qF -- "$bad" "$STATE/argv.log" && fail "upgrade sent '$bad': $(cat "$STATE/argv.log")"
+done
+[ "$(/usr/bin/jq -r .composeHash "$REC")" = "$HASH_NEW" ] || fail "record composeHash not updated"
+[ "$(/usr/bin/jq -r .previousComposeHash "$REC")" = "$HASH_OK" ] || fail "record previousComposeHash missing"
+[ "$(/usr/bin/jq -r .enclaveUrl "$REC")" = "https://stub-8787.example" ] || fail "record lost enclaveUrl"
+/usr/bin/jq -r .image "$REC" | grep -Eq '^registry.example/subrosa/subrosa-enclave@sha256:[0-9a-f]{64}$' || fail "record image not pinned by digest"
+grep -q "^UPGRADED composeHash=$HASH_NEW digest=sha256:" "$WORK/out-up-ok.txt" || fail "no UPGRADED line"
+ok "upgrade: compose only on the linked CVM (no env, no create flags, no data wipe), health and attestation, record updated"
+
+# a curl whose statements book changes once the CVM runs the new compose (sealed /data lost)
+cat > "$BIN/curl-book" <<EOF
+#!/bin/bash
+case "\$*" in
+  *-8790.*/v1/epochs/latest*) b="$BOOK_OK"; [ -s "$STATE/hash" ] && b="0x$(printf '%064d' 9)"
+                              printf '{"bookId":"%s","epoch":null}\n' "\$b"; exit 0 ;;
+esac
+printf '{"ok":true,"version":"%s","composeHash":"%s","now":1}\n' "$VERSION" "$HASH_NEW"
+EOF
+chmod 755 "$BIN/curl-book"
+for case_ in deployfail health version book attest; do
+  up_reset; cp "$REC" "$WORK/rec.before"
+  e="STUB_NEXT_HASH=$HASH_NEW STUB_HEALTH_HASH=$HASH_NEW"
+  case "$case_" in
+    deployfail) e="$e STUB_UPGRADE_FAIL=1" ;;
+    health) e="STUB_NEXT_HASH=$HASH_NEW" ;;
+    version) e="$e STUB_HEALTH_VERSION=0.0.0-wrong" ;;
+    book) e="$e PHALA_CURL=$BIN/curl-book" ;;
+    attest) e="$e STUB_ATT_HASH=dead" ;;
+  esac
+  code=0
+  if [ "$case_" = book ]; then
+    env $e PATH="$BIN:/usr/bin:/bin" STUB_PUBLIC_URLS="$URLS_OK" PHALA_NPX="$BIN/npx" SUBROSA_PHALA_DIR="$WORK/phala" \
+      SUBROSA_PHALA_COMPOSE="$COMPOSE" PHALA_IMAGE_REPO="registry.example/subrosa/subrosa-enclave" PHALA_HEALTH_TRIES=2 \
+      PHALA_HEALTH_SLEEP=0 /bin/bash "$SCRIPT" --upgrade > "$WORK/out-up-$case_.txt" 2>&1 || code=$?
+  else
+    ( export $e; run "$WORK/out-up-$case_.txt" --upgrade ) || code=$?
+  fi
+  [ "$code" = 3 ] || fail "upgrade $case_: exit $code, want 3 (sent, check failed): $(cat "$WORK/out-up-$case_.txt")"
+  grep -q "the update was sent\|failed after it was sent" "$WORK/out-up-$case_.txt" || fail "upgrade $case_: no sent-and-failed message"
+  cmp -s "$REC" "$WORK/rec.before" || fail "upgrade $case_ changed the record"
+done
+ok "upgrade: a failed send, health hash, version, statements book or attestation exits 3 and keeps the record"
 
 # 10. teardown prints the delete command only
 : > "$STATE/argv.log"

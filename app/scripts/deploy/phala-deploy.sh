@@ -3,6 +3,12 @@
 #   /bin/bash app/scripts/deploy/phala-deploy.sh [--dry-run]   checks and prints the plan, sends nothing (default)
 #   /bin/bash app/scripts/deploy/phala-deploy.sh --apply       deploys after a passing dry run (lead, after the "go")
 #   /bin/bash app/scripts/deploy/phala-deploy.sh --teardown    prints the delete command for the owner (runs nothing)
+#   /bin/bash app/scripts/deploy/phala-deploy.sh --upgrade     D86 enclave batch: moves the LINKED CVM (named in
+#     app/deployments/99901.enclave.json) to the image pinned in the compose. Compose only (`phala deploy --cvm-id`, no
+#     env, no create-only flags, never --confirm-data-wipe): the sealed /data volume and the encrypted env stay; never
+#     creates or deletes a CVM. Then health (composeHash, version, same statements book) and attestation, and the record
+#     is updated. Exit 1: stopped before anything was sent (the old CVM is untouched). Exit 3: the update was sent and a
+#     check failed (the caller puts the previous compose back with another --upgrade).
 # The owner logs the CLI in once in his own Terminal (`npx -y phala@<pin> login`, device flow); this script never sees a
 # token. Secrets go only into the sealed env file (mode 600 under ~/.subrosa/phala) and reach the CVM encrypted to its
 # key (`phala envs encrypt`, X25519, readable only inside the CVM). Values are never printed: errors name the variable.
@@ -67,14 +73,27 @@ block() { BLOCKERS="$BLOCKERS
 is_hex64() { printf '%s' "$1" | $GREP -Eq '^[0-9a-f]{64}$'; }
 in_list() { case " $2 " in *" $1 "*) return 0 ;; esac; return 1; }
 env_get() { $AWK -v k="$1" 'index($0, k "=") == 1 { print substr($0, length(k) + 2); exit }' "$2"; }
+# the gateway URL of one published port: the public_urls entry for <app_id>-<port>, else built from app_id and
+# gateway_domain (both are in `cvms get --json`); https only, lower-case host, no path. Empty when neither is there.
+gw_url() { # gw_url <cvms get json> <port>
+  local u LC_ALL=C
+  u="$(printf '%s' "$1" | $JQ -r --arg p "$2" '
+    ([.public_urls[]? | .app? // empty | strings | sub("/+$"; "") | select(test("^https://[^/]+-" + $p + "[.]"))] | first)
+    // (if ((.app_id // "") | strings | length) > 0 and ((.gateway_domain // "") | strings | length) > 0
+        then "https://" + (.app_id | sub("^app_"; "")) + "-" + $p + "." + .gateway_domain else empty end)
+    // empty' 2>/dev/null || true)"
+  case "$u" in *[!a-z0-9.:/-]*) u="" ;; esac
+  printf '%s' "$u" | $GREP -Eq "^https://[a-z0-9]([a-z0-9-]*[a-z0-9])?-$2\.[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]{1,5})?\$" || u=""
+  printf '%s' "$u"
+}
 
 MODE="${1:---dry-run}"
 case "$MODE" in
-  --dry-run|--apply|--teardown) ;;
-  -h|--help) $SED -n '2,13p' "$0"; exit 0 ;;
-  *) die "usage: phala-deploy.sh [--dry-run|--apply|--teardown]" ;;
+  --dry-run|--apply|--teardown|--upgrade) ;;
+  -h|--help) $SED -n '2,19p' "$0"; exit 0 ;;
+  *) die "usage: phala-deploy.sh [--dry-run|--apply|--teardown|--upgrade]" ;;
 esac
-[ $# -le 1 ] || die "usage: phala-deploy.sh [--dry-run|--apply|--teardown]"
+[ $# -le 1 ] || die "usage: phala-deploy.sh [--dry-run|--apply|--teardown|--upgrade]"
 printf '%s' "$NAME" | $GREP -Eq '^[a-z0-9][a-z0-9-]{2,39}$' || die "PHALA_CVM_NAME must be 3 to 40 of a-z 0-9 -"
 
 if [ "$MODE" = "--teardown" ]; then
@@ -89,6 +108,11 @@ fi
 [ -x "$NPX" ] || die "npx not found at $NPX (install Node, or set PHALA_NPX to its full path)"
 if [ "$MODE" = "--apply" ] && [ ! -f "$RECORD" ]; then
   die "no deploy record at $RECORD: deploy the contracts (deploy.sh $CHAIN) before the enclave"
+fi
+if [ "$MODE" = "--upgrade" ]; then
+  [ -f "$ENCLAVE_REC" ] || die "no enclave record at $ENCLAVE_REC: --upgrade only moves the CVM that --apply created"
+  LINKED="$($JQ -r '.cvm // empty' "$ENCLAVE_REC" 2>/dev/null || true)"
+  [ "$LINKED" = "$NAME" ] || die "the enclave record links CVM '${LINKED:-none}', not '$NAME': --upgrade only moves the linked CVM"
 fi
 mkdir -p "$OUT_DIR" "$PHALA_DIR" "$LOG_DIR"
 
@@ -126,6 +150,71 @@ for p in "$ENCLAVE_PORT" "$STATEMENTS_PORT"; do
   $GREP -Eq "^[[:space:]]*- \"$p:$p\"\$" "$SRC_COMPOSE" || block "the compose does not publish port $p (D83: the gateway serves it to the api host)"
 done
 ALLOWED="$($GREP -o '\${[A-Z_][A-Z0-9_]*' "$CVM_COMPOSE" | $SED 's/^\${//' | $SORT -u | tr '\n' ' ')"
+
+# ---- upgrade (D86 enclave batch): compose only, the linked CVM, sealed /data and the encrypted env stay ----
+if [ "$MODE" = "--upgrade" ]; then
+  if [ "$NBLOCK" -gt 0 ]; then
+    printf 'STOP: %s blocker(s), nothing sent:%s\n' "$NBLOCK" "$BLOCKERS" >&2
+    exit 1
+  fi
+  VERSION="$($JQ -r .version "$APP_DIR/package.json")"
+  LOG="$LOG_DIR/upgrade-$($DATE -u +%Y%m%dT%H%M%SZ).log"
+  : > "$LOG"
+  # the CVM must exist already: this mode never creates one (a missing CVM is the owner's --apply, never a batch)
+  J="$(phala cvms get "$NAME" --json 2>> "$LOG")" || die "no CVM named $NAME: --upgrade never creates one (log: $LOG)"
+  OLD_HASH="$(printf '%s' "$J" | $JQ -r '.compose_hash // empty' 2>/dev/null || true)"
+  CVM_ID="$(printf '%s' "$J" | $JQ -r '.app_id // empty' 2>/dev/null || true)"
+  printf '%s' "$CVM_ID" | $GREP -Eq '^(app_)?[0-9a-f]{40}$' || CVM_ID="$NAME"
+  [ -n "$OLD_HASH" ] || die "cvms get names no compose_hash for $NAME (log: $LOG)"
+  URL="$(gw_url "$J" "$ENCLAVE_PORT")"
+  SURL="$(gw_url "$J" "$STATEMENTS_PORT")"
+  [ -n "$URL" ] && [ -n "$SURL" ] || die "no gateway URLs for ports $ENCLAVE_PORT and $STATEMENTS_PORT from cvms get (log: $LOG)"
+  BOOK_BEFORE="$("$CURL" -fsS --max-time 10 "$SURL/v1/epochs/latest" 2>> "$LOG" | $JQ -r '.bookId // empty' 2>/dev/null | tr 'A-F' 'a-f' || true)"
+  say "upgrading $NAME ($CVM_ID) from compose hash $OLD_HASH to $REPO@sha256:$DIGEST (log: $LOG)"
+  # compose only: no -e (the encrypted env stays), no create-only flag, never --confirm-data-wipe (sealed /data stays)
+  if ! phala deploy --cvm-id "$CVM_ID" -c "$CVM_COMPOSE" --wait >> "$LOG" 2>&1; then
+    printf 'STOP: phala deploy --cvm-id failed after it was sent (log: %s)\n' "$LOG" >&2
+    exit 3
+  fi
+  sent_fail() { printf 'STOP: %s (the update was sent; put the previous compose back with --upgrade)\n' "$*" >&2; exit 3; }
+  i=0; CVM_HASH=""; GOT_HASH=""; GOT_VER=""; GOT_BOOK=""
+  while [ "$i" -lt "$TRIES" ]; do
+    i=$((i + 1))
+    J="$(phala cvms get "$NAME" --json 2>> "$LOG" || true)"
+    CVM_HASH="$(printf '%s' "$J" | $JQ -r '.compose_hash // empty' 2>/dev/null || true)"
+    if [ -n "$CVM_HASH" ] && [ "$CVM_HASH" != "$OLD_HASH" ]; then
+      H="$("$CURL" -fsS --max-time 10 "$URL/v1/health" 2>> "$LOG" || true)"
+      GOT_HASH="$(printf '%s' "$H" | $JQ -r '.composeHash // empty' 2>/dev/null || true)"
+      GOT_VER="$(printf '%s' "$H" | $JQ -r '.version // empty' 2>/dev/null || true)"
+      S="$("$CURL" -fsS --max-time 10 "$SURL/v1/epochs/latest" 2>> "$LOG" || true)"
+      GOT_BOOK="$(printf '%s' "$S" | $JQ -r '.bookId // empty' 2>/dev/null | tr 'A-F' 'a-f' || true)"
+      if [ "$GOT_HASH" = "$CVM_HASH" ] && [ "$GOT_VER" = "$VERSION" ] && { [ -z "$BOOK_BEFORE" ] || [ "$GOT_BOOK" = "$BOOK_BEFORE" ]; }; then
+        break
+      fi
+    fi
+    [ "$i" -lt "$TRIES" ] && sleep "$NAP"
+  done
+  [ -n "$CVM_HASH" ] && [ "$CVM_HASH" != "$OLD_HASH" ] || sent_fail "the CVM still reports compose hash ${CVM_HASH:-none} after $TRIES tries"
+  if [ "$GOT_HASH" != "$CVM_HASH" ] || [ "$GOT_VER" != "$VERSION" ]; then
+    sent_fail "health mismatch at $URL/v1/health: composeHash '${GOT_HASH:-none}' vs CVM '$CVM_HASH', version '${GOT_VER:-none}' vs '$VERSION'"
+  fi
+  if [ -n "$BOOK_BEFORE" ] && [ "$GOT_BOOK" != "$BOOK_BEFORE" ]; then
+    sent_fail "statements at $SURL/v1/epochs/latest serve book '${GOT_BOOK:-none}', before the upgrade '$BOOK_BEFORE' (sealed /data lost?)"
+  fi
+  ATT="$OUT_DIR/attestation.json"
+  phala cvms attestation "$NAME" --json > "$ATT" 2>> "$LOG" || sent_fail "phala cvms attestation failed (log: $LOG)"
+  $GREP -qF "$CVM_HASH" "$ATT" || sent_fail "attestation $ATT does not name compose hash $CVM_HASH"
+  AT="$($DATE -u +%Y-%m-%dT%H:%M:%SZ)"
+  $JQ --arg ch "$CVM_HASH" --arg old "$OLD_HASH" --arg v "$VERSION" --arg img "$REPO@sha256:$DIGEST" --arg cs "$COMPOSE_SHA" \
+    --arg cli "phala@$PHALA_PIN" --arg at "$AT" \
+    '. + {composeHash:$ch, previousComposeHash:$old, version:$v, image:$img, composeFileSha256:$cs, cli:$cli, upgradedAt:$at}' \
+    "$ENCLAVE_REC" > "$ENCLAVE_REC.tmp.$$" || sent_fail "could not update $ENCLAVE_REC"
+  chmod 644 "$ENCLAVE_REC.tmp.$$"
+  mv "$ENCLAVE_REC.tmp.$$" "$ENCLAVE_REC"
+  say "enclave upgraded: composeHash $CVM_HASH (was $OLD_HASH), version $VERSION, image $REPO@sha256:$DIGEST, attestation $ATT"
+  say "UPGRADED composeHash=$CVM_HASH digest=sha256:$DIGEST"
+  exit 0
+fi
 
 # 3. the sealed env: derived values, the books env, the operator env; only keys the compose forwards
 TMPE="$PHALA_DIR/.sealed.$$"
@@ -282,19 +371,6 @@ phala envs update "$NAME" --encrypted-env "$ENC" >> "$LOG" 2>&1 || die "phala en
 ENC=""
 say "sealed env pushed (encrypted to the CVM)"
 
-# the gateway URL of one published port: the public_urls entry for <app_id>-<port>, else built from app_id and
-# gateway_domain (both are in `cvms get --json`); https only, lower-case host, no path. Empty when neither is there.
-gw_url() { # gw_url <cvms get json> <port>
-  local u LC_ALL=C
-  u="$(printf '%s' "$1" | $JQ -r --arg p "$2" '
-    ([.public_urls[]? | .app? // empty | strings | sub("/+$"; "") | select(test("^https://[^/]+-" + $p + "[.]"))] | first)
-    // (if ((.app_id // "") | strings | length) > 0 and ((.gateway_domain // "") | strings | length) > 0
-        then "https://" + (.app_id | sub("^app_"; "")) + "-" + $p + "." + .gateway_domain else empty end)
-    // empty' 2>/dev/null || true)"
-  case "$u" in *[!a-z0-9.:/-]*) u="" ;; esac
-  printf '%s' "$u" | $GREP -Eq "^https://[a-z0-9]([a-z0-9-]*[a-z0-9])?-$2\.[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]{1,5})?\$" || u=""
-  printf '%s' "$u"
-}
 BOOK_WANT="$(env_get STATEMENTS_BOOK_ID "$SEALED" | tr 'A-F' 'a-f')"
 i=0; URL=""; SURL=""; CVM_HASH=""; GOT_HASH=""; GOT_VER=""; GOT_BOOK=""
 while [ "$i" -lt "$TRIES" ]; do

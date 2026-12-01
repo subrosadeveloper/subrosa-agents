@@ -87,6 +87,9 @@ echo "SYNC_SCRIPT=/src/.github/scripts/sync/sync-public.py" >> /etc/subrosa-rele
 # the public gate: a stand-in here (the full ci-local on every public pass would take hours in the container); the
 # real gate (the tip's own ci-local.sh) and its hold path are proved by test_release.py PublicGate
 echo "PUBLIC_GATE=/bin/sh -c 'echo ci-local: all steps passed'" >> /etc/subrosa-release/paths.conf
+# the enclave batch (D86) needs Phala and GitHub Actions: off here; its windows, skips, holds and upgrade path are
+# proved by test_release.py EnclaveBatch, the wrapper by test_wrappers.py and phala-deploy.sh --upgrade by its stub test
+echo "ENCLAVE_BATCH=0" >> /etc/subrosa-release/paths.conf
 printf 'GH_TOKEN=sandbox-gh-token\nTG_TOKEN=sandbox-tg-token\nTG_CHAT=-1000000000001\n' > /etc/subrosa-release/env
 chmod 0600 /etc/subrosa-release/env
 nohup python3 $R/sandbox/fake-endpoints.py $PORT sandbox-gh-token sandbox-tg-token >/var/log/fake-endpoints.log 2>&1 &

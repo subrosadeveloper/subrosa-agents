@@ -16,6 +16,10 @@ One slot per hour from a launch time in UTC. For the due slot, one pass does:
   public  sync-public.py into the local public mirror, then push the mirror to the public remote
   release GitHub Release update-NN with the notes and both posters (root wrapper, token never seen here)
   notify  Telegram post through the root notify wrapper (outbox, retried)
+  enclave D86 enclave batch, at most once per 6 h window from the launch, only when the public tip changed an image
+          input: public enclave-image workflow (root wrapper subrosa-release-enclave), digest pinned in the runner's
+          own compose copy, phala-deploy.sh --upgrade of the linked CVM, health and attestation; a failure holds the
+          batch until the next window (ENCLAVE BATCH HELD) and the running enclave keeps running
 
 Failure classes:
   Transient  infrastructure before the switch (fetch, push, install): stays pending, retried each pass, alert after
@@ -97,7 +101,28 @@ DEFAULTS = {
     "PUBLIC_GATE_TIMEOUT": "10800",
     "PUBLIC_GATE_RETRY_MINUTES": "60",
     "PUBLIC_GATE": "",  # sandbox only: a stand-in command for the gate; the box always runs the tree's ci-local.sh
+    # D86 enclave batch: at most once per ENCLAVE_BATCH_SECONDS window (windows start at the launch time; the first batch
+    # is due one period after launch) and only when the public tip changed an image input since the last good batch:
+    # build the public tip's image with the public enclave-image workflow (root wrapper subrosa-release-enclave, the token
+    # stays root-only), pin its digest in the runner's own compose copy (ENCLAVE_DIR, never a commit), upgrade the
+    # linked CVM (phala-deploy.sh --upgrade: sealed /data kept, never a second CVM), health and attestation. Any failure
+    # holds the batch until the next window and alerts ENCLAVE BATCH HELD; the running enclave keeps running.
+    "ENCLAVE_BATCH": "1",
+    "ENCLAVE_BATCH_SECONDS": "21600",
+    "ENCLAVE_DIR": "/var/lib/subrosa-release/enclave",
+    "ENCLAVE_IMAGE_REPO": "ghcr.io/<public-owner>/subrosa-enclave",
+    "ENCLAVE_BUILD_DEADLINE_MINUTES": "60",
+    # a batch waits (at most this long after its window opens) for updates due by then to be out and public
+    "ENCLAVE_PUBLIC_WAIT_MINUTES": "60",
+    # the public sha the live CVM was built from; empty = the public copy of the schedule base (D82: launch main)
+    "ENCLAVE_BASE_PUBLIC": "",
+    "PHALA_DEPLOY": "app/scripts/deploy/phala-deploy.sh",  # relative to REPO (private main's copy); sandbox may override
+    "NPX": "/opt/subrosa/bin/npx",
+    "CURL": "/usr/bin/curl",
+    "ENCLAVE_UPGRADE_TIMEOUT": "3600",
 }
+# app/Dockerfile copies exactly these into the enclave image (a change anywhere else never needs a batch)
+IMAGE_INPUTS = ("app/package.json", "app/bun.lock", "app/tsconfig.json", "app/src/", "sdk/src/")
 PKGS = ("sdk", "app", "web")
 SITE = "site"  # npm, not bun: its own lockfile (package-lock.json), gated by gate_site()
 # DR3-5: the gate installs exactly the lockfile and runs no package's install scripts (a dependency's postinstall
@@ -752,7 +777,7 @@ def release_one(st, s, u):
     st["lastReleaseAt"] = t["releasedAt"]
     n = read_notes(u["id"])
     url = f"https://github.com/{CFG['GH_REPO']}/releases/tag/{tag(u)}"
-    notify(st, f"Update {u['slot']} of {len(s['slots'])}: {u['title']}\n\n{n['telegram'] or n['public']}\n\n{url}")
+    notify(st, f"Update {u['slot']} of {len(s['slots'])}: {u['title']}\n\n{with_enclave_line(s, u, n['telegram'] or n['public'])}\n\n{url}")
     save("state.json", st)
     say(f"slot {u['slot']} {u['id']}: RELEASED on private main {t['landedSha'][:10]} (gate: {', '.join(t['gate'])}; frontend: {t.get('frontend', '-')})")
     return True
@@ -805,7 +830,7 @@ def sync_env():
     return env
 
 
-def changelog_add(u, t):
+def changelog_add(u, t, s=None):
     """One public CHANGELOG.md entry per released update, keyed by slot: written once, never again on a retry, and only
     for an update that is out (status released with a landed sha). sync-public.py puts it in the public commit that
     copies the landed sha, heading "## Update N: <title>", the GitHub Release title."""
@@ -816,7 +841,7 @@ def changelog_add(u, t):
         return False
     n = read_notes(u["id"])
     log.append({"slot": u["slot"], "id": u["id"], "title": u["title"], "private": t["landedSha"],
-                "date": (t.get("releasedAt") or iso(now()))[:10], "notes": n["public"]})
+                "date": (t.get("releasedAt") or iso(now()))[:10], "notes": with_enclave_line(s, u, n["public"])})
     save("changelog.json", log)
     return True
 
@@ -876,7 +901,7 @@ def public_tick(st, s):
     if not pend:
         return
     for u in pend:
-        changelog_add(u, st["slots"][str(u["slot"])])
+        changelog_add(u, st["slots"][str(u["slot"])], s)
     git("checkout", "-q", "-f", "-B", "main", "origin/main")
     env = sync_env()
     env["SYNC_CHANGELOG"] = path("changelog.json")
@@ -922,7 +947,7 @@ def release_tick(st, s):
             continue
         n = read_notes(u["id"])
         req = {"tag": tag(u), "target": t["publicSha"], "title": f"Update {u['slot']}: {u['title']}",
-               "body": n["public"], "posters": [f"{tag(u)}.png", f"{tag(u)}-wide.png"]}
+               "body": with_enclave_line(s, u, n["public"]), "posters": [f"{tag(u)}.png", f"{tag(u)}-wide.png"]}
         code, out = run(sudo(os.path.join(CFG["SBIN"], "subrosa-release-ghrelease")), inp=json.dumps(req), timeout=300)
         if code:
             t["releaseTries"] = t.get("releaseTries", 0) + 1
@@ -952,6 +977,214 @@ def announce_tick(st, s):
                    key="tg-announce")
             return
         t["announce"] = "done"
+
+
+# ---------------------------------------------------------------- enclave batches (D86)
+class BatchHeld(Exception):
+    pass
+
+
+DIGEST_RE = re.compile(r"subrosa-enclave@(sha256:[0-9a-f]{64})")
+
+
+def touches_image(files):
+    return any(f in IMAGE_INPUTS or (p.endswith("/") and f.startswith(p)) for f in files or [] for p in IMAGE_INPUTS)
+
+
+def batch_period():
+    return dt.timedelta(seconds=int(CFG["ENCLAVE_BATCH_SECONDS"]))
+
+
+def next_batch_at(s, t):
+    """The first batch time at or after t: launch + k * period, k >= 1 (the first batch is one period after launch)."""
+    t0, p = parse(s["launchAt"]), batch_period()
+    k = max(1, -((t0 - t) // p))  # ceil((t - t0) / p), at least 1
+    return t0 + p * k
+
+
+def enclave_line(s, u):
+    if not s or CFG.get("ENCLAVE_BATCH", "1") != "1" or not touches_image(u.get("files")) or not u.get("at"):
+        return ""
+    at = next_batch_at(s, parse(u["at"]))
+    return f"The enclave part of this update goes live in the next enclave batch at {at.strftime('%H:%M')} UTC."
+
+
+def with_enclave_line(s, u, text):
+    line = enclave_line(s, u)
+    if not line or line in (text or ""):
+        return text
+    return f"{text.rstrip()}\n\n{line}" if text and text.strip() else line
+
+
+def batch_log(msg):
+    say(f"enclave batch: {msg}")
+    with open(path("log/enclave-batch.log"), "a") as f:
+        f.write(f"{iso(now())} {msg}\n")
+
+
+def base_public(s):
+    """The public sha the live CVM was built from: ENCLAVE_BASE_PUBLIC, else the public copy of the schedule base."""
+    if CFG.get("ENCLAVE_BASE_PUBLIC"):
+        return CFG["ENCLAVE_BASE_PUBLIC"]
+    m = sync_env().get("SYNC_STATE", "") + ".map.jsonl"
+    try:
+        with open(m) as f:
+            for line in f:
+                r = json.loads(line)
+                if r.get("private") == s.get("base"):
+                    return r.get("public")
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def enclave_call(req):
+    code, out = run(sudo(os.path.join(CFG["SBIN"], "subrosa-release-enclave")), inp=json.dumps(req), timeout=300)
+    if code:
+        raise Transient(f"subrosa-release-enclave {req['action']} failed (exit {code}): {out.strip()[-200:]}")
+    return out.strip().splitlines()[-1] if out.strip() else ""
+
+
+def pinned_compose(sha, digest):
+    """The public tree's app/compose.yaml with every enclave image pinned to digest (the runner's copy, not a commit)."""
+    text = git("show", f"{sha}:app/compose.yaml", cwd=CFG["PUBLIC_MIRROR"])
+    if not DIGEST_RE.search(text or ""):
+        raise BatchHeld(f"app/compose.yaml at {sha[:12]} names no subrosa-enclave@sha256 image")
+    return DIGEST_RE.sub(f"subrosa-enclave@{digest}", text) + "\n"
+
+
+def write_file(p, text):
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    with open(p + ".tmp", "w") as f:
+        f.write(text)
+    os.chmod(p + ".tmp", 0o644)  # readable by every service user (crypto-release-hardening#2)
+    os.replace(p + ".tmp", p)
+
+
+def phala_upgrade(compose):
+    # the box always runs private main's copy; the sandbox and the tests may point it elsewhere
+    script = os.path.join(CFG["REPO"], CFG["PHALA_DEPLOY"] if sandbox() else DEFAULTS["PHALA_DEPLOY"])
+    d = CFG["ENCLAVE_DIR"]
+    env = dict(os.environ, SUBROSA_PHALA_COMPOSE=compose, SUBROSA_DEPLOYMENTS_DIR=d, SUBROSA_OUT_DIR=os.path.join(d, "out"),
+               SUBROSA_PHALA_DIR=os.path.join(d, "phala"), PHALA_IMAGE_REPO=CFG["ENCLAVE_IMAGE_REPO"], PHALA_NPX=CFG["NPX"],
+               PHALA_CURL=CFG["CURL"], PATH=":".join([os.path.dirname(CFG["NPX"]), os.path.dirname(CFG["NODE"]), "/usr/bin:/bin"]))
+    code, out = run(["/bin/bash", script, "--upgrade"], cwd=CFG["REPO"], env=env, timeout=int(CFG["ENCLAVE_UPGRADE_TIMEOUT"]))
+    with open(path("log/enclave-batch.log"), "a") as f:
+        f.write(f"--- {iso(now())} phala-deploy.sh --upgrade {compose}\n{out}\nexit {code}\n")
+    return code, out
+
+
+def enclave_tick(st, s):
+    if CFG.get("ENCLAVE_BATCH", "1") != "1":
+        return
+    e = st.setdefault("enclave", {})
+    t, t0, p = now(), parse(s["launchAt"]), batch_period()
+    if t < t0 + p and not e.get("batch"):
+        return
+    k = int((t - t0) // p)
+    try:
+        if not e.get("batch"):
+            if e.get("window") == k:
+                return  # one batch attempt per window (done, skipped or held)
+            opened = t0 + p * k
+            if (t - opened) < dt.timedelta(minutes=int(CFG["ENCLAVE_PUBLIC_WAIT_MINUTES"])):
+                due = [u["slot"] for u in s["slots"] if parse(u["at"]) <= opened
+                       and (st["slots"][str(u["slot"])]["status"] in ("pending", "in_progress")
+                            or st["slots"][str(u["slot"])].get("public") == "pending")]
+                if due:
+                    say(f"enclave batch {iso(opened)} waits for updates {due} to be out and public")
+                    return
+            tip = git("rev-parse", "--verify", "main^{commit}", cwd=CFG["PUBLIC_MIRROR"])
+            base = e.get("builtPublic") or base_public(s)
+            e["window"] = k
+            if not base:
+                raise BatchHeld("no baseline: the public sha the live enclave was built from is unknown (set ENCLAVE_BASE_PUBLIC)")
+            changed = git("diff", "--name-only", base, tip, "--", *IMAGE_INPUTS, cwd=CFG["PUBLIC_MIRROR"]).split()
+            if not changed:
+                e["lastSkip"] = iso(t)
+                batch_log(f"window {iso(opened)}: skipped, no image input changed in {base[:12]}..{tip[:12]}")
+                return
+            e["batch"] = {"window": k, "publicSha": tip, "from": base, "changed": changed[:30], "phase": "dispatch", "startedAt": iso(t)}
+            batch_log(f"window {iso(opened)}: {len(changed)} image input(s) changed in {base[:12]}..{tip[:12]}, building {tip[:12]}")
+        b = e["batch"]
+        if b["phase"] == "dispatch":
+            enclave_call({"action": "dispatch", "sha": b["publicSha"]})
+            b.update(phase="build", dispatchedAt=iso(now()))
+            batch_log(f"dispatched enclave-image for {b['publicSha'][:12]}")
+            return  # the build takes minutes: read it on the next passes
+        if b["phase"] == "build":
+            late = (now() - parse(b["dispatchedAt"])) > dt.timedelta(minutes=int(CFG["ENCLAVE_BUILD_DEADLINE_MINUTES"]))
+            try:
+                out = enclave_call({"action": "run", "sha": b["publicSha"]})
+            except Transient as x:  # a GitHub hiccup while polling: read again next pass, until the deadline
+                if late:
+                    raise BatchHeld(f"cannot read the image build of {b['publicSha'][:12]}: {x}")
+                say(f"enclave batch: {x}; read again next pass")
+                return
+            r = json.loads(out) if out.startswith("{") else None
+            if not r or r.get("status") != "completed":
+                if late:
+                    raise BatchHeld(f"the image build of {b['publicSha'][:12]} did not finish in {CFG['ENCLAVE_BUILD_DEADLINE_MINUTES']} min")
+                return
+            if r.get("conclusion") != "success":
+                raise BatchHeld(f"the image build of {b['publicSha'][:12]} ended {r.get('conclusion')} (run {r.get('id')})")
+            digest = enclave_call({"action": "digest", "sha": b["publicSha"], "run": int(r["id"])})
+            if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+                raise BatchHeld(f"run {r.get('id')} gave no digest")
+            b.update(phase="upgrade", runId=r["id"], digest=digest)
+            batch_log(f"built {b['publicSha'][:12]} in run {r['id']}: {digest}")
+        d = CFG["ENCLAVE_DIR"]
+        live, nxt = os.path.join(d, "compose.yaml"), os.path.join(d, "compose.next.yaml")
+        if not os.path.exists(live) and b.get("from"):  # first batch: the live CVM runs the baseline tree's pinned compose
+            base_text = git("show", f"{b['from']}:app/compose.yaml", cwd=CFG["PUBLIC_MIRROR"], ok=True) or ""
+            if DIGEST_RE.search(base_text):
+                write_file(live, base_text + "\n")
+        cur = DIGEST_RE.search(open(live).read()) if os.path.exists(live) else None
+        if cur and cur.group(1) == b["digest"]:
+            done(st, e, b, k, None, "image unchanged (same digest), no upgrade needed")
+            return
+        write_file(nxt, pinned_compose(b["publicSha"], b["digest"]))
+        code, out = phala_upgrade(nxt)
+        if code == 0:
+            m = re.search(r"^UPGRADED composeHash=(\S+) digest=(\S+)$", out, re.M)
+            if not m or m.group(2) != b["digest"]:
+                raise BatchHeld("phala-deploy.sh --upgrade passed without its UPGRADED line for this digest")
+            os.replace(nxt, live)
+            done(st, e, b, k, m.group(1), "enclave upgraded")
+            return
+        last = (out.strip().splitlines() or [f"exit {code}"])[-1][:240]
+        if code != 3:
+            raise BatchHeld(f"upgrade stopped before anything was sent (the old enclave is untouched): {last}")
+        if cur:  # sent and a check failed: put the previous compose back (same mode, same checks)
+            rc, rout = phala_upgrade(live)
+            back = "the previous image is back and healthy" if rc == 0 else \
+                f"PUTTING THE PREVIOUS IMAGE BACK FAILED too: {(rout.strip().splitlines() or ['exit %d' % rc])[-1][:200]}"
+        else:
+            back = "no previous compose copy to put back"
+        raise BatchHeld(f"upgrade sent and a check failed: {last}; {back}")
+    except Exception as x:  # noqa: BLE001 - any failure holds the batch; it must never stop the release line
+        b = e.pop("batch", None) or {}
+        e["window"] = k if not b else max(k, b.get("window", k))
+        nxt_at = t0 + p * (e["window"] + 1)
+        e["held"] = {"window": e["window"], "at": iso(now()), "reason": str(x)[:400], "publicSha": b.get("publicSha")}
+        e.setdefault("history", []).append(dict(e["held"], result="held"))
+        batch_log(f"HELD: {x}")
+        notify(st, f"ENCLAVE BATCH HELD: {x}. The running enclave keeps running; no other try before the next window "
+                   f"at {iso(nxt_at)}. Log: {path('log/enclave-batch.log')}", key="enclave-batch", every=60)
+        nxt = os.path.join(CFG["ENCLAVE_DIR"], "compose.next.yaml")
+        if os.path.exists(nxt):
+            os.remove(nxt)
+
+
+def done(st, e, b, k, compose_hash, what):
+    rec = {"window": b["window"], "at": iso(now()), "publicSha": b["publicSha"], "digest": b["digest"], "runId": b.get("runId"),
+           "composeHash": compose_hash, "result": "done", "changed": b.get("changed", [])[:30]}
+    e.update(window=max(k, e.get("window", k)), builtPublic=b["publicSha"], digest=b["digest"], composeHash=compose_hash or e.get("composeHash"), lastBatch=rec)
+    e.pop("batch", None)
+    e.pop("held", None)
+    e.setdefault("history", []).append(rec)
+    batch_log(f"DONE window {b['window']}: {what}; public {b['publicSha'][:12]} digest {b['digest']} composeHash {compose_hash or '-'}")
+    notify(st, f"Enclave batch done: {what}. Public {b['publicSha'][:12]}, image {b['digest'][:19]}, composeHash {compose_hash or 'unchanged'}.")
 
 
 # ---------------------------------------------------------------- the pass
@@ -1075,7 +1308,7 @@ def tick_pass():
         release_one(st, s, u)
     else:
         say(f"no release this pass: {why}")
-    for fn in (public_tick, release_tick, announce_tick):
+    for fn in (public_tick, release_tick, announce_tick, enclave_tick):
         try:
             fn(st, s)
         except (Transient, OSError) as e:
@@ -1112,6 +1345,13 @@ def status_text(s, st):
         at = u["at"].replace("T", " ")[:16] + "Z"
         lines.append(f"{u['slot']:>3} {at} {u['id']:<4} {t['status']:<15} {extra}")
     lines.append("totals: " + ", ".join(f"{k} {v}" for k, v in sorted(counts.items())))
+    e = st.get("enclave") or {}
+    if CFG.get("ENCLAVE_BATCH", "1") == "1" and s.get("launchAt"):
+        nb = next_batch_at(s, now())
+        state = (f"in progress ({e['batch']['phase']}, public {e['batch']['publicSha'][:10]})" if e.get("batch")
+                 else f"HELD: {e['held']['reason'][:80]}" if e.get("held")
+                 else f"last {e['lastBatch']['at']} public {e['lastBatch']['publicSha'][:10]}" if e.get("lastBatch") else "none yet")
+        lines.append(f"enclave batch: {state}; next window {iso(nb)}")
     return "\n".join(lines) + "\n"
 
 

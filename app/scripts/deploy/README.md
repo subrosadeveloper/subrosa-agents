@@ -110,6 +110,20 @@ Steps:
    plain-http or malformed URL, or a health mismatch, writes no record. CLI output goes to `~/.subrosa/phala/logs/`.
 3. Teardown: `--teardown` prints `npx -y phala@1.2.7 cvms delete subrosa-enclave` for the owner; it runs nothing. Users'
    exits never depend on the enclave.
+4. Upgrade (D86 enclave batches; the release runner runs it, see app/scripts/release/README.md "Enclave batches"):
+   `--upgrade` moves the LINKED CVM (the `cvm` named in `99901.enclave.json`; anything else is refused) to the image
+   pinned in the compose. It needs the record and a logged-in CLI, never the operator env: it reads the CVM with
+   `phala cvms get` (no CVM = refused, it never creates one), then sends `phala deploy --cvm-id <app_id> -c <compose>
+   --wait` only: no `-e` (the encrypted env stays as stored), no create-only flag, never `--confirm-data-wipe` (the
+   sealed `/data` volume stays), never a delete. phala 1.2.7 marks `cvms upgrade` deprecated in favour of
+   `deploy --cvm-id` (read from the 1.2.7 package, 2026-12-01). Checks: the CVM's compose hash changed, `/v1/health`
+   reports it and the `app/package.json` version, the statements book is the one served before, the attestation names
+   the hash; then the record gets `composeHash`, `previousComposeHash`, `image`, `version`, `upgradedAt` and the last
+   line is `UPGRADED composeHash=<hash> digest=sha256:<digest>`. Exit 1: stopped before sending (old CVM untouched).
+   Exit 3: sent and a check failed (the runner sends the previous compose back the same way). Log:
+   `$SUBROSA_PHALA_DIR/logs/upgrade-*.log`. On the runner box the owner logs the CLI in once as the runner user at
+   launch: `sudo -u subrosa-release -H /opt/subrosa/bin/npx -y phala@1.2.7 login` (device flow; the runner never sees
+   a token value).
 
 ### Launch day in order (D83: statements and the enclave api run in the CVM, the api host reaches them)
 
@@ -159,4 +173,6 @@ What the lead does next:
   `https://subrosa-agents.com` and `https://www.subrosa-agents.com` call the API from a browser (`ENCLAVE_CORS_ORIGINS`
   default); another origin goes in the operator env.
 
-Test: `app/scripts/deploy/test/test_phala_deploy.sh` (stub CLI and curl; nothing reaches Phala Cloud).
+Test: `app/scripts/deploy/test/test_phala_deploy.sh` (stub CLI and curl; nothing reaches Phala Cloud), including
+`--upgrade`: refusals send nothing, the exact compose-only argv, the record update, and exit 3 on a failed send,
+health hash, version, statements book or attestation.

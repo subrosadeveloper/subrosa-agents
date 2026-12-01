@@ -474,7 +474,211 @@ class Announce(unittest.TestCase):
 
     def test_tick_pass_runs_the_announcer_after_releases(self):
         src = open(R.__file__).read()
-        self.assertIn("(public_tick, release_tick, announce_tick)", src)
+        self.assertIn("(public_tick, release_tick, announce_tick, enclave_tick)", src)
+
+
+class EnclaveBatch(unittest.TestCase):
+    """D86: at most one enclave batch per 6 h window from the launch, only when the public tip changed an image input;
+    build, pin, upgrade and check; any failure holds until the next window with ENCLAVE BATCH HELD."""
+    OLD, NEW = "sha256:" + "a" * 64, "sha256:" + "b" * 64
+
+    def g(self, *a):
+        subprocess.run(["git", "-c", "commit.gpgsign=false", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *a],
+                       cwd=self.pub, check=True, capture_output=True)
+        return subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.pub, capture_output=True, text=True).stdout.strip()
+
+    def commit(self, rel, text):
+        p = os.path.join(self.pub, rel)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "w") as f:
+            f.write(text)
+        self.g("add", "-A")
+        return self.g("commit", "-q", "-m", f"change {rel}")
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.pub = os.path.join(self.d, "pub")
+        os.makedirs(self.pub)
+        self.g("init", "-q", "-b", "main")
+        self.commit("app/compose.yaml", f"services:\n  enclave:\n    image: subrosa-enclave@{self.OLD}\n  reporter:\n    image: subrosa-enclave@{self.OLD}\n")
+        self.base = self.commit("app/src/enclave/x.ts", "export const x = 1\n")
+        R.CFG = dict(R.DEFAULTS, STATE_DIR=os.path.join(self.d, "state"), SANDBOX="1", REPO=self.d, PUBLIC_MIRROR=self.pub,
+                     ENCLAVE_DIR=os.path.join(self.d, "enclave"), ENCLAVE_BASE_PUBLIC=self.base, PHALA_DEPLOY="/fake/phala-deploy.sh")
+        os.makedirs(R.CFG["STATE_DIR"])
+        self.s = fake_sched(12)
+        self.st = {"slots": {str(i): {"status": "released", "public": "done"} for i in range(1, 13)}}
+        self.calls, self.run_state, self.up_codes = [], "completed", []
+        self.conclusion, self.health_hash = "success", "c" * 64
+        orig = R.run
+
+        def fake(cmd, cwd=None, env=None, inp=None, timeout=1800):
+            if cmd[0] == "git":
+                return orig(cmd, cwd=cwd, env=env, inp=inp, timeout=timeout)
+            if cmd[-1].endswith("subrosa-release-enclave"):
+                q = json.loads(inp)
+                self.calls.append(q["action"])
+                if q["action"] == "dispatch":
+                    return 0, "dispatched\n"
+                if q["action"] == "run":
+                    return 0, json.dumps({"id": 77, "status": self.run_state, "conclusion": self.conclusion}) + "\n"
+                return 0, self.NEW + "\n"
+            if cmd[:1] == ["/bin/bash"] and cmd[-1] == "--upgrade":
+                self.assertEqual(cmd[1], "/fake/phala-deploy.sh")
+                self.calls.append("upgrade:" + os.path.basename(env["SUBROSA_PHALA_COMPOSE"]))
+                self.composes = getattr(self, "composes", []) + [open(env["SUBROSA_PHALA_COMPOSE"]).read()]
+                code = self.up_codes.pop(0) if self.up_codes else 0
+                d = R.DIGEST_RE.search(self.composes[-1]).group(1)
+                return code, (f"UPGRADED composeHash={self.health_hash} digest={d}\n" if code == 0 else "STOP: health mismatch\n")
+            raise AssertionError(f"unexpected command {cmd}")
+        self.addCleanup(setattr, R, "run", R.run)
+        R.run = fake
+
+    def tearDown(self):
+        os.environ.pop("SUBROSA_NOW", None)
+        shutil.rmtree(self.d, ignore_errors=True)
+
+    def tick(self, at):
+        os.environ["SUBROSA_NOW"] = at
+        R.enclave_tick(self.st, self.s)
+        return self.st.get("enclave", {})
+
+    def outbox(self):
+        return "\n".join(m["text"] for m in self.st.get("outbox", []))
+
+    def test_no_batch_inside_the_window(self):
+        self.commit("app/src/enclave/x.ts", "export const x = 2\n")
+        self.tick("2026-12-01T20:59:00Z")  # launch 15:00, first batch window opens 21:00
+        self.assertEqual(self.calls, [])
+        e = self.tick("2026-12-01T21:00:00Z")
+        self.assertEqual(self.calls, ["dispatch"])
+        e.pop("batch")  # drop the in-flight build: the window itself must still refuse a second start
+        self.calls.clear()
+        self.tick("2026-12-02T02:59:00Z")  # same window: never a second attempt
+        self.assertEqual(self.calls, [])
+
+    def test_batch_when_due_and_inputs_changed_records_digest_and_hash(self):
+        tip = self.commit("sdk/src/policy.ts", "export const p = 1\n")
+        e = self.tick("2026-12-01T21:00:00Z")
+        self.assertEqual((self.calls, e["batch"]["phase"], e["batch"]["publicSha"]), (["dispatch"], "build", tip))
+        self.run_state = "in_progress"
+        self.tick("2026-12-01T21:05:00Z")
+        self.assertEqual(self.calls, ["dispatch", "run"])
+        self.run_state = "completed"
+        e = self.tick("2026-12-01T21:15:00Z")
+        self.assertEqual(self.calls, ["dispatch", "run", "run", "digest", "upgrade:compose.next.yaml"])
+        self.assertNotIn("batch", e)
+        self.assertEqual((e["builtPublic"], e["digest"], e["composeHash"]), (tip, self.NEW, "c" * 64))
+        self.assertEqual(e["lastBatch"]["runId"], 77)
+        live = os.path.join(self.d, "enclave", "compose.yaml")
+        self.assertEqual(open(live).read().count(self.NEW), 2, "every enclave image is pinned to the new digest")
+        self.assertNotIn(self.OLD, open(live).read())
+        self.assertEqual(os.stat(live).st_mode & 0o777, 0o644)
+        self.assertIn("DONE window 1", open(os.path.join(self.d, "state", "log", "enclave-batch.log")).read())
+        self.assertIn("Enclave batch done", self.outbox())
+        self.calls.clear()
+        self.tick("2026-12-02T02:00:00Z")
+        self.assertEqual(self.calls, [], "one batch per window")
+        self.tick("2026-12-02T03:00:00Z")  # next window, nothing new since the good batch
+        self.assertEqual(self.calls, [])
+        self.assertIn("lastSkip", self.st["enclave"])
+
+    def test_skip_when_no_image_input_changed(self):
+        self.commit("web/src/page.tsx", "x\n")
+        self.commit("app/scripts/release/README.md", "x\n")
+        self.commit("app/compose.yaml.bak", "x\n")
+        e = self.tick("2026-12-01T21:00:00Z")
+        self.assertEqual(self.calls, [])
+        self.assertEqual(e["window"], 1)
+        self.assertIn("skipped, no image input changed", open(os.path.join(self.d, "state", "log", "enclave-batch.log")).read())
+        self.assertEqual(self.outbox(), "")
+
+    def test_failure_holds_until_the_next_window_and_alerts(self):
+        self.commit("app/bun.lock", "lock 2\n")
+        self.tick("2026-12-01T21:00:00Z")
+        self.conclusion = "failure"
+        e = self.tick("2026-12-01T21:10:00Z")
+        self.assertIn("ENCLAVE BATCH HELD", self.outbox())
+        self.assertIn("keeps running", self.outbox())
+        self.assertIn("2026-12-02T03:00:00Z", self.outbox())
+        self.assertEqual(e["held"]["window"], 1)
+        self.assertNotIn("builtPublic", e)
+        self.calls.clear()
+        self.tick("2026-12-01T23:00:00Z")
+        self.assertEqual(self.calls, [], "no second attempt inside the held window")
+        self.conclusion = "success"
+        e = self.tick("2026-12-02T03:00:00Z")
+        self.assertEqual(self.calls, ["dispatch"], "the next window tries the same changes again")
+
+    def test_build_deadline_and_a_missing_run_hold(self):
+        self.commit("app/tsconfig.json", "{}\n")
+        self.tick("2026-12-01T21:00:00Z")
+        self.run_state = "queued"
+        self.tick("2026-12-01T21:30:00Z")
+        self.assertNotIn("held", self.st["enclave"])
+        self.tick("2026-12-01T22:01:00Z")
+        self.assertIn("did not finish in 60 min", self.st["enclave"]["held"]["reason"])
+
+    def test_sent_and_failed_puts_the_previous_compose_back(self):
+        self.commit("app/package.json", "{}\n")
+        self.tick("2026-12-01T21:00:00Z")
+        self.up_codes = [3, 0]
+        e = self.tick("2026-12-01T21:10:00Z")
+        self.assertEqual(self.calls[-2:], ["upgrade:compose.next.yaml", "upgrade:compose.yaml"])
+        self.assertIn(self.OLD, self.composes[-1], "the rollback sends the previous pin")
+        self.assertIn("previous image is back", e["held"]["reason"])
+        self.assertIn("ENCLAVE BATCH HELD", self.outbox())
+        self.assertFalse(os.path.exists(os.path.join(self.d, "enclave", "compose.next.yaml")))
+        self.assertIn(self.OLD, open(os.path.join(self.d, "enclave", "compose.yaml")).read())
+
+    def test_stopped_before_sending_holds_without_rollback(self):
+        self.commit("app/src/enclave/x.ts", "export const x = 3\n")
+        self.tick("2026-12-01T21:00:00Z")
+        self.up_codes = [1]
+        e = self.tick("2026-12-01T21:10:00Z")
+        self.assertEqual([c for c in self.calls if c.startswith("upgrade")], ["upgrade:compose.next.yaml"])
+        self.assertIn("before anything was sent", e["held"]["reason"])
+
+    def test_waits_for_due_updates_to_be_public(self):
+        self.commit("app/src/enclave/x.ts", "export const x = 4\n")
+        self.st["slots"]["7"]["public"] = "pending"  # slot 7 is at 21:00, the window's opening
+        self.tick("2026-12-01T21:05:00Z")
+        self.assertEqual(self.calls, [])
+        self.tick("2026-12-01T22:00:00Z")  # waited the full hour: build what is public
+        self.assertEqual(self.calls, ["dispatch"])
+
+    def test_off_switch(self):
+        R.CFG["ENCLAVE_BATCH"] = "0"
+        self.commit("app/src/enclave/x.ts", "export const x = 5\n")
+        self.tick("2026-12-01T21:00:00Z")
+        self.assertEqual(self.calls, [])
+
+    def test_release_note_line_from_the_schedule(self):
+        s = fake_sched(12)
+        for u in s["slots"]:
+            u["files"] = ["web/src/x.ts"]
+        for i in (1, 6, 7, 8):
+            s["slots"][i - 1]["files"] = ["app/src/enclave/server.ts", "web/src/x.ts"]
+        s["slots"][11]["files"] = ["sdk/src/policy.ts"]
+        line = "The enclave part of this update goes live in the next enclave batch at %s UTC."
+        self.assertEqual(R.enclave_line(s, s["slots"][0]), line % "21:00")   # 15:00
+        self.assertEqual(R.enclave_line(s, s["slots"][5]), line % "21:00")   # 20:00
+        self.assertEqual(R.enclave_line(s, s["slots"][6]), line % "21:00")   # 21:00 (the batch waits for it)
+        self.assertEqual(R.enclave_line(s, s["slots"][7]), line % "03:00")   # 22:00
+        self.assertEqual(R.enclave_line(s, s["slots"][11]), line % "03:00")  # 02:00, sdk/src
+        self.assertEqual(R.enclave_line(s, s["slots"][1]), "")               # web only
+        self.assertEqual(R.with_enclave_line(s, s["slots"][0], "Notes."), "Notes.\n\n" + line % "21:00")
+        self.assertEqual(R.with_enclave_line(s, s["slots"][1], "Notes."), "Notes.")
+        self.assertFalse(R.touches_image(["app/scripts/x.sh", "app/test/x.ts", "app/compose.yaml", "sdk/test/x.ts"]))
+        self.assertTrue(R.touches_image(["app/bun.lock"]))
+        R.CFG["ENCLAVE_BATCH"] = "0"
+        self.assertEqual(R.enclave_line(s, s["slots"][0]), "")
+
+    def test_release_body_changelog_and_telegram_carry_the_line(self):
+        src = open(R.__file__).read()
+        self.assertIn('"body": with_enclave_line(s, u, n["public"])', src)
+        self.assertIn('"notes": with_enclave_line(s, u, n["public"])', src)
+        self.assertIn("with_enclave_line(s, u, n['telegram'] or n['public'])", src)
+        self.assertIn('"posters": [f"{tag(u)}.png", f"{tag(u)}-wide.png"]', src, "posters untouched")
 
 
 FAKE_SYNC = r'''import json, os, subprocess, sys
