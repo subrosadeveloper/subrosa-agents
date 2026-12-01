@@ -39,3 +39,74 @@ export async function spotSwapCall(c: SpotChild, reg: SpotRegistry): Promise<Spo
   if (!a || !i || !o) return { ok: false, code: "not_listed" };
   return { ok: true, to: getAddress(c.vault), data: encodeFunctionData({ abi: SWAP_ABI, functionName: "swap", args: [getAddress(c.adapter), getAddress(c.tokenIn), getAddress(c.tokenOut), c.amountIn, c.data] }) };
 }
+
+// ---- the registry reader and the runner's spot dispatch -------------------------------------------------------
+
+const REGISTRY_ABI = [
+  { type: "function", name: "isAdapter", stateMutability: "view", inputs: [{ name: "", type: "address" }], outputs: [{ name: "", type: "bool" }] },
+  { type: "function", name: "asset", stateMutability: "view", inputs: [{ name: "token", type: "address" }],
+    outputs: [{ name: "", type: "tuple", components: [{ name: "listed", type: "bool" }, { name: "fixedUsd", type: "bool" }, { name: "decimals", type: "uint8" }, { name: "source", type: "address" }] }] },
+] as const;
+
+/** The slice of a viem PublicClient the reader needs. */
+export interface ReadClient { readContract(a: { address: Address; abi: typeof REGISTRY_ABI; functionName: "isAdapter" | "asset"; args: readonly [Address] }): Promise<unknown> }
+
+/** SpotRegistry over AgentRegistry on chain: isAdapter(a) and asset(t).listed. A read error is an error (spotSwapCall
+ *  turns it into not_listed): nothing is ever assumed listed. */
+export function registryReader(client: ReadClient, registry: Address): SpotRegistry {
+  const address = getAddress(registry);
+  return {
+    isAdapter: async (a) => (await client.readContract({ address, abi: REGISTRY_ABI, functionName: "isAdapter", args: [getAddress(a)] })) === true,
+    isListedAsset: async (t) => {
+      const r = (await client.readContract({ address, abi: REGISTRY_ABI, functionName: "asset", args: [getAddress(t)] })) as { listed?: unknown } | null;
+      return r?.listed === true;
+    },
+  };
+}
+
+/** Sends one AgentVault.swap call with the master's vault-scoped agent key. It may send only to `call.to`; the
+ *  dispatch below has already pinned that to the master's own vault and the swap selector. */
+export interface SpotSender { send(masterId: string, call: { to: Address; data: Hex }): Promise<{ ok: true; tx: Hex } | { ok: false; code: string }> }
+
+/** One due spot child from the runner: buy `usd` of `market` with the quote token. */
+export interface SpotOrder { market: string; side: "buy" | "sell"; usd: number; reduceOnly: boolean; clientId: string }
+export type SpotSendResult = { ok: true; tx: Hex } | { ok: false; code: string; maybeSent?: boolean };
+
+/** What the runner asks of the spot venue. `ready` stands in for a live agent key: false = no vault for the master. */
+export interface SpotVenue { ready(masterId: string): boolean; send(masterId: string, o: SpotOrder): Promise<SpotSendResult> }
+
+export interface SpotDispatchOpts {
+  registry: SpotRegistry; sender: SpotSender; adapter: Address;
+  /** The master's own AgentVault, or undefined when it has none. */
+  vaultOf(masterId: string): Address | undefined;
+  /** Spot token per watchlist symbol; a symbol not here is refused. Listing is still checked on chain per child. */
+  tokens: Record<string, Address>;
+  /** The vault's quote token (a fixed 1 USD asset) and its decimals. */
+  quote: { token: Address; decimals: number };
+}
+
+const SWAP_SELECTOR = "0x" + encodeFunctionData({ abi: SWAP_ABI, functionName: "swap", args: ["0x0000000000000000000000000000000000000001", "0x0000000000000000000000000000000000000001", "0x0000000000000000000000000000000000000002", 1n, "0x"] }).slice(2, 10);
+
+/** The runner's spot venue: each child becomes spotSwapCall on the registry (listed adapter and tokens only), sent by
+ *  the agent key to the master's own vault. Buys only: quiet-dip opens spot longs; selling stays with the owner, who
+ *  can withdraw at any time (withdraw is owner-only and never passes through here). */
+export class SpotDispatch implements SpotVenue {
+  constructor(private o: SpotDispatchOpts) {
+    if (!Number.isInteger(o.quote.decimals) || o.quote.decimals < 0 || o.quote.decimals > 36) throw new Error("bad quote decimals");
+  }
+  ready(masterId: string): boolean { return this.o.vaultOf(masterId) !== undefined; }
+  async send(masterId: string, o: SpotOrder): Promise<SpotSendResult> {
+    if (o.side !== "buy" || o.reduceOnly) return { ok: false, code: "spot_buy_only" };
+    const vault = this.o.vaultOf(masterId);
+    if (!vault) return { ok: false, code: "no_vault" };
+    const tokenOut = this.o.tokens[o.market];
+    if (!tokenOut) return { ok: false, code: "not_listed" };
+    if (!Number.isFinite(o.usd) || o.usd <= 0) return { ok: false, code: "bad_child" };
+    const amountIn = (BigInt(Math.round(o.usd * 100)) * 10n ** BigInt(this.o.quote.decimals)) / 100n;
+    const call = await spotSwapCall({ vault, adapter: this.o.adapter, tokenIn: this.o.quote.token, tokenOut, amountIn, data: "0x" }, this.o.registry);
+    if (!call.ok) return call;
+    if (call.to.toLowerCase() !== vault.toLowerCase() || !call.data.startsWith(SWAP_SELECTOR)) return { ok: false, code: "bad_child" };
+    try { return await this.o.sender.send(masterId, { to: call.to, data: call.data }); }
+    catch { return { ok: false, code: "send_failed", maybeSent: true }; }
+  }
+}

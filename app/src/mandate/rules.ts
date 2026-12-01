@@ -72,7 +72,7 @@ export const PIECE_GAP_MS = 30 * 60 * 1000;
 const cents = (x: number) => Math.floor(x * 100) / 100;
 const finitePos = (x: unknown): x is number => typeof x === "number" && Number.isFinite(x) && x > 0;
 
-function open(venue: PerpVenue, market: string, side: "long" | "short", usd: number): Intent {
+function open(venue: PerpVenue | "elysium-spot", market: string, side: "long" | "short", usd: number): Intent {
   return { venue, market, side, notionalUsd: usd, leverage: 1, reduceOnly: false, maintMarginFrac: TEMPLATE_MMF };
 }
 /** Close a hedge: a reduce-only buy for what the rule's own hedge filled, never more than the short held (when read). */
@@ -228,7 +228,7 @@ function protect(id: string, p: ProtectParams, stock: string, venue: PerpVenue):
 }
 
 function quietDip(id: string, p: QuietDipParams): Rule {
-  const venue = p.venue; // Elysium spot is refused at parse time
+  const venue = p.venue; // a perp venue, or elysium-spot (spot buys through the owner's vault)
   return {
     id,
     initial: () => ({ week: "", proposedUsd: 0, last: {} }),

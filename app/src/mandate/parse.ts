@@ -18,9 +18,12 @@ export interface CustomParams { rules: CustomRule[]; venue?: PerpVenue }
 
 export interface WeekendHedgeParams { hedgeRatio: number; index: "SPX" | "NDX"; venue: PerpVenue }
 export interface ProtectParams { dropPct: number; coverRatio: number; stocks: string[] }
-export interface QuietDipParams { watchlist: string[]; dipPct: number; weeklyLimitUsd: number; venue: PerpVenue }
+/** venue "elysium-spot": spot buys through the owner's AgentVault (Backend B:122); the token and the adapter must be
+ *  listed in the registry, checked on chain for every child (venues/elysium-spot.ts). */
+export type QuietDipVenue = PerpVenue | "elysium-spot";
+export interface QuietDipParams { watchlist: string[]; dipPct: number; weeklyLimitUsd: number; venue: QuietDipVenue }
 
-/** Venue names a mandate may give: the W1 perp venues, and Elysium spot, which is named so it can be refused (D46). */
+/** Venue names a mandate may give: the W1 perp venues, and Elysium spot for quiet-dip (spec B:122 over D45/D46). */
 const PERP_VENUES = ["hl-tradexyz", "hl-kinetiq", "hl-core"] as const;
 const NAMED_VENUES = [...PERP_VENUES, "elysium-spot"] as const;
 
@@ -134,14 +137,14 @@ function parseParams(template: TemplateId, params: unknown, network: Network): u
     case "quiet-dip": {
       const o = object(params, ["watchlist", "dipPct", "weeklyLimitUsd", "venue"]);
       const named = oneOf(o, "venue", NAMED_VENUES);
-      // Elysium spot is W2: it needs the vault path and an on-chain price (D45); until both exist it is refused here.
-      if (named === "elysium-spot") throw new ParseError("venue", "elysium_spot_not_available_yet");
-      const venue: PerpVenue = named;
-      if (!isAllowedVenue(venue)) throw new ParseError("venue", "venue_not_allowed");
+      // Elysium spot (spec B:122 wins over D45/D46): any allowed stock may be named; whether its spot token and the
+      // swap adapter are listed is read from the registry on chain for every child, so nothing unlisted is ever bought.
+      const venue: QuietDipVenue = named;
+      if (venue !== "elysium-spot" && !isAllowedVenue(venue)) throw new ParseError("venue", "venue_not_allowed");
       const dipPct = num(o, "dipPct", LIMITS.dipPct);
       const weeklyLimitUsd = num(o, "weeklyLimitUsd", LIMITS.weeklyLimitUsd);
       const watchlist = symbols(o, "watchlist", (s, field) => {
-        if (venueMarketId(network, venue, s) === undefined) throw new ParseError(field, "market_not_listed_on_venue");
+        if (venue !== "elysium-spot" && venueMarketId(network, venue, s) === undefined) throw new ParseError(field, "market_not_listed_on_venue");
       });
       return { watchlist, dipPct, weeklyLimitUsd, venue } satisfies QuietDipParams;
     }

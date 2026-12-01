@@ -66,7 +66,7 @@ export const isAllowedMarket = (sym: string): boolean =>
 export const isAllowedVenue = (v: VenueId): boolean => brand.policy.venues.includes(v);
 
 export function venueMarketId(network: Network, venue: PerpVenue, sym: string): string | undefined {
-  return VENUE_MARKETS[network][venue][sym];
+  return VENUE_MARKETS[network][venue]?.[sym]; // elysium-spot has no perp listing: undefined, never a throw
 }
 
 export function firstVenueListing(network: Network, sym: string): PerpVenue | undefined {

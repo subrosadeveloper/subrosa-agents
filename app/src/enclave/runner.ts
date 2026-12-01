@@ -9,6 +9,7 @@ import type { Mandate } from "../mandate/parse";
 import { VENUE_MARKETS, heldStockExposure, routeOf, venueMarketId, type Network, type PerpVenue } from "../mandate/markets";
 import { weekOf } from "../mandate/time";
 import type { VenueAdapter, VenueOrder } from "../venues/types";
+import type { SpotVenue } from "../venues/elysium-spot";
 import { HlApiKeeper, IntentNonces, type KeeperBackend } from "../venues/keeper";
 import { PROVIDER_UNSET, redact, sanitize, type EnabledProposer, type Proposer } from "../mandate/proposer";
 import { sha256Hex, utcDay } from "./canon";
@@ -19,6 +20,7 @@ import { fromUtf8, type Sealer } from "./sealer";
 import { assertVenueSigner, type AgentVenue, type KeyVault, type VenueSigner } from "./vault";
 
 export const TICK_MS = 60_000;
+const SPOT = "elysium-spot";
 export const MAX_RETRIES = 2; //          R10: a failed child is retried at most twice, then dropped
 export const MAX_SKEW_MS = 5_000;
 export const EXPIRY_WARN_MS = 3 * 86_400_000;
@@ -137,6 +139,9 @@ export interface RunnerOpts {
   /** Row 66 (Backend B:17-19): "mandate -> LLM proposes Intent -> policy.dispose()". Its suggestions take the same path
    *  as template intents (price gate, decide/dispose, slicer). Unset: no model path (tests, tools); the enclave sets it. */
   proposer?: Proposer | EnabledProposer;
+  /** Claim 3 (Backend B:122): Elysium spot children go to AgentVault.swap through this (registry-checked per child).
+   *  Unset: the venue counts as having no key, so every spot intent is refused key_expired (fail closed). */
+  spot?: SpotVenue;
   ioTimeoutMs?: number; childTif?: VenueOrder["tif"]; persist?: boolean;
   /** Called for every log line the runner would print. Never receives key material. */
   logLine?: (s: string) => void;
@@ -316,6 +321,8 @@ export class Runner {
   }
 
   private keyState(m: MasterState, venue: AgentVenue, nowMs: number): "ok" | "expired" {
+    // Elysium spot: no HL agent; the spot venue is usable when it is configured and the master has a vault
+    if ((venue as string) === SPOT) return this.o.spot?.ready(m.masterId) ? "ok" : "expired";
     const r = this.o.vault.record(m.masterId, venue);
     return r && r.active && r.validUntilMs !== null && r.validUntilMs > nowMs ? "ok" : "expired";
   }
@@ -748,7 +755,14 @@ export class Runner {
       if (!p.reduceOnly && this.killed(m.masterId)) result = { clientId: p.clientId, ok: false, code: "kill_switch", attempts: 0, usd: p.usd, reduceOnly: false };
       else if (!p.reduceOnly && !this.settleDay(m, p, nowMs)) result = { clientId: p.clientId, ok: false, code: "day_cap", attempts: 0, usd: p.usd, reduceOnly: false };
       else if (this.keyState(m, p.venue, nowMs) !== "ok") result = { clientId: p.clientId, ok: false, code: "key_expired", attempts: 0, usd: p.usd, reduceOnly: p.reduceOnly };
-      else {
+      else if ((p.venue as string) === SPOT) {
+        // one attempt: an on-chain swap is never retried blind; a send error may still have landed, so its day-cap
+        // booking is kept (fail closed)
+        const r = await withTimeout(this.o.spot!.send(m.masterId, { market: p.market, side: p.side === "long" ? "buy" : "sell", usd: p.usd, reduceOnly: p.reduceOnly, clientId: p.clientId }), io)
+          .catch((e): { ok: false; code: string; maybeSent: boolean } => ({ ok: false, code: errCode(e), maybeSent: true }));
+        result = { clientId: p.clientId, ok: r.ok, code: r.ok ? undefined : r.code, attempts: 1, usd: p.usd, reduceOnly: p.reduceOnly };
+        if (!r.ok && !r.maybeSent) this.releasePending(m, p);
+      } else {
         const order: VenueOrder = { market: this.marketId(m.network, p.venue, p.market), side: p.side === "long" ? "buy" : "sell", usd: p.usd,
           leverage: p.leverage, reduceOnly: p.reduceOnly, tif: this.o.childTif ?? "Ioc", clientId: p.clientId };
         let attempts = 0, code = "";

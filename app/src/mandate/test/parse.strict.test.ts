@@ -47,7 +47,7 @@ const BAD: Case[] = [
   ["weeklyLimitUsd string", "quiet-dip", { ...QD, weeklyLimitUsd: "1000" }, "weeklyLimitUsd"],
   ["weeklyLimitUsd low", "quiet-dip", { ...QD, weeklyLimitUsd: 10 }, "weeklyLimitUsd"],
   ["weeklyLimitUsd high", "quiet-dip", { ...QD, weeklyLimitUsd: 1e9 }, "weeklyLimitUsd"],
-  ["venue elysium-spot is W2", "quiet-dip", { ...QD, venue: "elysium-spot" }, "venue"],
+  ["elysium-spot watchlist index", "quiet-dip", { ...QD, venue: "elysium-spot", watchlist: ["SPX"] }, "watchlist[0]"],
   ["watchlist not allowed", "quiet-dip", { ...QD, watchlist: ["AAPL", "DOGE"] }, "watchlist[1]"],
   ["watchlist missing", "quiet-dip", { dipPct: 5, weeklyLimitUsd: 1000, venue: "hl-tradexyz" }, "watchlist"],
 ];
