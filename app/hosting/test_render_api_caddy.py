@@ -53,7 +53,7 @@ def render_with(template_text, rec=GOOD):
     return r, (slurp(out) if os.path.exists(out) else None)
 
 
-EDGE_SET = "\t\t\theader_up x-subrosa-edge {env.SUBROSA_EDGE_SECRET}\n"
+EDGE_SET = "\t\t\timport /etc/caddy/subrosa-edge.caddy\n"  # D84: the root:caddy 640 file make-edge-secret.sh writes
 EDGE_DROP = "\t\t\theader_up -x-subrosa-edge\n"
 
 
@@ -120,8 +120,9 @@ class RenderApiCaddy(unittest.TestCase):
         self.assertNotIn("TEMPLATE", body)
 
     def test_edge_secret_header_reaches_the_cvm_upstreams_only(self):
-        """D84: the box Caddy vouches for CF-IPCountry and X-Forwarded-For with x-subrosa-edge, taken from its own env
-        at request time; the box upstreams drop a client-sent copy; no secret value is ever written into the file."""
+        """D84: the box Caddy vouches for CF-IPCountry and X-Forwarded-For with x-subrosa-edge, imported from the
+        root:caddy file /etc/caddy/subrosa-edge.caddy (re-read on every reload, so no restart); the box upstreams drop
+        a client-sent copy; no secret value and no env placeholder is ever written into the file."""
         r, body = render(GOOD)
         self.assertEqual(r.returncode, 0, r.stderr)
         _, proxies, _ = site_block(body)
@@ -133,21 +134,30 @@ class RenderApiCaddy(unittest.TestCase):
             self.assertNotIn(EDGE_SET, by[name], name)
             self.assertEqual(by[name].count(EDGE_DROP), 1, name)
         code = [l for l in body.splitlines() if not l.lstrip().startswith("#")]
-        self.assertEqual(sum("x-subrosa-edge" in l for l in code), 4)
-        self.assertNotRegex(body, r"x-subrosa-edge [^{\n]")  # only the env placeholder, never a literal value
+        self.assertEqual(sum("x-subrosa-edge" in l for l in code), 2)  # the two drops; the value comes from the import
+        self.assertEqual(sum("subrosa-edge.caddy" in l for l in code), 2)
+        self.assertEqual(body.count(EDGE_SET), 2)
+        self.assertNotIn("{env.", body)
+        self.assertNotIn("SUBROSA_EDGE_SECRET", body)
         self.assertIn("x-subrosa-edge", r.stdout)
 
     def test_a_template_that_misplaces_the_edge_header_renders_nothing(self):
         t = slurp(TEMPLATE)
         e_host = "\t\t\theader_up Host @@ENCLAVE_HOST@@\n"
         relayer = "\t\treverse_proxy @relayer 127.0.0.1:8788 {\n"
+        xff = "\t\t\theader_up X-Forwarded-For {http.request.header.CF-Connecting-IP}\n"
+        hexv = "0123456789abcdef" * 4
         bad = {
-            "missing on enclave": t.replace(e_host + "\t\t\theader_up X-Forwarded-For {http.request.header.CF-Connecting-IP}\n" + EDGE_SET,
-                                            e_host + "\t\t\theader_up X-Forwarded-For {http.request.header.CF-Connecting-IP}\n", 1),
+            "missing on enclave": t.replace(e_host + xff + EDGE_SET, e_host + xff, 1),
             "sent to the relayer": t.replace(relayer, relayer + EDGE_SET, 1),
-            "not dropped on region": t.replace("\t\treverse_proxy @region 127.0.0.1:8789 {\n\t\t\theader_up X-Forwarded-For {http.request.header.CF-Connecting-IP}\n" + EDGE_DROP,
-                                               "\t\treverse_proxy @region 127.0.0.1:8789 {\n\t\t\theader_up X-Forwarded-For {http.request.header.CF-Connecting-IP}\n", 1),
-            "a literal secret": t.replace("{env.SUBROSA_EDGE_SECRET}", "s3cr3t-literal", 1),
+            "not dropped on region": t.replace("\t\treverse_proxy @region 127.0.0.1:8789 {\n" + xff + EDGE_DROP,
+                                               "\t\treverse_proxy @region 127.0.0.1:8789 {\n" + xff, 1),
+            "a literal secret": t.replace(EDGE_SET, '\t\t\theader_up x-subrosa-edge "%s"\n' % hexv, 1),
+            "a literal secret, unquoted": t.replace(EDGE_SET, "\t\t\theader_up x-subrosa-edge s3cr3t-literal\n", 1),
+            "the env placeholder": t.replace(EDGE_SET, "\t\t\theader_up x-subrosa-edge {env.SUBROSA_EDGE_SECRET}\n", 1),
+            "a hex literal elsewhere": t.replace(relayer, relayer + "\t\t\theader_up X-Note %s\n" % hexv, 1),
+            "imported at the top level": t.replace("api.subrosa-agents.com {", "import /etc/caddy/subrosa-edge.caddy\napi.subrosa-agents.com {", 1),
+            "imported from another path": t.replace(EDGE_SET, "\t\t\timport /tmp/subrosa-edge.caddy\n", 1),
         }
         for name, text in bad.items():
             self.assertNotEqual(text, t, f"{name}: the fixture did not change the template")

@@ -4,8 +4,9 @@
 # Defaults: app/deployments/99901.enclave.json (written by phala-deploy.sh --apply) and app/hosting/out/api.Caddyfile.
 # The statements routes (@statements) and the enclave api routes (@enclave) go to the gateway over https, with the
 # gateway host as the TLS server name and the Host header; the relayer and region routes stay on the box. Reads no
-# secret (D84: the edge secret stays the Caddy env placeholder {env.SUBROSA_EDGE_SECRET}) and touches no server:
-# installing the output is the launch-day step in app/scripts/deploy/README.md.
+# secret (D84: the statements and enclave blocks import /etc/caddy/subrosa-edge.caddy, the box's root:caddy file; a
+# template with a literal value or an env placeholder renders nothing) and touches no server: installing the output is
+# the launch-day step in app/scripts/deploy/README.md (validate, then reload; never a restart).
 # macOS bash 3.2 and Linux bash.
 set -eu
 umask 022
@@ -58,22 +59,29 @@ if grep -q '@@' "$TMP"; then die "the template has a field this script does not 
 for h in "$S_HOST" "$E_HOST"; do
   [ "$(grep -c "tls_server_name $h\$" "$TMP")" = 1 ] || die "rendered file does not name $h as the TLS server name once"
 done
-# D84: the edge secret header goes to the two CVM upstreams only (from Caddy's env, never written here); the box
-# upstreams drop a client-sent copy. Anything else renders nothing.
-EDGE_SET="$("$AWK" '
+# D84: the edge secret header goes to the two CVM upstreams only, by importing the box's root:caddy file inside their
+# reverse_proxy blocks; the box upstreams drop a client-sent copy. No value is ever written here: the template may not
+# set x-subrosa-edge itself, name an env placeholder or hold a hex run of 32 or more (a pasted secret). Anything else
+# renders nothing.
+EDGE_IMPORT=/etc/caddy/subrosa-edge.caddy
+if grep -v '^[[:space:]]*#' "$TEMPLATE" | grep -Eiq '[0-9a-f]{32}|SUBROSA_EDGE_SECRET|\{env\.'; then
+  die "the template holds a literal value or an env placeholder; x-subrosa-edge comes only from import $EDGE_IMPORT"
+fi
+EDGE_SET="$("$AWK" -v imp="$EDGE_IMPORT" '
   /^\t\treverse_proxy @[a-z]+ / { cur = substr($2, 2); next }
   /^\t\t\}$/ { cur = "" ; next }
-  $0 == "\t\t\theader_up x-subrosa-edge {env.SUBROSA_EDGE_SECRET}" { set[cur ? cur : "-"]++ }
+  $0 == "\t\t\timport " imp { set[cur ? cur : "-"]++ }
   $0 == "\t\t\theader_up -x-subrosa-edge" { drop[cur ? cur : "-"]++ }
   !/^[ \t]*#/ && tolower($0) ~ /x-subrosa-edge/ { any++ }
-  END { printf "statements=%d enclave=%d relayer=%d region=%d drop_relayer=%d drop_region=%d any=%d", set["statements"], set["enclave"], set["relayer"], set["region"], drop["relayer"], drop["region"], any }
+  !/^[ \t]*#/ && tolower($0) ~ /subrosa-edge|subrosa_edge/ { edge++ }
+  END { printf "statements=%d enclave=%d relayer=%d region=%d drop_relayer=%d drop_region=%d set_other=%d any=%d edge=%d", set["statements"], set["enclave"], set["relayer"], set["region"], drop["relayer"], drop["region"], set["-"], any, edge }
 ' "$TMP")"
-[ "$EDGE_SET" = "statements=1 enclave=1 relayer=0 region=0 drop_relayer=1 drop_region=1 any=4" ] \
-  || die "the edge secret header (x-subrosa-edge) must be set on the statements and enclave upstreams only and dropped on the relayer and region (got $EDGE_SET)"
+[ "$EDGE_SET" = "statements=1 enclave=1 relayer=0 region=0 drop_relayer=1 drop_region=1 set_other=0 any=2 edge=4" ] \
+  || die "the edge secret header (x-subrosa-edge) must come from import $EDGE_IMPORT on the statements and enclave upstreams only and be dropped on the relayer and region (got $EDGE_SET)"
 { printf '# RENDERED by app/hosting/render-api-caddy.sh from %s (%s); do not edit, re-render.\n' \
     "$(basename "$REC")" "$("$JQ" -r '.composeHash // "no composeHash"' "$REC")"; cat "$TMP"; } > "$OUT.new.$$"
 rm -f "$TMP"
 chmod 644 "$OUT.new.$$"
 mv "$OUT.new.$$" "$OUT"
-printf 'rendered %s\n  @statements -> https://%s (SNI and Host %s)\n  @enclave    -> https://%s (SNI and Host %s)\n  @relayer -> 127.0.0.1:8788, @region -> 127.0.0.1:8789 (on the box)\n  x-subrosa-edge from {env.SUBROSA_EDGE_SECRET} on @statements and @enclave only (D84)\n' \
-  "$OUT" "$S_HP" "$S_HOST" "$E_HP" "$E_HOST"
+printf 'rendered %s\n  @statements -> https://%s (SNI and Host %s)\n  @enclave    -> https://%s (SNI and Host %s)\n  @relayer -> 127.0.0.1:8788, @region -> 127.0.0.1:8789 (on the box)\n  x-subrosa-edge from import %s on @statements and @enclave only (D84; install: validate, then reload)\n' \
+  "$OUT" "$S_HP" "$S_HOST" "$E_HP" "$E_HOST" "$EDGE_IMPORT"

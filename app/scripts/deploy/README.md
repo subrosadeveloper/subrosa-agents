@@ -109,8 +109,9 @@ Steps:
 ### Launch day in order (D83: statements and the enclave api run in the CVM, the api host reaches them)
 
 0. The edge secret (D84, app/hosting/README.md "Runbook: the edge secret"):
-   `SUBROSA_SSH=<the server's root ssh alias> /bin/bash app/hosting/owner/make-edge-secret.sh` (secret root-only on the
-   box, its sha256 in the operator env; neither shown).
+   `SUBROSA_SSH=<the server's root ssh alias> /bin/bash app/hosting/owner/make-edge-secret.sh` (the secret goes into the
+   Caddy import file `/etc/caddy/subrosa-edge.caddy`, root:caddy 640, on the box; its sha256 into the operator env;
+   neither shown; it reloads nothing).
 1. Deploy the CVM: dry run, then `--apply` (above). It writes `app/deployments/99901.enclave.json` with `enclaveUrl`
    and `statementsUrl`; commit it.
 2. Render the api host Caddyfile on this Mac: `/bin/bash app/hosting/render-api-caddy.sh` (reads that record, writes
@@ -120,17 +121,20 @@ Steps:
    `/v1/region` stay on the box; anything else is 404. Test: `python3 -I app/hosting/test_render_api_caddy.py`.
 3. Install it on the box (lead, root session; the box layout is docs/runbooks/server-isolation.md section 10: the api
    blocks live in `/etc/caddy/conf.d/subrosa.caddy` after the mcp blocks, with the Cloudflare ranges pasted in place of
-   `{$CLOUDFLARE_RANGES}`):
+   `{$CLOUDFLARE_RANGES}`). The box Caddy is shared with Overdrive: reload only, never a restart (a restart drops
+   Overdrive's traffic). A reload re-reads the edge secret import file, so step 0 needs nothing more.
    a. Backup: `cp -a /etc/caddy/conf.d/subrosa.caddy /root/subrosa-api-caddy-backup-$(date -u +%Y%m%dT%H%M%SZ)`.
-   b. Copy the rendered file to the box, paste the same Cloudflare ranges the live file holds into its two
+   b. The snippet: step 0 wrote `/etc/caddy/subrosa-edge.caddy`. Check without showing it:
+      `stat -c '%U:%G %a' /etc/caddy/subrosa-edge.caddy` prints `root:caddy 640` and
+      `sudo -u caddy test -r /etc/caddy/subrosa-edge.caddy && echo readable` prints `readable`.
+   c. Swap: copy the rendered file to the box, paste the same Cloudflare ranges the live file holds into its two
       `{$CLOUDFLARE_RANGES}` fields, and replace only the two `api.subrosa-agents.com` blocks (https and
       `http://`) of `conf.d/subrosa.caddy` with it. The mcp blocks stay byte for byte (`diff` the backup: only the api
-      upstream lines, the `@enclave` matcher and its proxy change).
-   c. Validate: `caddy validate --config /etc/caddy/Caddyfile`; on a failure restore the backup and stop. Then
+      upstream lines, the `@enclave` matcher and its proxy, and the two `import /etc/caddy/subrosa-edge.caddy` lines change).
+   d. Validate: `caddy validate --config /etc/caddy/Caddyfile`; on a failure restore the backup and stop. Then
       `chown caddy:caddy /var/log/caddy/subrosa-api.log` (validate as root can recreate it root-owned and break the reload).
-   d. `systemctl reload caddy` (reload, never restart), then `journalctl -u caddy -n 50 --no-pager`: no TLS or upstream
-      errors. Exception, once: the first install after step 0 needs `systemctl restart caddy` instead, because Caddy
-      reads the edge secret env file only at start (app/hosting/README.md, D84 step 2).
+   e. `systemctl reload caddy`, then `journalctl -u caddy -n 50 --no-pager`: no TLS, upstream or import errors. If the
+      reload fails, Caddy keeps the old config: restore the backup, validate and reload again.
 4. Check from outside (any network, through Cloudflare): `curl -sS https://api.subrosa-agents.com/v1/epochs/latest`
    names the daily book id (same as `99901.books.env`); `/v1/weekly/epochs/latest` answers 200 or the not-mounted 404
    from the statements service (JSON), never Caddy's empty 404; `curl -sS -X POST https://api.subrosa-agents.com/v1/holders`
