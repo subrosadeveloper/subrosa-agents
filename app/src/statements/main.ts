@@ -17,6 +17,7 @@ import { PgStore } from "./store";
 import { WeeklyAttestationJob } from "./weekly";
 import { weeklyGate, type ClaimReader } from "../enclave/subscription";
 import { claimReaderFromEnv } from "../enclave/claims-env";
+import { fileTagReader } from "../enclave/subtags";
 import { brand } from "../../../sdk/src/brands/active";
 import type { Hex } from "./types";
 
@@ -32,6 +33,12 @@ const sealedNav = (s: Sealer, space = "nav"): NavMemory => {
   return { get: async (a, v) => ((await s.has(n(a, v))) ? Number(fromUtf8(await s.unseal(n(a, v)))) : null),
     set: async (a, v, x) => { await s.seal(n(a, v), utf8(String(x))); } };
 };
+
+/** Who may register as a statements holder: with the tags volume, a master whose tag file the trading enclave wrote
+ *  (it has a seat); without it, any signed master on testnet and nobody on mainnet (fail closed). */
+export function holderAdmit(net: "testnet" | "mainnet", tags?: { get(m: string): Promise<Hex | null> }): (m: Hex) => Promise<boolean> {
+  return tags ? async (m) => (await tags.get(m)) !== null : async () => net !== "mainnet";
+}
 
 /** `claims`: the subscription claim reader for the weekly Plus check. Unset: the same chain reader the enclave's plan
  *  gate uses, from SUBSCRIPTION_* (claims-env.ts), reading tags read-only from the subtags volume the enclave writes
@@ -73,9 +80,10 @@ export async function start(env: Record<string, string | undefined> = processEnv
   }
   // holder registration (register.ts): only a master the trading enclave seated, i.e. one whose subscription tag it
   // wrote to the subtags volume (D81). With no tags volume a testnet or local reporter admits any signed master; a
-  // mainnet reporter without it admits nobody (fail closed).
-  const tags = fromEnv?.tags;
-  const admit = tags ? async (m: Hex) => (await tags.get(m)) !== null : async () => c.STATEMENTS_NET !== "mainnet";
+  // mainnet reporter without it admits nobody (fail closed). The tags volume admits even with SUBSCRIPTION_* unset.
+  const tagsDir = env.SUBSCRIPTION_TAGS_DIR || undefined;
+  const tags = fromEnv?.tags ?? (tagsDir ? fileTagReader(tagsDir) : undefined); // the volume alone is enough to admit
+  const admit = holderAdmit(c.STATEMENTS_NET, tags);
   const app = statementsApi({ store, bookId, corsOrigins: c.STATEMENTS_CORS_ORIGINS, ...(weeklyBookId ? { weeklyBookId } : {}), register: { registry: holders, admit } });
   const server = Bun.serve({ port: c.STATEMENTS_PORT, hostname: c.STATEMENTS_HOST, fetch: app.fetch });
   let timer: ReturnType<typeof setTimeout> | null = null;

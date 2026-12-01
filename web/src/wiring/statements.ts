@@ -119,7 +119,7 @@ export async function registerForStatements(m: Master, now: () => number = Date.
     headers: { "content-type": "application/json", "x-subrosa-ts": String(ts), "x-subrosa-sig": sig.toLowerCase() } });
   if (r.ok) { registered.add(id); return; }
   const code = ((await r.json().catch(() => ({}))) as { error?: string }).error;
-  if (code === "not_seated") throw new Error("This account has no agent yet. Approve an agent for it first.");
+  if (code === "not_seated") throw new Error("This account has no agent yet. Approve an agent for this account, then try again.");
   if (code === "rate_limited") throw new Error("Too many tries. Wait a minute and try again.");
   if (code === "stale_ts") throw new Error("This device's clock is off. Fix the time and try again.");
   throw new Error("The statements service did not accept the request. Try again later.");

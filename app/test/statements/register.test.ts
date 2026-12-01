@@ -16,6 +16,11 @@ import { HolderRegistry } from "../../src/statements/holders";
 import { statementsApi } from "../../src/statements/http";
 import { HOLDERS_PATH, type RegisterDeps } from "../../src/statements/register";
 import { MemoryStore } from "../../src/statements/store";
+import { holderAdmit } from "../../src/statements/main";
+import { fileTagBook, fileTagReader } from "../../src/enclave/subtags";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { Hex, StatementV1 } from "../../src/statements/types";
 import { WeeklyAttestationJob } from "../../src/statements/weekly";
 import { D, makeJob } from "./helpers";
@@ -155,5 +160,25 @@ describe("POST /v1/holders", () => {
   test("not mounted without register deps: the read-only API has no write route", async () => {
     const app = statementsApi({ store: new MemoryStore(), bookId: BOOK, accessLog: () => {} });
     expect((await app.fetch(new Request(`http://s${HOLDERS_PATH}`, { method: "POST", body: "{}" }))).status).toBe(404);
+  });
+  test("admission with mainnet values: the tags volume admits a seated master only; no volume on mainnet admits nobody", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "holders-admit-"));
+    try {
+      const seated = user(), stranger = user();
+      await fileTagBook(dir).put(seated.account.address, `0x${"ab".repeat(32)}`);
+      const admit = holderAdmit("mainnet", fileTagReader(dir));
+      expect(await admit(seated.account.address)).toBe(true);
+      expect(await admit(stranger.account.address)).toBe(false);
+      expect(await holderAdmit("mainnet")(stranger.account.address)).toBe(false);
+      expect(await holderAdmit("testnet")(stranger.account.address)).toBe(true);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("an oversized body is refused before it is read", async () => {
+    const s = service(), u = user();
+    s.seated.add(u.account.address.toLowerCase());
+    const raw = body(u, { label: "x".repeat(3000) });
+    const r = await s.app.fetch(new Request(`http://s${HOLDERS_PATH}`, { method: "POST", body: raw, headers: { "content-length": String(raw.length), "x-subrosa-ts": String(s.now()), "x-subrosa-sig": `0x${"11".repeat(65)}` } }));
+    expect(r.status).toBe(400);
   });
 });

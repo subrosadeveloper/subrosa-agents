@@ -64,6 +64,8 @@ export function registerHandler(d: RegisterDeps) {
     const t = now();
     const tsH = c.req.header("x-subrosa-ts") ?? "", sig = (c.req.header("x-subrosa-sig") ?? "").toLowerCase();
     if (!/^[1-9]\d{0,15}$/.test(tsH) || !/^0x[0-9a-f]{130}$/.test(sig)) return no(c, 401, "unauthorized");
+    const len = Number(c.req.header("content-length") ?? "0");
+    if (!Number.isFinite(len) || len > REGISTER_MAX_BODY) return no(c, 400, "bad_request"); // before reading the body
     const raw = await c.req.text();
     if (raw.length > REGISTER_MAX_BODY) return no(c, 400, "bad_request");
     const ts = Number(tsH);
