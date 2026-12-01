@@ -39,21 +39,29 @@ const NUMERIC: Record<string, readonly [number, number]> = {
   hedgeRatio: LIMITS.hedgeRatio, dropPct: LIMITS.dropPct, coverRatio: LIMITS.coverRatio, dipPct: LIMITS.dipPct, weeklyLimitUsd: LIMITS.weeklyLimitUsd,
 };
 
+const NUMERIC_BOUNDS = new Map(Object.entries(NUMERIC));
+
 /** Clamps the known numeric fields into the template bounds; anything else is left for the strict parser to judge. */
 function clampParams(params: unknown, path: string, clamped: string[]): unknown {
   if (typeof params !== "object" || params === null || Array.isArray(params)) return params;
-  const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(params)) {
-    const b = NUMERIC[k];
+  // model output names the keys: look bounds up in a Map (no prototype) and rebuild with Object.fromEntries, which
+  // makes a "__proto__" key an own property, never the object's prototype
+  const pairs = Object.entries(params).map(([k, v]): [string, unknown] => {
+    const b = NUMERIC_BOUNDS.get(k);
     if (b && typeof v === "number" && Number.isFinite(v) && (v < b[0] || v > b[1])) {
-      out[k] = Math.min(b[1], Math.max(b[0], v));
       clamped.push(path + k);
-    } else if (k === "rules" && Array.isArray(v)) {
-      out[k] = v.map((r, i) => (typeof r === "object" && r !== null && !Array.isArray(r)
-        ? { ...r, params: clampParams((r as Record<string, unknown>).params, `rules[${i}].`, clamped) } : r));
-    } else out[k] = v;
-  }
-  return out;
+      return [k, Math.min(b[1], Math.max(b[0], v))];
+    }
+    if (k === "rules" && Array.isArray(v)) {
+      return [k, v.map((r, i) => {
+        if (typeof r !== "object" || r === null || Array.isArray(r)) return r;
+        const { params: inner, ...rest } = r as { params?: unknown };
+        return { ...rest, params: clampParams(inner, `rules[${i}].`, clamped) };
+      })];
+    }
+    return [k, v];
+  });
+  return Object.fromEntries(pairs);
 }
 
 const pct = (x: number) => `${Math.round(x * 100)}%`;

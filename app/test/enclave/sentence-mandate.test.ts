@@ -31,6 +31,13 @@ describe("plain-language mandate: parser", () => {
     expect(r.ok && (r.preview.params as typeof QD).dipPct).toBe(2);
     expect(r.ok && r.preview.clamped.sort()).toEqual(["dipPct", "weeklyLimitUsd"]);
   });
+  test("a model answer with a __proto__ or toString key never changes a prototype and is refused as an unknown field", async () => {
+    const raw = `{"template":"quiet-dip","params":{"watchlist":["NVDA"],"dipPct":4,"weeklyLimitUsd":800,"venue":"hl-tradexyz","__proto__":{"dipPct":99}}}`;
+    const r = await parseSentence(model(raw), "x", "mainnet", T0);
+    expect(r).toEqual({ ok: false, error: "bad_params", field: "__proto__" });
+    expect(({} as Record<string, unknown>).dipPct).toBeUndefined();
+    expect(await parseSentence(model({ template: "quiet-dip", params: { ...QD, toString: 3 } }), "x", "mainnet", T0)).toEqual({ ok: false, error: "bad_params", field: "toString" });
+  });
   test("the strict parser still refuses what the model makes up", async () => {
     expect(await parseSentence(model({ template: "quiet-dip", params: { ...QD, withdrawTo: "0xabc" } }), "x", "mainnet", T0)).toEqual({ ok: false, error: "bad_params", field: "withdrawTo" });
     expect(await parseSentence(model({ template: "quiet-dip", params: { ...QD, watchlist: ["ZZZZ"] } }), "x", "mainnet", T0)).toMatchObject({ ok: false, error: "bad_params" });
