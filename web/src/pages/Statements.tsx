@@ -50,7 +50,7 @@ export function Statements({ state }: { state: AppState }) {
         <h2 id="weekly-h">Weekly performance attestation</h2>
         <p>Plus only. One per week, on its own book, encrypted to you and checked against its own root on chain.</p>
         <p className="row">
-          <label>Week <input type="number" min={1} step={1} value={week} onChange={(e) => setWeek(Math.max(1, Math.floor(Number(e.target.value) || 1)))} /></label>
+          <label style={{ display: "inline-flex", alignItems: "center", gap: "0.5em", maxWidth: "100%" }}>Week <input type="number" style={{ width: "5em", minWidth: 0, maxWidth: "100%", boxSizing: "border-box" }} min={1} step={1} value={week} onChange={(e) => setWeek(Math.max(1, Math.floor(Number(e.target.value) || 1)))} /></label>
           <button className="btn secondary" disabled={!act?.decryptWeekly} onClick={() => void openWeek()}>Decrypt week {week}</button>
         </p>
         {!act?.decryptWeekly && <p className="muted">Connect and unlock to read your weekly attestation.</p>}
