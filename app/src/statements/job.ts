@@ -30,8 +30,8 @@ export const dayStart = (ms: number) => Math.floor(ms / DAY_MS) * DAY_MS;
 export const isoDay = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 
 export class StatementsJob {
-  private nav: NavMemory;
-  constructor(private d: JobDeps) { this.nav = d.nav ?? memoryNav(); }
+  protected nav: NavMemory;
+  constructor(protected d: JobDeps) { this.nav = d.nav ?? memoryNav(); }
 
   epochStartMs(epoch: number): number { return dayStart(this.d.bookOpenedMs) + epoch * DAY_MS; }
   epochDay(epoch: number): string { return isoDay(this.epochStartMs(epoch)); }

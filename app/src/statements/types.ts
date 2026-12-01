@@ -19,6 +19,8 @@ export interface VenueStatement {
 /** What the holder decrypts. `account` is the holder's own label, known only to them and the enclave. */
 export interface StatementV1 {
   v: 1; epoch: number; day: string; account: string;
+  /** Weekly performance attestation (Plus): `day` is the week's first day and `to` its last; absent = daily. */
+  kind?: "weekly"; to?: string;
   navUsd: Usd | Unavailable; pnlUsd: Usd | Unavailable;
   venues: VenueStatement[];
 }
