@@ -5,7 +5,9 @@
     exact version (DEPS-1: no ^ or ~ range, in site/ too); postinstall installs are frozen (site/ is npm and has its own gate, check-site-deps.sh);
   - Solidity: deployable contracts in contracts/src use a fixed pragma (`pragma solidity 0.8.x;`); interfaces
     and shared libraries may keep a range;
-  - CI: every `uses:` in .github/workflows is pinned to a full commit SHA, and every workflow sets `permissions:`.
+  - CI: every `uses:` in .github/workflows is pinned to a full commit SHA, and every workflow sets `permissions:`;
+    the enclave image workflow (D82) runs on workflow_dispatch only, holds `contents: read, packages: write` and no
+    other permission, uses no secret but GITHUB_TOKEN and builds linux/amd64 only; no other workflow may write packages.
 """
 import json
 import pathlib
@@ -69,8 +71,32 @@ for wf in sorted((ROOT / ".github" / "workflows").glob("*.y*ml")):
         if m and not m.group(1).startswith("./") and not re.search(r"@[0-9a-f]{40}$", m.group(1)):
             bad(f"{rel}:{line_no}: action '{m.group(1)}' is not pinned to a commit SHA")
 
+# ---- D82: the enclave image workflow is manual only, least privilege, amd64 only
+IMAGE_WF = ROOT / ".github" / "workflows" / "enclave-image.yml"
+if not IMAGE_WF.exists():
+    bad(".github/workflows/enclave-image.yml: missing")
+else:
+    t = IMAGE_WF.read_text()
+    on = re.search(r"^on:\n((?:[ \t]+.*\n|\n)*)", t, re.M)
+    triggers = re.findall(r"^  ([a-z_]+):", on.group(1), re.M) if on else []
+    if triggers != ["workflow_dispatch"]:
+        bad(f"enclave-image.yml: triggers must be workflow_dispatch only, found {triggers or 'none'}")
+    perm = re.search(r"^permissions:\n((?:  .*\n)+)", t, re.M)
+    lines = sorted(l.strip() for l in perm.group(1).splitlines()) if perm else []
+    if lines != ["contents: read", "packages: write"]:
+        bad(f"enclave-image.yml: permissions must be exactly contents: read, packages: write, found {lines}")
+    if re.search(r"^[ \t]+permissions:", t, re.M):
+        bad("enclave-image.yml: no job-level permissions")
+    if set(re.findall(r"secrets\.([A-Za-z0-9_]+)", t)) - {"GITHUB_TOKEN"}:
+        bad("enclave-image.yml: a secret other than GITHUB_TOKEN")
+    if re.findall(r"^[ \t]+platforms:[ \t]*(.+)$", t, re.M) != ["linux/amd64"]:
+        bad("enclave-image.yml: must build platforms: linux/amd64 only")
+for wf in sorted((ROOT / ".github" / "workflows").glob("*.y*ml")):
+    if wf.name != "enclave-image.yml" and re.search(r"packages:\s*write", wf.read_text()):
+        bad(f"{wf.relative_to(ROOT).as_posix()}: only enclave-image.yml may write packages")
+
 for p in problems:
     print(f"FAIL {p}")
 if problems:
     sys.exit(f"{len(problems)} hygiene problem(s)")
-print("hygiene: dependencies pinned and frozen, pragmas fixed, actions pinned")
+print("hygiene: dependencies pinned and frozen, pragmas fixed, actions pinned, enclave image workflow manual and least privilege")

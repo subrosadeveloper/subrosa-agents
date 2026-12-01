@@ -1,0 +1,82 @@
+# Enclave image (D82): builds app/Dockerfile for linux/amd64 on a GitHub-hosted runner and pushes it to
+# ghcr.io/<owner>/subrosa-enclave, tagged with the commit sha. Manual only (workflow_dispatch): it never runs on push
+# or pull_request. The build matches app/scripts/enclave/build.sh (same SOURCE_DATE_EPOCH from lib.sh, no provenance,
+# no SBOM, rewritten layer timestamps), so the pushed digest is the one `build.sh --pin` writes into app/compose.yaml.
+# Every action is pinned by full commit SHA. The only credential is the job's own GITHUB_TOKEN.
+name: enclave-image
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Commit, branch or tag to build"
+        required: true
+        default: main
+        type: string
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: enclave-image
+  cancel-in-progress: false
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - name: Image name, commit sha and build date
+        id: meta
+        env:
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -eu
+          sha="$(git rev-parse HEAD)"
+          epoch="$(sed -n 's/^SOURCE_DATE_EPOCH=\([0-9][0-9]*\)$/\1/p' app/scripts/enclave/lib.sh)"
+          [ -n "$epoch" ] || { echo "no SOURCE_DATE_EPOCH in app/scripts/enclave/lib.sh" >&2; exit 1; }
+          owner="$(printf '%s' "$OWNER" | tr '[:upper:]' '[:lower:]')"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "epoch=$epoch" >> "$GITHUB_OUTPUT"
+          echo "image=ghcr.io/$owner/subrosa-enclave" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        id: build
+        env:
+          SOURCE_DATE_EPOCH: ${{ steps.meta.outputs.epoch }}
+        with:
+          context: .
+          file: app/Dockerfile
+          platforms: linux/amd64
+          provenance: false
+          sbom: false
+          build-args: |
+            SOURCE_DATE_EPOCH=${{ steps.meta.outputs.epoch }}
+          tags: ${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.sha }}
+          outputs: type=image,push=true,rewrite-timestamp=true
+      - name: Digest in the job summary
+        env:
+          IMAGE: ${{ steps.meta.outputs.image }}
+          SHA: ${{ steps.meta.outputs.sha }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -eu
+          case "$DIGEST" in sha256:*) ;; *) echo "no digest from the build" >&2; exit 1 ;; esac
+          {
+            echo "### Enclave image (linux/amd64)"
+            echo ""
+            echo "- commit: \`$SHA\`"
+            echo "- pushed: \`$IMAGE:$SHA\`"
+            echo "- digest: \`$DIGEST\`"
+            echo "- pin: \`$IMAGE@$DIGEST\`"
+          } >> "$GITHUB_STEP_SUMMARY"
