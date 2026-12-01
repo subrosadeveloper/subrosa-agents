@@ -7,7 +7,7 @@
 // moves funds out: withdraw stays owner-only and ungated.
 // The live trading path still waits on a listed Elysium token with an on-chain price (registry queue + apply by the
 // Safe): until one is listed every child is refused here with `not_listed`, and the vault would refuse it too.
-import { encodeFunctionData, getAddress, type Address, type Hex } from "viem";
+import { encodeAbiParameters, encodeFunctionData, getAddress, type Address, type Hex } from "viem";
 import type { Policy } from "../../../sdk/src/vault";
 
 /** The spec's default policy slippage for Elysium spot: 1% (B:122). The vault caps any owner choice at 20%. */
@@ -83,6 +83,16 @@ export interface SpotDispatchOpts {
   tokens: Record<string, Address>;
   /** The vault's quote token (a fixed 1 USD asset) and its decimals. */
   quote: { token: Address; decimals: number };
+  /** The bytes the listed adapter reads (AgentVault.swap passes them through). UniswapV3Adapter needs
+   *  abi.encode(uint256 fee): use v3FeeData(fee). Unset = empty, for an adapter that reads none. */
+  adapterData?: Hex;
+}
+
+/** UniswapV3Adapter's data: abi.encode(uint256 fee), fee one of the tiers the adapter allows. */
+export const V3_FEES = [100, 500, 3000, 10_000] as const;
+export function v3FeeData(fee: number): Hex {
+  if (!(V3_FEES as readonly number[]).includes(fee)) throw new Error("fee tier not allowed by UniswapV3Adapter");
+  return encodeAbiParameters([{ type: "uint256" }], [BigInt(fee)]);
 }
 
 const SWAP_SELECTOR = "0x" + encodeFunctionData({ abi: SWAP_ABI, functionName: "swap", args: ["0x0000000000000000000000000000000000000001", "0x0000000000000000000000000000000000000001", "0x0000000000000000000000000000000000000002", 1n, "0x"] }).slice(2, 10);
@@ -93,6 +103,7 @@ const SWAP_SELECTOR = "0x" + encodeFunctionData({ abi: SWAP_ABI, functionName: "
 export class SpotDispatch implements SpotVenue {
   constructor(private o: SpotDispatchOpts) {
     if (!Number.isInteger(o.quote.decimals) || o.quote.decimals < 0 || o.quote.decimals > 36) throw new Error("bad quote decimals");
+    if (o.adapterData !== undefined && !/^0x([0-9a-fA-F]{2}){0,256}$/.test(o.adapterData)) throw new Error("bad adapter data");
   }
   ready(masterId: string): boolean { return this.o.vaultOf(masterId) !== undefined; }
   async send(masterId: string, o: SpotOrder): Promise<SpotSendResult> {
@@ -103,7 +114,7 @@ export class SpotDispatch implements SpotVenue {
     if (!tokenOut) return { ok: false, code: "not_listed" };
     if (!Number.isFinite(o.usd) || o.usd <= 0) return { ok: false, code: "bad_child" };
     const amountIn = (BigInt(Math.round(o.usd * 100)) * 10n ** BigInt(this.o.quote.decimals)) / 100n;
-    const call = await spotSwapCall({ vault, adapter: this.o.adapter, tokenIn: this.o.quote.token, tokenOut, amountIn, data: "0x" }, this.o.registry);
+    const call = await spotSwapCall({ vault, adapter: this.o.adapter, tokenIn: this.o.quote.token, tokenOut, amountIn, data: this.o.adapterData ?? "0x" }, this.o.registry);
     if (!call.ok) return call;
     if (call.to.toLowerCase() !== vault.toLowerCase() || !call.data.startsWith(SWAP_SELECTOR)) return { ok: false, code: "bad_child" };
     try { return await this.o.sender.send(masterId, { to: call.to, data: call.data }); }
