@@ -1,30 +1,82 @@
 // Plan limits where strategy accounts and mandates are opened (Overview §7, Backend §9). The enclave already holds
 // every master's keys, so grouping a user's masters under their subscription tag here links nothing new; the tag is
 // never posted next to a master. Exits never come here: closes, revokes and withdrawals read no plan.
+import { createHash } from "node:crypto";
 import { getAddress, parseAbiItem, toEventSelector, type Address, type Hex, type PublicClient } from "viem";
 import { activePlan, accountAllowed, mandateAllowed, type Payment, type PlanSpec } from "../../../sdk/src/subscription";
 
-/** The user's subscription for a master: its tag and the `Paid` events (with payer) for that tag. Null = none known. */
-export type ClaimReader = (master: string) => Promise<{ tag: string; payments: Payment[] } | null>;
+/** The user's subscription for a master: its tag and the `Paid` events (with payer) for that tag. Null = none known.
+ *  `tag`: the tag the request named (a newcomer's, before any seat exists); unset = the master's sealed tag. */
+export type ClaimReader = (master: string, tag?: string) => Promise<{ tag: string; payments: Payment[] } | null>;
 export type Opening = { kind: "account" } | { kind: "mandate"; template: string };
-export interface PlanGate { gate(master: string, nowMs: number, o: Opening): Promise<string | null> }
+export interface PlanGate {
+  gate(master: string, nowMs: number, o: Opening, tag?: string): Promise<string | null>;
+  /** The account the gate let in now has a seat: seal its tag's account set (audit DRV-L2). Throws when sealing fails. */
+  commit?(master: string): Promise<void>;
+  /** The opening failed before a seat existed: the account the gate let in no longer counts. */
+  release?(master: string): void;
+}
+/** Where the per-tag account sets are kept (the enclave sealer). Absent = memory only (tests). */
+export type SetStore = { seal(n: string, b: Uint8Array): Promise<void>; unseal(n: string): Promise<Uint8Array>; has(n: string): Promise<boolean> };
+export const SUB_ACCOUNTS_PREFIX = "subacct/";
 
-export function planGate(plans: readonly PlanSpec[], templates: readonly string[], read: ClaimReader): PlanGate {
+/** Audit DRV-L2: the accounts opened under each subscription tag are sealed under `subacct/<sha256(tag)>`, so a restart
+ *  cannot let a plan open more accounts than it allows. A set is loaded once per tag; a failed load refuses (no_plan). */
+export function planGate(plans: readonly PlanSpec[], templates: readonly string[], read: ClaimReader, store?: SetStore): PlanGate {
   const byTag = new Map<string, Set<string>>();
+  const loading = new Map<string, Promise<Set<string>>>();
+  /** master -> tag for an account the gate let in that has no seat yet (commit seals it, release drops it). */
+  const pending = new Map<string, string>();
+  const name = (tag: string) => `${SUB_ACCOUNTS_PREFIX}${createHash("sha256").update(tag).digest("hex")}`;
+  const load = (tag: string): Promise<Set<string>> => {
+    const have = byTag.get(tag);
+    if (have) return Promise.resolve(have);
+    let p = loading.get(tag);
+    if (!p) {
+      p = (async () => {
+        const set = new Set<string>();
+        if (store && (await store.has(name(tag)))) {
+          const v: unknown = JSON.parse(new TextDecoder().decode(await store.unseal(name(tag))));
+          if (!Array.isArray(v) || !v.every((x) => typeof x === "string")) throw new Error("bad account set");
+          for (const x of v) set.add(x);
+        }
+        byTag.set(tag, set);
+        return set;
+      })().finally(() => loading.delete(tag));
+      loading.set(tag, p);
+    }
+    return p;
+  };
   return {
-    async gate(master, nowMs, o) {
+    async gate(master, nowMs, o, tag) {
       const m = master.toLowerCase();
-      const claim = await read(m).catch(() => null);
+      const claim = await read(m, tag).catch(() => null);
       if (!claim) return "no_plan";
-      const accts = byTag.get(claim.tag) ?? new Set<string>();
+      const accts = await load(claim.tag).catch(() => null);
+      if (!accts) return "no_plan";
       const plan = activePlan(plans, claim.payments, [...accts, m], nowMs);
       if (!plan) return "no_plan";
       if (o.kind === "mandate") return mandateAllowed(plan, o.template, templates) ? null : "plan_custom_mandate";
       if (!accts.has(m)) {
         if (!accountAllowed(plan, accts.size)) return "plan_account_limit";
-        accts.add(m); byTag.set(claim.tag, accts);
+        accts.add(m); pending.set(m, claim.tag);
       }
       return null;
+    },
+    async commit(master) {
+      const m = master.toLowerCase(), tag = pending.get(m);
+      if (tag === undefined) return;
+      pending.delete(m);
+      if (!store) return;
+      const accts = byTag.get(tag);
+      // only accounts with a seat: another opening on the same tag still waiting on its venue is not written
+      if (accts) await store.seal(name(tag), new TextEncoder().encode(JSON.stringify([...accts].filter((x) => pending.get(x) !== tag))));
+    },
+    release(master) {
+      const m = master.toLowerCase(), tag = pending.get(m);
+      if (tag === undefined) return;
+      pending.delete(m);
+      byTag.get(tag)?.delete(m);
     },
   };
 }
@@ -98,8 +150,10 @@ export function sealedTagBook(s: { seal(n: string, b: Uint8Array): Promise<void>
 /** The ClaimReader over the chain: the master's sealed tag, then every Paid for it on the SubscriptionRouter (with
  *  its payer). No tag = null. A failed chain read throws, and both gates turn a throw into a refusal. */
 export function chainClaimReader(tags: Pick<TagBook, "get">, payments: (tag: Hex) => Promise<Payment[]>): ClaimReader {
-  return async (master) => {
-    const tag = await tags.get(master);
+  return async (master, named) => {
+    // a named tag (a newcomer's request, bound by its signature) is used for this read only and never sealed here
+    const n = named?.toLowerCase();
+    const tag = n !== undefined ? (TAG_RE.test(n) && n !== ZERO_TAG ? (n as Hex) : null) : await tags.get(master);
     if (!tag) return null;
     return { tag, payments: await payments(tag) };
   };

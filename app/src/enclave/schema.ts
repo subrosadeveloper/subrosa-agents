@@ -10,9 +10,11 @@ import { AGENT_VENUES, type AgentVenue } from "./vault";
 export type Route = "agents" | "agents/active" | "mandate" | "mandate/parse" | "reduce-only" | "tg-link" | "status";
 export const ROUTES: readonly Route[] = ["agents", "agents/active", "mandate", "mandate/parse", "reduce-only", "tg-link", "status"];
 
-export interface AgentsBody { venue: AgentVenue; /** No W1 venue takes one; kept so an old field is refused by name. */ accountIndex?: number }
+/** `subTag`: the user's subscription tag (D79, keccak("subscription/v1" || root), made on the device). A newcomer's is read
+ *  for the plan check only; an owner's is sealed for its master. Never posted, never logged. */
+export interface AgentsBody { venue: AgentVenue; /** No W1 venue takes one; kept so an old field is refused by name. */ accountIndex?: number; subTag?: `0x${string}` }
 export interface ActivateBody { ticket: string; signature: `0x${string}`; reqKey: `0x${string}` }
-export interface MandateBody { template: TemplateId; mandate: Mandate }
+export interface MandateBody { template: TemplateId; mandate: Mandate; subTag?: `0x${string}` }
 export interface BrakeBody { on: boolean }
 /** The plain-language mandate: one sentence, parsed into a preview only (nothing saved). */
 export interface SentenceBody { text: string }
@@ -32,6 +34,12 @@ const ZERO_KEY_RE = /^0x0+$/;
 
 const bad = (error: string): { ok: false; status: 400; error: string } => ({ ok: false, status: 400, error });
 const good = <T>(value: T): Parsed<T> => ({ ok: true, value });
+/** An optional subscription tag: absent = undefined; a 32-byte non-zero hex string (lowercased); anything else = null. */
+function subTagOf(v: unknown): `0x${string}` | undefined | null {
+  if (v === undefined) return undefined;
+  if (typeof v !== "string" || !KEY_RE.test(v) || ZERO_KEY_RE.test(v)) return null;
+  return v.toLowerCase() as `0x${string}`;
+}
 
 /** Own keys of `o` are a subset of `allowed` (a null-prototype view: "__proto__" and "constructor" are just names). */
 function onlyKeys(o: Record<string, unknown>, allowed: readonly string[]): boolean {
@@ -60,11 +68,14 @@ function venueOf(v: unknown, ctx: SchemaCtx): AgentVenue | null {
 function agents(raw: string, ctx: SchemaCtx): Parsed<AgentsBody> {
   const o = objectOf(raw, false);
   if (!o) return bad("bad_body");
-  if (!onlyKeys(o, ["venue", "accountIndex"])) return bad("unknown_field");
+  if (!onlyKeys(o, ["venue", "accountIndex", "subTag"])) return bad("unknown_field");
   const venue = venueOf(own(o, "venue"), ctx);
   if (!venue) return bad("bad_venue");
   const ai = own(o, "accountIndex");
-  return ai === undefined ? good({ venue }) : bad("bad_account_index");
+  if (ai !== undefined) return bad("bad_account_index");
+  const tag = subTagOf(own(o, "subTag"));
+  if (tag === null) return bad("bad_sub_tag");
+  return good(tag === undefined ? { venue } : { venue, subTag: tag });
 }
 
 function activate(raw: string): Parsed<ActivateBody> {
@@ -81,11 +92,14 @@ function activate(raw: string): Parsed<ActivateBody> {
 function mandate(raw: string, ctx: SchemaCtx): Parsed<MandateBody> {
   const o = objectOf(raw, false);
   if (!o) return bad("bad_body");
-  if (!onlyKeys(o, ["template", "params"])) return bad("unknown_field");
+  if (!onlyKeys(o, ["template", "params", "subTag"])) return bad("unknown_field");
   const template = own(o, "template");
   if (typeof template !== "string" || !(MANDATE_KINDS as readonly string[]).includes(template)) return bad("bad_template");
+  const tag = subTagOf(own(o, "subTag"));
+  if (tag === null) return bad("bad_sub_tag");
   try {
-    return good({ template: template as TemplateId, mandate: parseMandate(template as TemplateId, own(o, "params"), ctx.nowMs, ctx.network) });
+    const m = parseMandate(template as TemplateId, own(o, "params"), ctx.nowMs, ctx.network);
+    return good(tag === undefined ? { template: template as TemplateId, mandate: m } : { template: template as TemplateId, mandate: m, subTag: tag });
   } catch (e) {
     if (e instanceof ParseError) return { ...bad("bad_params"), detail: e.reason };
     throw e;

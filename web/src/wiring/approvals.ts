@@ -2,7 +2,7 @@
 // master signs the approval; the activation sends {ticket, signature, reqKey}. The page refuses an agent address it
 // saw before and an expiry beyond 30 days.
 import { enclaveCall } from "./auth";
-import { masterSigner, requestKeyFor, withRoot, type Master } from "./session";
+import { masterSigner, requestKeyFor, subscriptionTag, withRoot, type Master } from "./session";
 import { reviveTypedData, type TypedData } from "./typed";
 import { concat, keccak256, stringToHex, type Address, type Hex } from "viem";
 
@@ -25,9 +25,15 @@ function remember(a: string) {
 }
 export const _resetSeenForTests = () => seen.clear();
 
+/** D79: the subscription tag rides with the agents and mandate requests while unlocked, so the enclave can read the
+ *  plan paid on chain for it (the plan gate) and seal it for this account once a seat exists. Locked: no tag. */
+function subTag(): { subTag?: Hex } {
+  try { return { subTag: subscriptionTag() }; } catch { return {}; }
+}
+
 export async function approveHl(m: Master, now: () => number = Date.now): Promise<void> {
   loadSeen();
-  const r = await enclaveCall<{ agentAddress: Address; typedData: TypedData; ticket: string }>(m, "POST", `/v1/masters/${m.address.toLowerCase()}/agents`, { venue: "hl-tradexyz" });
+  const r = await enclaveCall<{ agentAddress: Address; typedData: TypedData; ticket: string }>(m, "POST", `/v1/masters/${m.address.toLowerCase()}/agents`, { venue: "hl-tradexyz", ...subTag() });
   if (typeof r.ticket !== "string" || r.ticket.length > 512 || !TICKET_RE.test(r.ticket)) throw new Error("the service answered no ticket for this key; refusing");
   if (seen.has(tag(r.agentAddress))) throw new Error("the service offered an agent key address that was used before; refusing");
   const td = reviveTypedData(r.typedData);
@@ -41,7 +47,7 @@ export async function approveHl(m: Master, now: () => number = Date.now): Promis
 }
 
 export async function setMandate(m: Master, template: string, params: unknown): Promise<`0x${string}`> {
-  const r = await enclaveCall<{ mandateHash: `0x${string}` }>(m, "POST", `/v1/masters/${m.address.toLowerCase()}/mandate`, { template, params });
+  const r = await enclaveCall<{ mandateHash: `0x${string}` }>(m, "POST", `/v1/masters/${m.address.toLowerCase()}/mandate`, { template, params, ...subTag() });
   return r.mandateHash;
 }
 

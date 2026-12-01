@@ -16,6 +16,9 @@ import { DstackClient, DstackSealer, fromUtf8, type Sealer } from "./sealer";
 import { KeyVault, type VenueSigner } from "./vault";
 import { OldLayoutError } from "./seats";
 import { enclaveFeeds } from "../prices";
+import { claimReaderFromEnv } from "./claims-env";
+import { planGate } from "./subscription";
+import { TEMPLATE_IDS } from "../mandate/parse";
 
 export function engineConfig(): EngineConfig {
   const { venues, ...slice } = brand.exec;
@@ -38,6 +41,10 @@ export async function start(env: Record<string, string | undefined> = processEnv
   const sealer = bindKeyRole(await makeSealer(c), keyRole(env.ENCLAVE_KEY_ROLE, "trading"));
   await sealTokenHashes(sealer, { operator: c.ENCLAVE_OPERATOR_TOKEN_SHA256, bot: c.ENCLAVE_BOT_TOKEN_SHA256 });
   // refuses to start on the sealed layout of the build before seats (no migration): the error names what it found
+  // D79: the plan gate reads the master's sealed subscription tag and the router's Paid events (claims-env.ts); the
+  // per-tag account sets are sealed too (DRV-L2). Unset = no gate. A chain error refuses the opening, never an exit.
+  const claims = claimReaderFromEnv(env, sealer);
+  const plans = claims ? planGate(brand.plans, TEMPLATE_IDS, claims.read, sealer) : undefined;
   const vault = await KeyVault.open(sealer, { nowMs: clock(), nMax: c.ENCLAVE_SEATS_MAX, logLine: (s) => console.log(s) });
   const log = new ReplayLog(sealer, c.ENCLAVE_DATA_DIR);
   const kill: KillSwitch = { global: false, masters: new Set() };
@@ -58,6 +65,7 @@ export async function start(env: Record<string, string | undefined> = processEnv
   const dstack = c.ENCLAVE_SEALER === "dstack" ? new DstackClient() : null;
   const composeHash = async () => (dstack ? (await dstack.info()).composeHash : "dev-unmeasured");
   const app = buildApi({ corsOrigins: c.ENCLAVE_CORS_ORIGINS, vault, runner, sealer, network: net, version: c.ENCLAVE_VERSION, composeHash, confirm: httpConfirmer(net), allowedVenues: c.ENCLAVE_VENUES, now: clock,
+    ...(claims && plans ? { plans, tags: claims.tags } : {}),
     sentence: sentenceParserFromEnv(env), // the plain-language mandate: same provider and key as the proposer
     region: { mode: c.REGION_MODE, trustedProxies: c.REGION_TRUSTED_PROXIES, header: c.REGION_COUNTRY_HEADER,
       lookup: c.REGION_MODE === "db" && c.REGION_DBIP_CSV ? loadDbip(c.REGION_DBIP_CSV) : undefined } });
@@ -81,7 +89,7 @@ export async function start(env: Record<string, string | undefined> = processEnv
     try { await vault.seats.reap(clock, { dead: (m) => runner.venueDead(m, clock()), onRemoved: (m) => runner.drop(m) }); }
     catch { console.log("seat reaper failed"); } finally { upkeepBusy = false; }
   }, 60_000);
-  console.log(`enclave up net=${net} sealer=${sealer.kind} port=${server?.port ?? "-"} jobs=${c.ENCLAVE_JOBS.join(",")}`);
+  console.log(`enclave up net=${net} sealer=${sealer.kind} port=${server?.port ?? "-"} jobs=${c.ENCLAVE_JOBS.join(",")} plans=${plans ? "chain" : "off"}`);
   return { app, runner, server, stop: () => { if (timer) clearInterval(timer); clearInterval(upkeep); prices.stop(); server?.stop(true); } };
 }
 

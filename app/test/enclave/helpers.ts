@@ -209,10 +209,10 @@ export async function signed(app: App, user: PrivateKeyAccount, method: string, 
 }
 
 /** The whole newcomer path over the API: ask for an agent, sign the approval, activate. The user is an owner after. */
-export async function onboard(app: App, env: Env, user: PrivateKeyAccount, venue: AgentVenue = "hl-tradexyz", ts?: () => number): Promise<{ ask: Response; active: Response; reply: Record<string, any> }> {
+export async function onboard(app: App, env: Env, user: PrivateKeyAccount, venue: AgentVenue = "hl-tradexyz", ts?: () => number, askExtra: Record<string, unknown> = {}): Promise<{ ask: Response; active: Response; reply: Record<string, any> }> {
   useEnv(env);
   const base = `/v1/masters/${user.address}`;
-  const ask = await signed(app, user, "POST", `${base}/agents`, { venue }, { ts: ts?.() });
+  const ask = await signed(app, user, "POST", `${base}/agents`, { venue, ...askExtra }, { ts: ts?.() });
   const reply = (await ask.clone().json()) as Record<string, any>;
   if (!ask.ok) return { ask, active: ask, reply };
   const key = createHmac("sha256", "test-request-key").update(`${user.address.toLowerCase()}|onboard|${++seatSeq}`).digest();

@@ -32,6 +32,11 @@ services:
       REGION_COUNTRY_HEADER: ${REGION_COUNTRY_HEADER:-}
       REGION_DBIP_CSV: ${REGION_DBIP_CSV:-}
       REGION_CLOSED: ${REGION_CLOSED:-}
+      # D79: the plan gate and the weekly Plus check read the SubscriptionRouter (app/src/enclave/claims-env.ts)
+      SUBSCRIPTION_RPC_URL: ${SUBSCRIPTION_RPC_URL:-}
+      SUBSCRIPTION_ROUTER: ${SUBSCRIPTION_ROUTER:-}
+      SUBSCRIPTION_USDC: ${SUBSCRIPTION_USDC:-}
+      SUBSCRIPTION_FROM_BLOCK: ${SUBSCRIPTION_FROM_BLOCK:-}
     ports:
       - "8787:8787"
     volumes:
@@ -80,6 +85,11 @@ services:
       STATEMENTS_WEEKLY_BOOK_ID: ${STATEMENTS_WEEKLY_BOOK_ID:-}
       STATEMENTS_WEEKLY_BOOK_OPENED: ${STATEMENTS_WEEKLY_BOOK_OPENED:-}
       STATEMENTS_DATABASE_URL: ${STATEMENTS_DATABASE_URL:-}
+      # D79: the plan gate and the weekly Plus check read the SubscriptionRouter (app/src/enclave/claims-env.ts)
+      SUBSCRIPTION_RPC_URL: ${SUBSCRIPTION_RPC_URL:-}
+      SUBSCRIPTION_ROUTER: ${SUBSCRIPTION_ROUTER:-}
+      SUBSCRIPTION_USDC: ${SUBSCRIPTION_USDC:-}
+      SUBSCRIPTION_FROM_BLOCK: ${SUBSCRIPTION_FROM_BLOCK:-}
     volumes:
       - type: volume
         source: reporter-data

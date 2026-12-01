@@ -4,7 +4,7 @@
 // signature. A 401 stale_ts is retried once with the enclave's epoch and floor.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHmac } from "node:crypto";
-import { clear, derive, currentMasters } from "../../src/wiring/session";
+import { clear, derive, currentMasters, subscriptionTag } from "../../src/wiring/session";
 import { approveHl, setMandate, _resetSeenForTests } from "../../src/wiring/approvals";
 import { ApiError, enclaveCall, hasSeat, sha256Hex, _resetEnclaveForTests } from "../../src/wiring/auth";
 import { privateKeyToAccount, generatePrivateKey } from "viem/accounts";
@@ -46,8 +46,9 @@ describe("the seat contract on the wire", () => {
     await enclaveCall(m, "GET", `${base}/status`);
     const calls = net.seen.filter((x) => x.url.includes("enclave.test"));
     expect(calls.map(pathOf)).toEqual([`${base}/agents`, `${base}/agents/active`, `${base}/mandate`, `${base}/reduce-only`, `${base}/status`]);
-    // /agents asks for a venue and nothing else; the request key travels once, in the activation, beside the ticket
-    expect(JSON.parse(calls[0].body)).toEqual({ venue: "hl-tradexyz" });
+    // /agents asks for a venue and names the subscription tag (D79) and nothing else; the request key travels once, in
+    // the activation, beside the ticket
+    expect(JSON.parse(calls[0].body)).toEqual({ venue: "hl-tradexyz", subTag: subscriptionTag() });
     expect(Object.keys(JSON.parse(calls[1].body)).sort()).toEqual(["reqKey", "signature", "ticket"]);
     expect(JSON.parse(calls[1].body)).toMatchObject({ ticket: TICKET, reqKey: key });
     expect(calls.filter((s) => s.body.toLowerCase().includes(key.slice(2))).map(pathOf)).toEqual([`${base}/agents/active`]);

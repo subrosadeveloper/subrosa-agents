@@ -19,7 +19,7 @@
 // go wallet -> relayer or chain directly (R7), and nothing here can gate or delay one.
 import { sentenceParserFromEnv, type SentenceParser } from "../mandate/sentence";
 import { PROVIDER_UNSET } from "../mandate/proposer";
-import type { PlanGate } from "./subscription";
+import type { PlanGate, TagBook } from "./subscription";
 import { createHmac, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
 import { Hono, type Context } from "hono";
 import { isAddress, recoverMessageAddress, verifyTypedData } from "viem";
@@ -99,6 +99,8 @@ export interface ApiDeps {
   logLine?: (s: string) => void;
   /** Plan limits (Solo / Plus) where an account or a mandate is opened; absent until the router is live and read. */
   plans?: PlanGate;
+  /** Sealed master -> subscription tag (D79). A tag is sealed only once its master has a seat; unset = no tag kept. */
+  tags?: TagBook;
   /** The plain-language mandate parser (the enclave LLM); unset = no provider, the route answers llm_provider_unset. */
   sentence?: SentenceParser;
 }
@@ -272,6 +274,14 @@ export function buildApi(d: ApiDeps): Hono {
   };
 
   /** The agent and its approval for (master, venue, t): a pure function of its inputs and the enclave root (one derivation). */
+  /** Seals a seated master's subscription tag (only called once a seat exists). A repeat of the sealed tag writes
+   *  nothing; a failed seal is one alert line and the request goes on: the plan check then reads what is sealed. */
+  const keepTag = async (master: `0x${string}`, tag: `0x${string}`): Promise<void> => {
+    if (!d.tags) return;
+    try { if ((await d.tags.get(master)) !== tag) await d.tags.put(master, tag); }
+    catch { logLine("ALERT sub_tag_seal_failed"); }
+  };
+
   const approvalFor = (master: `0x${string}`, venue: AgentVenue, t: number, accountIndex: number | undefined) => {
     work("derive", 1);
     const id = seats.agentId(master, venue, t);
@@ -281,15 +291,17 @@ export function buildApi(d: ApiDeps): Hono {
 
   // Asks for an agent key. Stores nothing: the reply is a pure function of the request, the clock and the root.
   app.post(`${MASTERS_PREFIX}:master/agents`, regionMiddleware("agents", d.region), async (c) => {
-    const a = admitted<"agents">(c), { venue, accountIndex } = a.body;
+    const a = admitted<"agents">(c), { venue, accountIndex, subTag } = a.body;
     let t = a.t;
     if (a.seat) {
       if (!a.seat.ask.take(1, a.t)) return limited(c, a.seat.ask.waitMs(1, a.t));
       const cur = a.seat.venues[venue];
       if (cur && cur.t >= t) t = cur.t + 1; // a renewal's agent is always newer than the one it replaces
+      if (subTag) await keepTag(a.master, subTag); // an owner: a seat exists, so the tag may be sealed
     } else if (!(await signedByMaster(c, a)) || a.keyless) return unauthorized(c);
     const ap = approvalFor(a.master, venue, t, accountIndex);
-    const ticket = seats.issueTicket({ master: a.master, venue, t, accountIndex });
+    // a newcomer's tag rides in the HMAC-bound ticket to the activation's plan check; nothing is sealed before a seat
+    const ticket = seats.issueTicket(!a.seat && subTag ? { master: a.master, venue, t, subTag } : { master: a.master, venue, t, accountIndex });
     return c.json(json({ agentAddress: ap.id, typedData: ap.typedData, ticket, validUntilMs: ap.validUntilMs }));
   });
 
@@ -313,18 +325,20 @@ export function buildApi(d: ApiDeps): Hono {
     }
     // Overview §7: opening a strategy account needs a plan with room for it (only after the caller is authenticated)
     if (!seat && d.plans) {
-      const why = await d.plans.gate(master, t, { kind: "account" });
+      const why = await d.plans.gate(master, t, { kind: "account" }, tk.subTag);
       if (why) return c.json({ error: why }, 402);
     }
+    // an opening the plan let in that stops before its seat exists no longer counts against the plan
+    const unplan = () => { if (!seat) d.plans?.release?.(master); };
     // from here to the venue call there is no await: the checks and the reservation are one turn
     const t1 = now();
     if (seat) {
       if (seats.get(master) !== seat || seat.busy) return c.json({ error: "busy" }, 409);
       seat.busy = true;
     } else {
-      if (seats.has(master) || activating.has(master)) return c.json({ error: "busy" }, 409);
-      if (!relay.take(1, t1)) return refuseNewcomer(c, t1, "relay_bucket", relay.waitMs(1, t1));
-      if (!seats.reserve(t1)) return c.json({ error: "at_capacity" }, 503, { "retry-after": "60" });
+      if (seats.has(master) || activating.has(master)) { unplan(); return c.json({ error: "busy" }, 409); }
+      if (!relay.take(1, t1)) { unplan(); return refuseNewcomer(c, t1, "relay_bucket", relay.waitMs(1, t1)); }
+      if (!seats.reserve(t1)) { unplan(); return c.json({ error: "at_capacity" }, 503, { "retry-after": "60" }); }
       activating.add(master);
     }
     let r: { ok: boolean; code?: string };
@@ -333,7 +347,7 @@ export function buildApi(d: ApiDeps): Hono {
     // one turn again: the outcome and the seat change
     if (seat) seat.busy = false; else activating.delete(master);
     if (!r.ok) {
-      if (!seat) seats.release();
+      if (!seat) { seats.release(); unplan(); }
       return c.json({ error: "venue_rejected", code: typeof r.code === "string" ? r.code.slice(0, 40) : "venue_error" }, 502);
     }
     const s = seats.admit(master, venue, tk.accountIndex === undefined ? { t: tk.t, id: ap.id, validUntilMs: ap.validUntilMs } : { t: tk.t, id: ap.id, validUntilMs: ap.validUntilMs, accountIndex: tk.accountIndex },
@@ -341,6 +355,11 @@ export function buildApi(d: ApiDeps): Hono {
     const fresh = !d.runner.master(master);
     d.runner.ensureMaster(master);
     await Promise.all(fresh ? [seats.save(master), d.runner.save(master)] : [seats.save(master)]);
+    if (!seat) {
+      // the seat exists now: seal the plan's account set (DRV-L2) and the tag the newcomer named
+      if (d.plans?.commit) await d.plans.commit(master).catch(() => logLine("ALERT plan_accounts_seal_failed"));
+      if (tk.subTag) await keepTag(master, tk.subTag as `0x${string}`);
+    }
     return c.json({ ok: true, epoch: epochOf(s), validUntilMs: ap.validUntilMs });
   });
 
@@ -349,6 +368,7 @@ export function buildApi(d: ApiDeps): Hono {
     const a = admitted<"mandate">(c), s = a.seat!;
     if (!s.req.take(1, a.t)) return limited(c, s.req.waitMs(1, a.t));
     if (!s.write.take(1, a.t)) return limited(c, s.write.waitMs(1, a.t));
+    if (a.body.subTag) await keepTag(a.master, a.body.subTag);
     if (d.plans) {
       const why = await d.plans.gate(a.master, a.t, { kind: "mandate", template: a.body.mandate.template });
       if (why) return c.json({ error: why }, 402);

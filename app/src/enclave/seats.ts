@@ -110,7 +110,8 @@ export class Seat {
   lastExpiry(): number { let t = 0; for (const v of VENUES) { const s = this.venues[v]; if (s && s.validUntilMs > t) t = s.validUntilMs; } return t; }
 }
 
-export interface Ticket { master: string; venue: SeatVenue; t: number; accountIndex?: number }
+/** `subTag`: the subscription tag a newcomer named when it asked (HMAC-bound here; read by the plan check at activation). */
+export interface Ticket { master: string; venue: SeatVenue; t: number; accountIndex?: number; subTag?: string }
 export interface SeatStoreOpts { nowMs?: number; nMax?: number; limits?: Partial<SeatLimits>; logLine?: (s: string) => void }
 export interface ReapOpts {
   /** D38, asked only while the enclave is full: true when the runner's venue read shows this master's accounts dead. */
@@ -123,6 +124,7 @@ export interface ReapOpts {
 const b64u = (b: Buffer | string): string => Buffer.from(b).toString("base64url");
 const hex = (b: Uint8Array): string => Buffer.from(b).toString("hex");
 const MASTER_RE = /^0x[0-9a-f]{40}$/;
+const SUB_TAG_RE = /^0x[0-9a-f]{64}$/;
 const isInt = (x: unknown, lo: number, hi: number): x is number => typeof x === "number" && Number.isSafeInteger(x) && x >= lo && x <= hi;
 
 function venueSeatOf(v: SeatVenue, x: unknown): VenueSeat {
@@ -205,7 +207,8 @@ export class SeatStore {
 
   // ---- tickets: nothing is stored for one
   issueTicket(k: Ticket): string {
-    const body = b64u(JSON.stringify(k.accountIndex === undefined ? [1, k.master, k.venue, k.t] : [1, k.master, k.venue, k.t, k.accountIndex]));
+    const body = b64u(JSON.stringify(k.subTag !== undefined ? [2, k.master, k.venue, k.t, k.subTag]
+      : k.accountIndex === undefined ? [1, k.master, k.venue, k.t] : [1, k.master, k.venue, k.t, k.accountIndex]));
     const s = `${body}.${b64u(createHmac("sha256", this.#ticketKey).update(body).digest())}`;
     if (s.length > TICKET_MAX_CHARS) throw new SeatError("ticket too long");
     return s;
@@ -219,9 +222,10 @@ export class SeatStore {
     if (got.length !== want.length || !timingSafeEqual(want, got)) return null;
     let a: unknown;
     try { a = JSON.parse(Buffer.from(parts[0]!, "base64url").toString("utf8")); } catch { return null; }
-    if (!Array.isArray(a) || a.length < 4 || a.length > 5 || a[0] !== 1) return null;
-    const [, master, venue, t, ai] = a as unknown[];
+    if (!Array.isArray(a) || a.length < 4 || a.length > 5 || (a[0] !== 1 && a[0] !== 2)) return null;
+    const [ver, master, venue, t, ai] = a as unknown[];
     if (typeof master !== "string" || !MASTER_RE.test(master) || typeof venue !== "string" || !(VENUES as readonly string[]).includes(venue) || !isInt(t, 1, Number.MAX_SAFE_INTEGER)) return null;
+    if (ver === 2) return typeof ai === "string" && SUB_TAG_RE.test(ai) ? { master, venue: venue as SeatVenue, t, subTag: ai } : null;
     if (ai !== undefined) return null;
     return ai === undefined ? { master, venue: venue as SeatVenue, t } : { master, venue: venue as SeatVenue, t, accountIndex: ai as number };
   }
