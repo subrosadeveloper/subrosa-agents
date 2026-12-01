@@ -13,7 +13,7 @@ export const JOBS = ["api", "runner"] as const;
 export type Job = (typeof JOBS)[number];
 
 const KNOWN = [
-  "ENCLAVE_PORT", "ENCLAVE_HOST", "ENCLAVE_DATA_DIR", "ENCLAVE_SEALER", "ENCLAVE_VENUES", "ENCLAVE_JOBS", "ENCLAVE_MAINNET_PROOFS",
+  "ENCLAVE_PORT", "ENCLAVE_HOST", "ENCLAVE_DATA_DIR", "ENCLAVE_SEALER", "ENCLAVE_VENUES", "ENCLAVE_JOBS", "ENCLAVE_MAINNET_PROOFS", "ENCLAVE_MAINNET_PROOFS_JSON",
   "ENCLAVE_OPERATOR_TOKEN_SHA256", "ENCLAVE_BOT_TOKEN_SHA256", "ENCLAVE_TICK_MS", "ENCLAVE_SEATS_MAX", "ENCLAVE_VERSION", "ENCLAVE_HL_DEXES", "ENCLAVE_CORS_ORIGINS", "ENCLAVE_KEY_ROLE",
 ] as const;
 
@@ -49,6 +49,8 @@ const Schema = z.object({
   ENCLAVE_VENUES: list(AGENT_VENUES, "venue id"),
   ENCLAVE_JOBS: list(JOBS, "job name").default(["api", "runner"]),
   ENCLAVE_MAINNET_PROOFS: z.string().optional(),
+  /** The same flags inline (sealed by the Phala encrypted env): nothing can place a file inside the CVM. */
+  ENCLAVE_MAINNET_PROOFS_JSON: z.string().max(4096).optional(),
   ENCLAVE_OPERATOR_TOKEN_SHA256: hash.optional(),
   ENCLAVE_BOT_TOKEN_SHA256: hash.optional(),
   ENCLAVE_TICK_MS: z.coerce.number().int().min(1000).max(3_600_000).default(60_000),
@@ -89,7 +91,7 @@ export function loadConfig(raw: Record<string, string | undefined>): EnclaveConf
     const d = HL_VENUE_DEX[v as HlVenue];
     if (d !== undefined && !c.ENCLAVE_HL_DEXES.includes(d)) throw new ConfigError(`venue ${v} trades on dex "${d || "core"}", which ENCLAVE_HL_DEXES does not allow`);
   }
-  if (c.NET === "mainnet") mainnetGuard(c.ENCLAVE_VENUES, c.ENCLAVE_MAINNET_PROOFS);
+  if (c.NET === "mainnet") mainnetGuard(c.ENCLAVE_VENUES, c.ENCLAVE_MAINNET_PROOFS, c.ENCLAVE_MAINNET_PROOFS_JSON);
   return c;
 }
 
@@ -103,12 +105,28 @@ export function regionCanOpen(c: EnclaveConfig): void {
 
 /**
  * R11: mainnet starts only when every enabled venue's agent-cannot-withdraw proof (07 R11, 08 R11) is recorded as
- * VERIFIED in the integrator's flag file: {"hl-tradexyz": "VERIFIED", "hl-kinetiq": "VERIFIED", ...}.
+ * VERIFIED in the integrator's flags: {"hl-tradexyz": "VERIFIED", "hl-kinetiq": "VERIFIED", ...}. The flags come from
+ * exactly one of ENCLAVE_MAINNET_PROOFS (a file path) or ENCLAVE_MAINNET_PROOFS_JSON (the same JSON inline, sealed by
+ * the Phala encrypted env, since nothing can place a file inside the CVM). Strict: a JSON object, known venue ids
+ * only, every value exactly "VERIFIED".
  */
-export function mainnetGuard(venues: AgentVenue[], file: string | undefined): void {
-  if (!file) throw new ConfigError("NET=mainnet needs ENCLAVE_MAINNET_PROOFS (agent-cannot-withdraw flag file)");
-  if (!existsSync(file)) throw new ConfigError(`mainnet proofs file not found: ENCLAVE_MAINNET_PROOFS`);
-  let flags: Record<string, unknown>;
-  try { flags = JSON.parse(readFileSync(file, "utf8")); } catch { throw new ConfigError("mainnet proofs file is not JSON"); }
-  for (const v of venues) if (flags?.[v] !== "VERIFIED") throw new ConfigError(`mainnet refused: venue ${v} has no VERIFIED agent-cannot-withdraw proof`);
+export function mainnetGuard(venues: AgentVenue[], file: string | undefined, inline?: string): void {
+  if (file && inline) throw new ConfigError("mainnet refused: set ENCLAVE_MAINNET_PROOFS or ENCLAVE_MAINNET_PROOFS_JSON, not both");
+  if (!file && !inline) throw new ConfigError("NET=mainnet needs ENCLAVE_MAINNET_PROOFS_JSON or ENCLAVE_MAINNET_PROOFS (agent-cannot-withdraw flags)");
+  let text: string;
+  if (inline) text = inline;
+  else {
+    if (!existsSync(file!)) throw new ConfigError(`mainnet proofs file not found: ENCLAVE_MAINNET_PROOFS`);
+    text = readFileSync(file!, "utf8");
+  }
+  let flags: unknown;
+  try { flags = JSON.parse(text); } catch { throw new ConfigError("mainnet proofs file is not JSON"); }
+  if (!flags || typeof flags !== "object" || Array.isArray(flags)) throw new ConfigError("mainnet proofs must be a JSON object of venue id to \"VERIFIED\"");
+  const known = AGENT_VENUES as readonly string[];
+  for (const [k, v] of Object.entries(flags)) {
+    if (!known.includes(k)) throw new ConfigError("mainnet proofs name an unknown venue id");
+    if (v !== "VERIFIED") throw new ConfigError(`mainnet refused: venue ${k} has no VERIFIED agent-cannot-withdraw proof`);
+  }
+  const f = flags as Record<string, unknown>;
+  for (const v of venues) if (f[v] !== "VERIFIED") throw new ConfigError(`mainnet refused: venue ${v} has no VERIFIED agent-cannot-withdraw proof`);
 }

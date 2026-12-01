@@ -50,6 +50,8 @@ chmod 755 "$BIN/npx" "$BIN/curl"
 # the committed compose forwards the mainnet proofs flag file; a copy without that line is the blocker case below
 COMPOSE="$APP_DIR/compose.yaml"
 grep -q 'ENCLAVE_MAINNET_PROOFS: ${ENCLAVE_MAINNET_PROOFS:-}' "$COMPOSE" || fail "the committed compose does not forward ENCLAVE_MAINNET_PROOFS"
+grep -q 'ENCLAVE_MAINNET_PROOFS_JSON: ${ENCLAVE_MAINNET_PROOFS_JSON:-}' "$COMPOSE" || fail "the committed compose does not forward ENCLAVE_MAINNET_PROOFS_JSON"
+PROOFS_JSON='{"hl-tradexyz":"VERIFIED","hl-kinetiq":"VERIFIED"}'
 NOPROOFS="$WORK/compose-noproofs.yaml"
 /usr/bin/grep -v 'ENCLAVE_MAINNET_PROOFS' "$APP_DIR/compose.yaml" > "$NOPROOFS"
 
@@ -57,8 +59,8 @@ setup_inputs() { # fresh deploy record, books env and operator env
   rm -rf "$WORK/phala" "$STATE"/*; mkdir -p "$WORK/phala"
   printf '{"chainId":99901,"addresses":{},"commit":"abc"}\n' > "$DEPLOY_DIR/99901.json"
   printf 'STATEMENTS_BOOK_ID=0x%064d\nSTATEMENTS_BOOK_OPENED=2026-12-02\nSTATEMENTS_WEEKLY_BOOK_ID=0x%064d\nSTATEMENTS_WEEKLY_BOOK_OPENED=2026-12-02\nNOT_FORWARDED_PROBE=1\n' 1 2 > "$DEPLOY_DIR/99901.books.env"
-  ( umask 077; printf 'ENCLAVE_OPERATOR_TOKEN_SHA256=%s\nENCLAVE_BOT_TOKEN_SHA256=%s\nREGION_MODE=header\nREGION_TRUSTED_PROXIES=10.0.0.0/8\nREGION_COUNTRY_HEADER=cf-ipcountry\nSTATEMENTS_RPC_URL=%s\nSTATEMENTS_DATABASE_URL=%s\nENCLAVE_MAINNET_PROOFS=/data/mainnet-proofs.json\n' \
-    "$OP_HASH" "$BOT_HASH" "$SECRET_RPC" "$SECRET_DB" > "$WORK/phala/99901.operator.env" )
+  ( umask 077; printf 'ENCLAVE_OPERATOR_TOKEN_SHA256=%s\nENCLAVE_BOT_TOKEN_SHA256=%s\nREGION_MODE=header\nREGION_TRUSTED_PROXIES=10.0.0.0/8\nREGION_COUNTRY_HEADER=cf-ipcountry\nSTATEMENTS_RPC_URL=%s\nSTATEMENTS_DATABASE_URL=%s\nENCLAVE_MAINNET_PROOFS_JSON=%s\n' \
+    "$OP_HASH" "$BOT_HASH" "$SECRET_RPC" "$SECRET_DB" "$PROOFS_JSON" > "$WORK/phala/99901.operator.env" )
 }
 run() { # run <outfile> <args...>; never fails the shell
   local out="$1"; shift
@@ -106,7 +108,7 @@ grep -q '0.116' "$WORK/out-dry.txt" || fail "hourly cost missing"
 [ "$(grep -vc '^status' "$STATE/argv.log")" = 0 ] || fail "dry run called more than status: $(cat "$STATE/argv.log")"
 SEALED="$WORK/phala/99901.sealed.env"
 [ "$(/usr/bin/stat -f %Lp "$SEALED")" = 600 ] || fail "sealed env is not mode 600"
-for k in NET STATEMENTS_CHAIN_ID STATEMENTS_BOOK_ID STATEMENTS_BOOK_OPENED ENCLAVE_OPERATOR_TOKEN_SHA256 STATEMENTS_DATABASE_URL ENCLAVE_MAINNET_PROOFS; do
+for k in NET STATEMENTS_CHAIN_ID STATEMENTS_BOOK_ID STATEMENTS_BOOK_OPENED ENCLAVE_OPERATOR_TOKEN_SHA256 STATEMENTS_DATABASE_URL ENCLAVE_MAINNET_PROOFS_JSON; do
   grep -q "^$k=" "$SEALED" || fail "sealed env lacks $k"
 done
 grep -q '^NET=mainnet$' "$SEALED" && grep -q '^STATEMENTS_CHAIN_ID=99901$' "$SEALED" || fail "derived values wrong"
@@ -136,6 +138,29 @@ setup_inputs
 T_COMPOSE="$NOPROOFS" run "$WORK/out-proofs.txt" && fail "compose without the proofs file passed"
 grep -q 'ENCLAVE_MAINNET_PROOFS' "$WORK/out-proofs.txt" || fail "proofs blocker not named"
 ok "a compose a mainnet enclave cannot boot from is refused"
+
+# 6b. the proofs: inline JSON sealed exactly as given; path and inline together, neither, or loose JSON are refused
+OPF="$WORK/phala/99901.operator.env"
+setup_inputs
+run "$WORK/out-pj.txt" || fail "inline proofs dry run failed: $(cat "$WORK/out-pj.txt")"
+grep -qxF "ENCLAVE_MAINNET_PROOFS_JSON=$PROOFS_JSON" "$WORK/phala/99901.sealed.env" || fail "inline proofs not sealed as given"
+grep -qF 'VERIFIED' "$WORK/out-pj.txt" && fail "a proofs value reached the output"
+setup_inputs; printf 'ENCLAVE_MAINNET_PROOFS=/data/mainnet-proofs.json\n' >> "$OPF"
+run "$WORK/out-pboth.txt" && fail "path and inline proofs together passed"
+grep -q 'not both' "$WORK/out-pboth.txt" || fail "both-set blocker not named"
+setup_inputs; /usr/bin/grep -v '^ENCLAVE_MAINNET_PROOFS_JSON=' "$OPF" > "$OPF.t"; cat "$OPF.t" > "$OPF"; rm -f "$OPF.t"
+run "$WORK/out-pnone.txt" && fail "no proofs passed"
+grep -q 'ENCLAVE_MAINNET_PROOFS_JSON is not set' "$WORK/out-pnone.txt" || fail "missing-proofs blocker not named"
+printf 'ENCLAVE_MAINNET_PROOFS=/data/mainnet-proofs.json\n' >> "$OPF"
+run "$WORK/out-ppath.txt" || fail "the path option alone was refused: $(cat "$WORK/out-ppath.txt")"
+for bad in '{"hl-tradexyz":"VERIFIED","hl-kinetiq":"verified"}' '{"hl-tradexyz":"VERIFIED","hl-kinetiq":"VERIFIED","hl-x":"VERIFIED"}' \
+    '{"hl-tradexyz":"VERIFIED"}' '["hl-tradexyz","hl-kinetiq"]' '{"hl-tradexyz": "VERIFIED", "hl-kinetiq": "VERIFIED"}' '{not json'; do
+  setup_inputs; /usr/bin/grep -v '^ENCLAVE_MAINNET_PROOFS_JSON=' "$OPF" > "$OPF.t"; cat "$OPF.t" > "$OPF"; rm -f "$OPF.t"
+  printf 'ENCLAVE_MAINNET_PROOFS_JSON=%s\n' "$bad" >> "$OPF"
+  run "$WORK/out-pbad.txt" && fail "loose proofs JSON passed: $bad"
+  grep -q 'ENCLAVE_MAINNET_PROOFS_JSON must be' "$WORK/out-pbad.txt" || fail "loose proofs blocker not named"
+done
+ok "mainnet proofs: inline JSON sealed, the path still works, both or neither or loose JSON refused"
 
 # 7. apply: deploy flags, no plain env, encrypted env pushed, health and attestation checked, record written
 setup_inputs

@@ -28,6 +28,7 @@ function resolve(svc: string, host: Record<string, string>): Record<string, stri
 
 const OWNERS: Record<string, string> = {
   ENCLAVE_MAINNET_PROOFS: "enclave",
+  ENCLAVE_MAINNET_PROOFS_JSON: "enclave",
   ENCLAVE_CORS_ORIGINS: "enclave",
   STATEMENTS_WEEKLY_BOOK_ID: "reporter",
   STATEMENTS_WEEKLY_BOOK_OPENED: "reporter",
@@ -61,5 +62,14 @@ describe("launch gaps: each deploy key reaches its own container only", () => {
     expect(c.ENCLAVE_MAINNET_PROOFS).toBe(f);
     // unset on the host: still refused (the guard is not weakened by the forward)
     expect(() => loadConfig({ ...IMAGE_ENV, ...resolve("enclave", { NET: "mainnet" }), ENCLAVE_DATA_DIR: dir, REGION_CLOSED: "1" })).toThrow(/ENCLAVE_MAINNET_PROOFS/);
+  });
+  test("mainnet: the inline proofs (sealed env) reach the trading enclave and it boots; path and inline together are refused", () => {
+    const dir = testDir("mainnet-compose-json");
+    const j = JSON.stringify({ "hl-tradexyz": "VERIFIED", "hl-kinetiq": "VERIFIED" });
+    const c = loadConfig({ ...IMAGE_ENV, ...resolve("enclave", { NET: "mainnet", ENCLAVE_MAINNET_PROOFS_JSON: j }), ENCLAVE_DATA_DIR: dir, REGION_CLOSED: "1" });
+    expect(c.NET).toBe("mainnet");
+    const f = join(dir, "proofs.json");
+    writeFileSync(f, j);
+    expect(() => loadConfig({ ...IMAGE_ENV, ...resolve("enclave", { NET: "mainnet", ENCLAVE_MAINNET_PROOFS: f, ENCLAVE_MAINNET_PROOFS_JSON: j }), ENCLAVE_DATA_DIR: dir, REGION_CLOSED: "1" })).toThrow(/not both/);
   });
 });

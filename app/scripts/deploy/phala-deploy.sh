@@ -155,7 +155,7 @@ else
   block "no books env at $BOOKS (run: /bin/bash app/scripts/deploy/book-env.sh $CHAIN <rpcUrl>)"
 fi
 if [ ! -f "$OP_ENV" ]; then
-  block "no operator env at $OP_ENV (mode 600; keys: ENCLAVE_OPERATOR_TOKEN_SHA256 ENCLAVE_BOT_TOKEN_SHA256 REGION_* STATEMENTS_RPC_URL STATEMENTS_DATABASE_URL ENCLAVE_MAINNET_PROOFS)"
+  block "no operator env at $OP_ENV (mode 600; keys: ENCLAVE_OPERATOR_TOKEN_SHA256 ENCLAVE_BOT_TOKEN_SHA256 REGION_* STATEMENTS_RPC_URL STATEMENTS_DATABASE_URL ENCLAVE_MAINNET_PROOFS_JSON)"
 else
   [ "$($STAT -f %Lp "$OP_ENV")" = 600 ] || block "operator env $OP_ENV must be mode 600 (chmod 600 it)"
   [ -O "$OP_ENV" ] || block "operator env $OP_ENV is not owned by this user"
@@ -188,11 +188,32 @@ fi
 if in_list STATEMENTS_DATABASE_URL "$ALLOWED"; then
   case "$(val STATEMENTS_DATABASE_URL)" in postgres://*|postgresql://*) ;; *) block "STATEMENTS_DATABASE_URL must be a postgres:// URL" ;; esac
 fi
+# the agent-cannot-withdraw flags: exactly one of the inline JSON (sealed here, the only way to reach the CVM: its root
+# fs is read-only and /data is sealed) or a path inside the CVM. Same strict rules as app/src/enclave/config.ts
+# mainnetGuard: a compact JSON object, known venue ids only (sdk/src/policy.ts HL_VENUES), every value exactly
+# "VERIFIED", every enabled venue named. Values are never printed.
+PROOF_VENUES="hl-core hl-tradexyz hl-kinetiq"
 if [ "$NET_FOR_CHAIN" = mainnet ]; then
-  if ! in_list ENCLAVE_MAINNET_PROOFS "$ALLOWED"; then
-    block "the compose does not forward ENCLAVE_MAINNET_PROOFS: a NET=mainnet enclave refuses to boot (app/src/enclave/config.ts mainnetGuard); add it to app/compose.yaml and re-run app/scripts/enclave/app-compose.sh"
-  elif [ -z "$(val ENCLAVE_MAINNET_PROOFS)" ]; then
-    block "ENCLAVE_MAINNET_PROOFS is not set (path of the agent-cannot-withdraw flag file inside the CVM)"
+  if ! in_list ENCLAVE_MAINNET_PROOFS_JSON "$ALLOWED" && ! in_list ENCLAVE_MAINNET_PROOFS "$ALLOWED"; then
+    block "the compose forwards neither ENCLAVE_MAINNET_PROOFS_JSON nor ENCLAVE_MAINNET_PROOFS: a NET=mainnet enclave refuses to boot (app/src/enclave/config.ts mainnetGuard); add one to app/compose.yaml and re-run app/scripts/enclave/app-compose.sh"
+  else
+    pj="$(val ENCLAVE_MAINNET_PROOFS_JSON)"; pf="$(val ENCLAVE_MAINNET_PROOFS)"
+    if [ -n "$pj" ] && [ -n "$pf" ]; then
+      block "set ENCLAVE_MAINNET_PROOFS_JSON or ENCLAVE_MAINNET_PROOFS in the operator env, not both"
+    elif [ -z "$pj" ] && [ -z "$pf" ]; then
+      block "ENCLAVE_MAINNET_PROOFS_JSON is not set (the agent-cannot-withdraw flags as one line of JSON, e.g. {\"hl-tradexyz\":\"VERIFIED\"}; or ENCLAVE_MAINNET_PROOFS, a path inside the CVM)"
+    elif [ -n "$pj" ]; then
+      enabled="$(val ENCLAVE_VENUES)"; [ -n "$enabled" ] || enabled="hl-tradexyz,hl-kinetiq"
+      if ! printf '%s' "$pj" | $JQ -e --arg known "$PROOF_VENUES" --arg on "$enabled" '
+          type == "object"
+          and (to_entries | all(.value == "VERIFIED"))
+          and (keys - ($known | split(" ")) | length == 0)
+          and (($on | split(",")) - keys | length == 0)' > /dev/null 2>&1; then
+        block "ENCLAVE_MAINNET_PROOFS_JSON must be a JSON object of known venue ids ($PROOF_VENUES) to exactly \"VERIFIED\", naming every enabled venue"
+      elif [ "$(printf '%s' "$pj" | $JQ -c . 2>/dev/null)" != "$pj" ]; then
+        block "ENCLAVE_MAINNET_PROOFS_JSON must be compact JSON on one line (jq -c)"
+      fi
+    fi
   fi
 fi
 
