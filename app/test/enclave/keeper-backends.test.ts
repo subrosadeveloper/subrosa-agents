@@ -75,3 +75,20 @@ describe("intent nonces and callback dedupe", () => {
     for (const x of [1n, 2n, 3n, 4n, 5n]) expect(await d.handle(x, () => {})).toBe(false);
   });
 });
+
+describe("CoreWriter callback escrow (B:181, B:282)", () => {
+  test("the escrow outcome counts once per nonce: a duplicate callback adds nothing; a failed handler counts nothing", async () => {
+    const seen: bigint[] = [];
+    let fail = true;
+    const k = new CoreWriterKeeper((cb) => { if (cb.nonce === 2n && fail) throw new Error("down"); seen.push(cb.nonce); });
+    expect(await k.callback({ nonce: 1n, ok: true, paidWei: 250n, refundedWei: 750n })).toBe(true);
+    expect(await k.callback({ nonce: 1n, ok: true, paidWei: 250n, refundedWei: 750n })).toBe(false);
+    await expect(k.callback({ nonce: 2n, ok: false, paidWei: 100n, refundedWei: 900n })).rejects.toThrow("down");
+    expect(k.escrow).toEqual({ paidWei: 250n, refundedWei: 750n });
+    fail = false;
+    expect(await k.callback({ nonce: 2n, ok: false, paidWei: 100n, refundedWei: 900n })).toBe(true);
+    expect(k.escrow).toEqual({ paidWei: 350n, refundedWei: 1650n });
+    expect(seen).toEqual([1n, 2n]);
+    await expect(k.callback({ nonce: 3n, ok: true, paidWei: -1n })).rejects.toThrow("negative escrow amount");
+  });
+});

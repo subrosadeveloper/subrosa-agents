@@ -13,15 +13,27 @@ interface IElysiumCoreWriter {
     event AccountBound(address indexed master, address indexed hlAccount, address indexed registrar);
     event Intent(address indexed master, uint64 indexed nonce, address indexed hlAccount, bytes action);
     event IntentSettled(address indexed master, uint64 indexed nonce, bool ok);
+    /// @notice The callback gas escrow (B:181 "pre-funded HYPE gas escrow", B:282 "callback with escrow refund").
+    event EscrowFunded(address indexed master, uint256 amount);
+    event EscrowRefunded(address indexed master, uint64 indexed nonce, uint256 paid, uint256 refunded);
+    event EscrowWithdrawn(address indexed master, address indexed to, uint256 amount);
 
     /// @notice One-time per master: bind `hlAccount` and designate `registrar` (the keeper).
     function bindAccount(address hlAccount, address registrar) external;
 
-    /// @notice A bound master emits one intent for its HyperCore account; returns the intent's nonce (from 1).
+    /// @notice A bound master emits one intent for its HyperCore account; returns the intent's nonce (from 1). Each
+    ///         intent reserves the callback's gas from the master's escrow.
     function emitIntent(bytes calldata action) external returns (uint64 nonce);
 
-    /// @notice The master's registrar reports the result of one intent; each nonce settles once.
-    function settle(address master, uint64 nonce, bool ok) external;
+    /// @notice The master's registrar reports the result of one intent; each nonce settles once. The registrar is
+    ///         paid `costWei` (at most the reserve) and the rest of the reserve goes back to the master's escrow.
+    function settle(address master, uint64 nonce, bool ok, uint256 costWei) external;
+
+    /// @notice Anyone may top up a master's callback escrow (HYPE).
+    function fundEscrow(address master) external payable;
+
+    /// @notice The master takes back escrow no open intent has reserved.
+    function withdrawEscrow(address payable to, uint256 amount) external;
 
     function bindingOf(address master) external view returns (address hlAccount, address registrar);
 }

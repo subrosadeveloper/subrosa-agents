@@ -70,17 +70,28 @@ export class CallbackDedupe {
   handled(nonce: bigint): boolean { return nonce <= this.floor || this.seen.has(nonce); }
 }
 
-export interface CoreWriterCallback { nonce: bigint; ok: boolean; code?: string; orderId?: string }
+/** `paidWei` / `refundedWei`: the settle's escrow outcome (B:181, B:282): the keeper's gas cost paid from the intent's
+ *  reserve, and the rest refunded to the master's escrow (IElysiumCoreWriter.EscrowRefunded). */
+export interface CoreWriterCallback { nonce: bigint; ok: boolean; code?: string; orderId?: string; paidWei?: bigint; refundedWei?: bigint }
 
 /** Backend 2 (W1.5): ElysiumCoreWriter intent emission. A stub until the predeploy exists: no address, no ABI, so
  *  every submit is refused and nothing is emitted. Its callback handler already dedupes by intent nonce. */
 export class CoreWriterKeeper implements KeeperBackend {
   readonly kind = "elysium-corewriter" as const;
   private readonly dedupe: CallbackDedupe;
+  /** Escrow totals from handled callbacks only: a duplicate callback never counts twice. */
+  readonly escrow = { paidWei: 0n, refundedWei: 0n };
   constructor(private readonly onResult: (cb: CoreWriterCallback) => Promise<void> | void, cap?: number) { this.dedupe = new CallbackDedupe(cap); }
   async submit(_intent: KeeperIntent, _adapter: VenueAdapter): Promise<PlaceResult> {
     return { ok: false, code: "corewriter_unavailable", raw: null };
   }
   /** The predeploy's async callback. Delivered twice (or late, out of order): handled once. */
-  callback(cb: CoreWriterCallback): Promise<boolean> { return this.dedupe.handle(cb.nonce, () => this.onResult(cb)); }
+  callback(cb: CoreWriterCallback): Promise<boolean> {
+    return this.dedupe.handle(cb.nonce, async () => {
+      if ((cb.paidWei ?? 0n) < 0n || (cb.refundedWei ?? 0n) < 0n) throw new Error("negative escrow amount");
+      await this.onResult(cb);
+      this.escrow.paidWei += cb.paidWei ?? 0n;
+      this.escrow.refundedWei += cb.refundedWei ?? 0n;
+    });
+  }
 }

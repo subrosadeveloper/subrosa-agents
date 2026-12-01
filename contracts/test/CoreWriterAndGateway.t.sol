@@ -44,12 +44,14 @@ contract CoreWriterAndGatewayTest is AgentFixture {
         (address a, address r) = cw.bindingOf(address(this));
         assertEq(a, hl, "account");
         assertEq(r, keeper, "registrar");
+        cw.fundEscrow{value: 1 ether}(attacker);
+        cw.fundEscrow{value: 1 ether}(address(this));
         vm.prank(attacker); // and the squatter cannot settle the real master's intents
         assertEq(cw.emitIntent(hex"01"), 1, "squatter has its own stream");
         cw.emitIntent(hex"01");
         vm.prank(attacker);
         vm.expectRevert(ElysiumCoreWriterStub.NotRegistrar.selector);
-        cw.settle(address(this), 1, true);
+        cw.settle(address(this), 1, true, 0);
     }
 
     function test_intent_stream_nonces_and_callback_dedupe() public {
@@ -57,6 +59,9 @@ contract CoreWriterAndGatewayTest is AgentFixture {
         vm.expectRevert(ElysiumCoreWriterStub.NotBound.selector);
         cw.emitIntent(hex"01");
         cw.bindAccount(hl, keeper);
+        vm.expectRevert(ElysiumCoreWriterStub.NoEscrow.selector);
+        cw.emitIntent(hex"01");
+        cw.fundEscrow{value: 1 ether}(address(this));
         vmx.expectEmit(true, true, true, true);
         emit IElysiumCoreWriter.Intent(address(this), 1, hl, hex"01");
         assertEq(cw.emitIntent(hex"01"), 1, "first nonce");
@@ -64,17 +69,55 @@ contract CoreWriterAndGatewayTest is AgentFixture {
 
         vm.prank(attacker);
         vm.expectRevert(ElysiumCoreWriterStub.NotRegistrar.selector);
-        cw.settle(address(this), 1, true);
+        cw.settle(address(this), 1, true, 0);
         vm.prank(keeper);
         vm.expectRevert(ElysiumCoreWriterStub.UnknownNonce.selector);
-        cw.settle(address(this), 3, true);
+        cw.settle(address(this), 3, true, 0);
         vm.prank(keeper);
-        cw.settle(address(this), 1, true);
+        cw.settle(address(this), 1, true, 0);
         vm.prank(keeper);
         vm.expectRevert(ElysiumCoreWriterStub.AlreadySettled.selector);
-        cw.settle(address(this), 1, false);
+        cw.settle(address(this), 1, false, 0);
         assertTrue(cw.settled(address(this), 1), "nonce 1 settled");
         assertFalse(cw.settled(address(this), 2), "nonce 2 open");
+    }
+
+    /// @notice B:181 / B:282: each intent reserves its callback gas from the master's HYPE escrow; the settle pays the
+    ///         registrar its cost (never more than the reserve) and refunds the rest; a duplicate callback pays nothing;
+    ///         the master takes back only free escrow.
+    function test_callback_escrow_pays_cost_and_refunds_the_rest() public {
+        uint256 R = cw.CALLBACK_RESERVE();
+        cw.bindAccount(hl, keeper);
+        cw.fundEscrow{value: 3 * R}(address(this));
+        cw.emitIntent(hex"01");
+        cw.emitIntent(hex"02");
+        assertEq(cw.escrow(address(this)), R, "two reserves taken");
+        assertEq(cw.reserved(address(this), 1), R, "nonce 1 reserve");
+
+        vm.prank(keeper);
+        vmx.expectEmit(true, true, false, true);
+        emit IElysiumCoreWriter.EscrowRefunded(address(this), 1, R / 4, R - R / 4);
+        cw.settle(address(this), 1, true, R / 4);
+        assertEq(keeper.balance, R / 4, "registrar paid its cost");
+        assertEq(cw.escrow(address(this)), R + R - R / 4, "rest refunded to escrow");
+        assertEq(cw.reserved(address(this), 1), 0, "reserve cleared");
+
+        vm.prank(keeper);
+        vm.expectRevert(ElysiumCoreWriterStub.AlreadySettled.selector);
+        cw.settle(address(this), 1, true, R);
+        assertEq(keeper.balance, R / 4, "a duplicate callback pays nothing");
+
+        vm.prank(keeper);
+        cw.settle(address(this), 2, false, 100 * R); // asks more than the reserve: capped
+        assertEq(keeper.balance, R / 4 + R, "capped at the reserve");
+
+        address payable out = payable(address(0xBEEF));
+        uint256 free = cw.escrow(address(this));
+        vm.expectRevert();
+        cw.withdrawEscrow(out, free + 1);
+        cw.withdrawEscrow(out, free);
+        assertEq(out.balance, free, "free escrow back to the master's pick");
+        assertEq(address(cw).balance, 0, "nothing left behind");
     }
 
     function test_deposit_wallet_gateway_credits_account_only() public {
