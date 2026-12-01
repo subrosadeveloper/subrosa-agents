@@ -27,4 +27,10 @@ Spec: Overview (O) and Backend (B) in the Elysium spec set, DEV-TIPS, PORTING-NO
 
 ## Built (after)
 
-Filled in per claim below as each lands.
+| # | Status | Files | Tests (new) |
+|---|---|---|---|
+| 1 | Built; live answer waits on the owner's LLM provider choice (no provider compiled in; route answers 503 `llm_provider_unset`) | app/src/mandate/sentence.ts, app/src/mandate/proposer.ts (modelClientFromEnv), app/src/enclave/{schema,api,main}.ts (route `mandate/parse`), web/src/pages/Mandate.tsx, web/src/wiring/{approvals,actions,live,index}.ts* | app/test/enclave/sentence-mandate.test.ts (6), web/tests/mandate-sentence-custom.test.tsx (2) |
+| 2 | Built; predeploy still stubbed (B:278) | contracts/src/hypercore/{IElysiumCoreWriter,ElysiumCoreWriterStub}.sol, contracts/abi/IElysiumCoreWriter.json, app/src/venues/keeper.ts | contracts/test/CoreWriterAndGateway.t.sol test_callback_escrow_pays_cost_and_refunds_the_rest (+ updated dedupe test), app/test/enclave/keeper-backends.test.ts escrow case |
+| 3 | Partly: contract path and the app swap builder are built; the mandate parser still refuses venue elysium-spot and the runner does not yet dispatch spot children | app/src/venues/elysium-spot.ts | app/test/venues/elysium-spot.test.ts (3) |
+| 4 | Built | app/src/mandate/{parse,rules}.ts (template `custom`), app/src/enclave/api.ts (fail closed without a plan gate), web Mandate page "Custom mandate" | app/src/mandate/test/custom.test.ts (3), app/test/enclave/custom-mandate.plan.test.ts (3), web/tests/mandate-sentence-custom.test.tsx (1) |
+| 5 | Built in the job and the API; not yet wired in app/src/statements/main.ts (needs a weekly book id config and the owner's openBook), web Statements page does not yet read /v1/weekly | app/src/statements/{weekly,job,types,http}.ts | app/test/statements/weekly.test.ts (4) |
