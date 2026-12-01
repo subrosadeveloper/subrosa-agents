@@ -84,6 +84,9 @@ sed -e "s|^PRIVATE_REMOTE=.*|PRIVATE_REMOTE=$PRIV|" -e "s|^PUBLIC_REMOTE=.*|PUBL
     -e "s|^SANDBOX=.*|SANDBOX=1|" -e "s|^PG_BIN=.*|PG_BIN=$(ls -d /usr/lib/postgresql/*/bin | tail -1)|" $R/paths.conf.example > /etc/subrosa-release/paths.conf
 # the publish step runs this worktree's sync-public.py (the seed's private main may not have it yet; sandbox only)
 echo "SYNC_SCRIPT=/src/.github/scripts/sync/sync-public.py" >> /etc/subrosa-release/paths.conf
+# the public gate: a stand-in here (the full ci-local on every public pass would take hours in the container); the
+# real gate (the tip's own ci-local.sh) and its hold path are proved by test_release.py PublicGate
+echo "PUBLIC_GATE=/bin/sh -c 'echo ci-local: all steps passed'" >> /etc/subrosa-release/paths.conf
 printf 'GH_TOKEN=sandbox-gh-token\nTG_TOKEN=sandbox-tg-token\nTG_CHAT=-1000000000001\n' > /etc/subrosa-release/env
 chmod 0600 /etc/subrosa-release/env
 nohup python3 $R/sandbox/fake-endpoints.py $PORT sandbox-gh-token sandbox-tg-token >/var/log/fake-endpoints.log 2>&1 &

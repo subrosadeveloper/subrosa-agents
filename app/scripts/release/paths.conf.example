@@ -9,6 +9,12 @@ PRIVATE_REMOTE=git@github-private:<owner>/subrosa-backend.git
 PUBLIC_MIRROR=/var/lib/subrosa-release/public-mirror.git
 PUBLIC_REMOTE=git@github-public:<public-owner>/subrosa.git
 SYNC_ENV=/etc/subrosa-release/sync.env
+# the public gate: before each push of the mirror, the synced tip's own .github/scripts/ci-local.sh (every step public
+# CI runs; slither, semgrep and gitleaks on PATH too) runs in a checkout of that exact tip here. Any failed step
+# holds the push (PUBLIC COPY HELD alert); a failed tip runs again after PUBLIC_GATE_RETRY_MINUTES or on a new tip.
+PUBLIC_GATE_DIR=/var/lib/subrosa-release/public-gate
+PUBLIC_GATE_TIMEOUT=10800
+PUBLIC_GATE_RETRY_MINUTES=60
 NOTES_DIR=/var/lib/subrosa-release/notes
 POSTERS_DIR=/var/lib/subrosa-release/posters
 SBIN=/usr/local/sbin

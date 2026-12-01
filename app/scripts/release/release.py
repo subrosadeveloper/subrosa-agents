@@ -41,6 +41,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import time
@@ -88,6 +89,14 @@ DEFAULTS = {
     "SITE_URL": "",
     "SANDBOX": "0",
     "SYNC_SCRIPT": ".github/scripts/sync/sync-public.py",  # relative to REPO (private main); the sandbox points it at the worktree
+    # The public gate (crypto-public-ci-green#2): before the mirror is pushed, the synced tip's own
+    # .github/scripts/ci-local.sh (every step public CI runs) runs in this checkout of that exact tip; any failure holds
+    # the push (slots stay pending) and alerts. A failed tip is tried again after PUBLIC_GATE_RETRY_MINUTES (a full run
+    # is long and the release line waits for it); a passed tip is never gated twice (a failed push only re-pushes).
+    "PUBLIC_GATE_DIR": "/var/lib/subrosa-release/public-gate",
+    "PUBLIC_GATE_TIMEOUT": "10800",
+    "PUBLIC_GATE_RETRY_MINUTES": "60",
+    "PUBLIC_GATE": "",  # sandbox only: a stand-in command for the gate; the box always runs the tree's ci-local.sh
 }
 PKGS = ("sdk", "app", "web")
 SITE = "site"  # npm, not bun: its own lockfile (package-lock.json), gated by gate_site()
@@ -812,6 +821,56 @@ def changelog_add(u, t):
     return True
 
 
+def public_gate(st, pend, tip):
+    """Run the public CI's steps on the exact public tip before it is pushed. True only when they all passed."""
+    pg = st.get("publicGate") or {}
+    if pg.get("sha") == tip and pg.get("ok"):
+        return True
+    slots = ", ".join(str(u["slot"]) for u in pend)
+    if pg.get("sha") == tip and pg.get("at") and 0 <= (now() - parse(pg["at"])).total_seconds() < 60 * int(CFG["PUBLIC_GATE_RETRY_MINUTES"]):
+        say(f"public copy held: {tip[:12]} failed the public gate at {pg['at']}, tried again after {CFG['PUBLIC_GATE_RETRY_MINUTES']} min")
+        return False
+    g, mirror = CFG["PUBLIC_GATE_DIR"], CFG["PUBLIC_MIRROR"]
+    if not os.path.exists(os.path.join(g, ".git")):
+        git("worktree", "prune", cwd=mirror)
+        git("worktree", "add", "-f", "--detach", g, tip, cwd=mirror, timeout=900)
+    git("checkout", "-q", "-f", "--detach", tip, cwd=g)
+    # every untracked and ignored file goes (build output, old logs), except the package installs ci-local refreshes
+    git("clean", "-ffdxq", "-e", "node_modules", cwd=g)
+    if git("rev-parse", "HEAD", cwd=g) != tip or git("status", "--porcelain", cwd=g) != "":
+        raise Transient(f"the public gate checkout {g} is not exactly {tip[:12]}")
+    env = dict(os.environ, CI="1", PATH=":".join([os.path.dirname(CFG["BUN"]), os.path.dirname(CFG["FORGE"]),
+                                                  os.path.dirname(CFG["NODE"]), CFG["PG_BIN"], os.environ.get("PATH", "/usr/bin:/bin")]))
+    env.pop("CI_LOCAL_SKIP", None)  # never skip a step
+    script = os.path.join(g, ".github", "scripts", "ci-local.sh")
+    if sandbox() and CFG.get("PUBLIC_GATE"):
+        cmd = shlex.split(CFG["PUBLIC_GATE"])
+    elif not os.path.isfile(script):
+        cmd = None
+    else:
+        cmd = ["/bin/bash", script]
+    if cmd is None:
+        code, out = 1, "failed: ci-local.sh is missing from the public tree"
+    else:
+        code, out = run(cmd, cwd=g, env=env, timeout=int(CFG["PUBLIC_GATE_TIMEOUT"]))
+    if code == 0 and inject("public_gate", pend[0]["slot"]):
+        code, out = 1, "failed: injected (sandbox)"
+    with open(path("log/public-gate.log"), "a") as f:
+        f.write(f"--- {iso(now())} {tip}\n{out}\nexit {code}\n")
+    lines = out.strip().splitlines()
+    ok = code == 0 and "ci-local: all steps passed" in lines[-3:]
+    st["publicGate"] = {"sha": tip, "ok": ok, "at": iso(now())}
+    if ok:
+        say(f"public gate passed on {tip[:12]}")
+        return True
+    failed = next((l for l in reversed(lines) if l.startswith("failed:")), f"exit {code}: " + (lines[-1][:200] if lines else ""))
+    say(f"public copy HELD: the public gate failed on {tip[:12]} ({failed}), nothing pushed")
+    notify(st, f"PUBLIC COPY HELD: ci-local {failed} on public tip {tip[:12]}. Nothing was pushed; updates {slots} stay "
+               f"private and the gate runs again in {CFG['PUBLIC_GATE_RETRY_MINUTES']} min or on a new tip. "
+               f"Log: {path('log/public-gate.log')}", key="public-gate")
+    return False
+
+
 def public_tick(st, s):
     pend = [u for u in s["slots"] if st["slots"][str(u["slot"])].get("public") == "pending"]
     if not pend:
@@ -825,10 +884,17 @@ def public_tick(st, s):
     code, out = run([sys.executable, script], cwd=CFG["REPO"], env=env, timeout=1800)
     with open(path("log/sync.log"), "a") as f:
         f.write(f"--- {iso(now())}\n{out}\nexit {code}\n")
-    if code == 0 and inject("public_push", pend[0]["slot"]):
-        code, out = 1, "injected public push failure (sandbox)"
-    elif code == 0:
-        code, out = run(["git", "-C", CFG["PUBLIC_MIRROR"], "push", "-q", CFG["PUBLIC_REMOTE"], "main:main"], timeout=300)
+    if code:
+        out = f"sync-public.py failed: {out.strip()[-300:]}"
+    else:
+        tip = git("rev-parse", "--verify", "main^{commit}", cwd=CFG["PUBLIC_MIRROR"])
+        if not public_gate(st, pend, tip):
+            st["publicDown"] = st.get("publicDown") or iso(now())
+            return
+        if inject("public_push", pend[0]["slot"]):
+            code, out = 1, "injected public push failure (sandbox)"
+        else:  # push exactly the gated commit, never whatever main points at now
+            code, out = run(["git", "-C", CFG["PUBLIC_MIRROR"], "push", "-q", CFG["PUBLIC_REMOTE"], f"{tip}:refs/heads/main"], timeout=300)
     if code:
         say(f"public copy failed (exit {code}) for slots {[u['slot'] for u in pend]}, retried next pass: {out.strip()[-200:]}")
         notify(st, f"PUBLIC COPY FAILED (updates {', '.join(str(u['slot']) for u in pend)} stay private for now, retried every pass): "

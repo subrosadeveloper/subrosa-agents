@@ -32,7 +32,8 @@ Pipeline steps (each posted to the team group in plain words; state in $TL_HOME/
              line (site/src/data/token.ts), README top line, SECURITY.md, the gitleaks allowlist and CHANGELOG.md
   push       git push origin <commit>:refs/heads/main (plain fast-forward)
   armed (the release runner's ALLOW file and its publish-fix wrapper exist): publish-fix, queue-rebased, preflight
-  not armed: local main follows (fast-forward), public copy (.github/scripts/sync/sync-public.py, then the mirror is pushed)
+  not armed: local main follows (fast-forward), public copy (.github/scripts/sync/sync-public.py, then the copied tree's
+             own .github/scripts/ci-local.sh runs on that exact commit; only when every step passed is the mirror pushed)
   apienv     <key>=<address> in the API's env file (that key only, .bak-<ts> first, never printed; refused when a file
              read after it also sets the key), restart that one service, then its health route must answer 200
   resume     the release queue's resume wrapper, only when this pipeline paused the queue
@@ -766,7 +767,8 @@ class Pipeline:
         return None
 
     def s_public(self):
-        """sync-public.py (signed public copy into the local mirror), then the mirror's branch is pushed."""
+        """sync-public.py (signed public copy into the local mirror), the public gate on that exact commit, then the
+        mirror's branch is pushed (only when every ci-local step passed)."""
         sy = S("sync") or {}
         envf = sy.get("envFile", "/etc/subrosa/public-sync.env")
         senv = read_env(envf)  # SYNC_* only; values never printed
@@ -776,11 +778,17 @@ class Pipeline:
                 raise StepFail(f"{envf} lacks {k}")
         st_path, mirror, remote = senv["SYNC_STATE"], senv["SYNC_MIRROR"], sy.get("pushRemote", "origin")
         before = (load(st_path, {}) or {}).get("publicSha")
-        sync_py = os.path.join(S("repoDir"), ".github", "scripts", "sync", "sync-public.py")
-        code, out = run([sys.executable, "-I", sync_py], cwd=S("repoDir"), rel=True, timeout=900, env=senv)
-        after = (load(st_path, {}) or {}).get("publicSha")
-        if code or not after or after == before:
-            raise StepFail(f"sync-public.py: {out.strip()[-200:]}")
+        if self.st.get("publicSynced") and before == self.st["publicSynced"]:
+            after = before  # resumed after a held push: the copy is already in the mirror, gate it again
+        else:
+            sync_py = os.path.join(S("repoDir"), ".github", "scripts", "sync", "sync-public.py")
+            code, out = run([sys.executable, "-I", sync_py], cwd=S("repoDir"), rel=True, timeout=900, env=senv)
+            after = (load(st_path, {}) or {}).get("publicSha")
+            if code or not after or after == before:
+                raise StepFail(f"sync-public.py: {out.strip()[-200:]}")
+            self.st["publicSynced"] = after
+            self.save()
+        self.public_gate(mirror, after)
         branch = senv.get("SYNC_BRANCH", "main")
         code, out = run(["git", "-c", "safe.directory=*", "-C", mirror, "push", remote, f"{after}:refs/heads/{branch}"], rel=True, timeout=300)
         if code:
@@ -790,6 +798,38 @@ class Pipeline:
             raise StepFail(f"the public repo's {branch} is not {after[:10]} after the push")
         self.st["publicSha"] = after
         return f"Public copy made and pushed ({after[:10]})."
+
+    def public_gate(self, mirror, sha):
+        """crypto-public-ci-green#2: the public CI's steps (the tree's own .github/scripts/ci-local.sh) run on the exact
+        commit about to be pushed, in a scratch checkout of it, as the release user; any failure refuses the push."""
+        g = S("publicGateDir", "/var/lib/subrosa-release/token-ca-public-gate")
+        if not os.path.exists(os.path.join(g, ".git")):
+            git("worktree", "prune", cwd=mirror)
+            git("worktree", "add", "-f", "--detach", g, sha, cwd=mirror)
+        git("checkout", "-q", "-f", "--detach", sha, cwd=g)
+        git("clean", "-ffdxq", "-e", "node_modules", cwd=g)  # build output and old logs go; installs are refreshed
+        if git("rev-parse", "HEAD", cwd=g) != sha or git("status", "--porcelain", cwd=g) != "":
+            raise StepFail(f"the public gate checkout {g} is not exactly {sha[:10]}; nothing was pushed")
+        script = os.path.join(g, ".github", "scripts", "ci-local.sh")
+        if not os.path.isfile(script):
+            raise StepFail(f"the public tree {sha[:10]} has no .github/scripts/ci-local.sh; nothing was pushed")
+        env = {"CI": "1", "PATH": S("publicGatePath", "/var/lib/subrosa-release/.bun/bin:/var/lib/subrosa-release/.foundry/bin:"
+                                     "/opt/subrosa/bin:/usr/lib/postgresql/18/bin") + ":" + os.environ.get("PATH", "/usr/bin:/bin")}
+        if os.geteuid() == 0:  # ci-local finds Foundry and bun under $HOME: the release user's, not root's
+            import pwd
+            env["HOME"] = pwd.getpwnam(S("releaseUser", "subrosa-release")).pw_dir
+        saved = os.environ.pop("CI_LOCAL_SKIP", None)  # never skip a step
+        try:
+            code, out = run(["/bin/bash", script], cwd=g, rel=True, timeout=int(S("publicGateTimeoutS", 10800)), env=env)
+        finally:
+            if saved is not None:
+                os.environ["CI_LOCAL_SKIP"] = saved
+        lines = out.strip().splitlines()
+        log(f"public gate on {sha[:10]}: exit {code}, {lines[-1][:200] if lines else 'no output'}")
+        if code == 0 and "ci-local: all steps passed" in lines[-3:]:
+            return
+        failed = next((l for l in reversed(lines) if l.startswith("failed:")), f"exit {code}: " + (lines[-1][:200] if lines else ""))
+        raise StepFail(f"the public CI gate (ci-local) {failed} on the public copy {sha[:10]}; nothing was pushed")
 
     def s_apienv(self):
         """<key>=<address> in the API's env file: only that key, a .bak-<ts> copy first, the file never printed; then

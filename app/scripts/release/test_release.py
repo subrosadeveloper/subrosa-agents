@@ -477,6 +477,162 @@ class Announce(unittest.TestCase):
         self.assertIn("(public_tick, release_tick, announce_tick)", src)
 
 
+FAKE_SYNC = r'''import json, os, subprocess, sys
+def g(*a, cwd=None):
+    return subprocess.run(["git", *a], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+priv = g("rev-parse", "HEAD")
+st = os.environ["SYNC_STATE"]
+done = set()
+if os.path.exists(st + ".map.jsonl"):
+    done = {json.loads(l)["private"] for l in open(st + ".map.jsonl") if l.strip()}
+if priv in done:
+    sys.exit(0)
+work = os.environ["FAKE_WORK"]
+open(os.path.join(work, "copied.txt"), "a").write(priv + "\n")
+g("add", "-A", cwd=work)
+g("commit", "-q", "-m", "public copy of " + priv[:10], cwd=work)
+g("push", "-q", os.environ["SYNC_MIRROR"], "HEAD:refs/heads/main", cwd=work)
+pub = g("rev-parse", "HEAD", cwd=work)
+open(st + ".map.jsonl", "a").write(json.dumps({"private": priv, "public": pub}) + "\n")
+'''
+
+# the public tree's own ci-local.sh: fails while $GATE_FAIL exists, counts its runs in $GATE_RUNS
+FAKE_CI_LOCAL = r'''#!/bin/bash
+echo run >> "$GATE_RUNS"
+[ -z "${CI_LOCAL_SKIP:-}" ] || { echo "CI_LOCAL_SKIP reached the gate"; exit 3; }
+if [ -e "$GATE_FAIL" ]; then echo "passed: forge"; echo "failed: slither semgrep"; exit 1; fi
+echo "passed: forge slither semgrep"
+echo "ci-local: all steps passed"
+'''
+
+
+class PublicGate(unittest.TestCase):
+    """crypto-public-ci-green#2: the public copy is pushed only after the public CI's own steps (the exact tree's
+    .github/scripts/ci-local.sh) pass on the exact tree that is pushed; a failing gate holds the push and alerts."""
+
+    def setUp(self):
+        self.d = d = tempfile.mkdtemp()
+        self.sh = lambda *a, cwd=None: subprocess.run(list(a), cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+        ident = ["-c", "user.name=t", "-c", "user.email=t@test.invalid", "-c", "commit.gpgsign=false"]
+        self.origin, self.repo = f"{d}/origin.git", f"{d}/repo"
+        self.mirror, self.public, self.work = f"{d}/mirror.git", f"{d}/public.git", f"{d}/work"
+        for bare in (self.origin, self.mirror, self.public):
+            self.sh("git", "init", "-q", "--bare", "-b", "main", bare)
+        # the public repo counts every push it receives
+        self.pushes = f"{d}/pushes.log"
+        hook = f"{self.public}/hooks/post-receive"
+        with open(hook, "w") as f:
+            f.write(f'#!/bin/sh\ncat >> "{self.pushes}"\n')
+        os.chmod(hook, 0o755)
+        self.sh("git", "init", "-q", "-b", "main", self.repo)
+        self.sh("git", *ident, "commit", "-q", "--allow-empty", "-m", "private", cwd=self.repo)
+        self.sh("git", "remote", "add", "origin", self.origin, cwd=self.repo)
+        self.sh("git", "push", "-q", "origin", "main", cwd=self.repo)
+        self.sh("git", "fetch", "-q", "origin", cwd=self.repo)
+        self.landed = self.sh("git", "rev-parse", "HEAD", cwd=self.repo)
+        self.sh("git", "init", "-q", "-b", "main", self.work)
+        for k, v in (("user.name", "t"), ("user.email", "t@test.invalid"), ("commit.gpgsign", "false")):
+            self.sh("git", "config", k, v, cwd=self.work)
+        os.makedirs(f"{self.work}/.github/scripts")
+        with open(f"{self.work}/.github/scripts/ci-local.sh", "w") as f:
+            f.write(FAKE_CI_LOCAL)
+        with open(f"{d}/fake-sync.py", "w") as f:
+            f.write(FAKE_SYNC)
+        with open(f"{d}/sync.env", "w") as f:
+            f.write(f"SYNC_STATE={d}/sync-state.json\n")
+        self.fail_flag, self.runs = f"{d}/gate-fail", f"{d}/gate-runs"
+        self.saved_env = {k: os.environ.get(k) for k in ("FAKE_WORK", "GATE_FAIL", "GATE_RUNS", "CI_LOCAL_SKIP")}
+        os.environ.update(FAKE_WORK=self.work, GATE_FAIL=self.fail_flag, GATE_RUNS=self.runs, CI_LOCAL_SKIP="slither")
+        R.CFG = dict(R.DEFAULTS, STATE_DIR=f"{d}/state", SANDBOX="1", REPO=self.repo, PUBLIC_MIRROR=self.mirror,
+                     PUBLIC_REMOTE=self.public, SYNC_ENV=f"{d}/sync.env", SYNC_SCRIPT=f"{d}/fake-sync.py",
+                     PUBLIC_GATE_DIR=f"{d}/public-gate")
+        os.makedirs(f"{d}/state/log")
+        self.sent = []
+        self.saved = R.notify
+        R.notify = lambda st, text, key=None, every=3600: self.sent.append((key, text))
+        self.s = {"slots": [{"slot": 1, "id": "U01", "title": "one"}]}
+        self.st = {"slots": {"1": {"status": "released", "landedSha": self.landed, "public": "pending",
+                                   "releasedAt": "2026-12-01T15:00:00Z"}}}
+        self.saved_notes = R.read_notes
+        R.read_notes = lambda uid, notes_dir=None: {"public": "notes"}
+
+    def tearDown(self):
+        R.notify, R.read_notes = self.saved, self.saved_notes
+        for k, v in self.saved_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        shutil.rmtree(self.d, ignore_errors=True)
+
+    def public_main(self):
+        return subprocess.run(["git", "-C", self.public, "rev-parse", "-q", "--verify", "refs/heads/main"],
+                              capture_output=True, text=True).stdout.strip()
+
+    def push_count(self):
+        return len(open(self.pushes).read().splitlines()) if os.path.exists(self.pushes) else 0
+
+    def gate_runs(self):
+        return len(open(self.runs).read().splitlines()) if os.path.exists(self.runs) else 0
+
+    def test_failing_gate_blocks_the_push_and_alerts(self):
+        open(self.fail_flag, "w").close()
+        R.public_tick(self.st, self.s)
+        self.assertEqual(self.gate_runs(), 1, "the exact tree's ci-local.sh ran")
+        self.assertEqual(self.public_main(), "", "nothing was pushed")
+        self.assertEqual(self.push_count(), 0)
+        self.assertEqual(self.st["slots"]["1"]["public"], "pending")
+        self.assertTrue(self.st.get("publicDown"))
+        held = [t for k, t in self.sent if k == "public-gate"]
+        self.assertEqual(len(held), 1, self.sent)
+        self.assertIn("PUBLIC COPY HELD", held[0])
+        self.assertIn("slither semgrep", held[0])
+
+    def test_passing_gate_pushes_the_gated_tree_once(self):
+        R.public_tick(self.st, self.s)
+        tip = subprocess.run(["git", "-C", self.mirror, "rev-parse", "main"], capture_output=True, text=True).stdout.strip()
+        self.assertEqual(self.gate_runs(), 1)
+        self.assertEqual(self.public_main(), tip, "the gated tip is what public main became")
+        self.assertEqual(self.push_count(), 1)
+        self.assertEqual(self.st["slots"]["1"]["public"], "done")
+        self.assertEqual(self.st["slots"]["1"]["publicSha"], tip)
+        R.public_tick(self.st, self.s)  # nothing pending: no second gate, no second push
+        self.assertEqual((self.gate_runs(), self.push_count()), (1, 1))
+
+    def test_held_then_fixed_pushes_once(self):
+        open(self.fail_flag, "w").close()
+        R.public_tick(self.st, self.s)
+        os.remove(self.fail_flag)
+        self.st["publicGate"]["at"] = "2026-01-01T00:00:00Z"  # past the retry wait
+        R.public_tick(self.st, self.s)
+        self.assertEqual((self.gate_runs(), self.push_count()), (2, 1))
+        self.assertEqual(self.st["slots"]["1"]["public"], "done")
+        self.assertNotIn("publicDown", self.st)
+
+    def test_failed_tree_is_not_regated_every_pass(self):
+        # a failing ci-local takes long: the same tree is tried again only after PUBLIC_GATE_RETRY_MINUTES
+        open(self.fail_flag, "w").close()
+        R.public_tick(self.st, self.s)
+        R.public_tick(self.st, self.s)
+        self.assertEqual((self.gate_runs(), self.push_count()), (1, 0))
+
+    def test_push_failure_after_a_pass_does_not_rerun_the_gate(self):
+        R.CFG["PUBLIC_REMOTE"] = f"{self.d}/missing.git"
+        R.public_tick(self.st, self.s)
+        self.assertEqual(self.st["slots"]["1"]["public"], "pending")
+        R.CFG["PUBLIC_REMOTE"] = self.public
+        R.public_tick(self.st, self.s)
+        self.assertEqual((self.gate_runs(), self.push_count()), (1, 1))
+        self.assertEqual(self.st["slots"]["1"]["public"], "done")
+
+    def test_missing_ci_local_refuses(self):
+        os.remove(f"{self.work}/.github/scripts/ci-local.sh")
+        R.public_tick(self.st, self.s)
+        self.assertEqual(self.push_count(), 0)
+        self.assertEqual(self.st["slots"]["1"]["public"], "pending")
+        self.assertTrue(any(k == "public-gate" for k, _ in self.sent))
+
+
 class SiteGate(unittest.TestCase):
     """crypto-release-hardening "No skipped tests": a slot that changes site/ (the live app, npm + vitest + next build)
     is installed, typechecked, tested and production-built with a fake npm before it ships."""

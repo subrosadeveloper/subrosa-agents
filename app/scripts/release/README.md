@@ -41,6 +41,10 @@ side channels: sync-public.py into the mirror + push public; GitHub Release `upd
   sync-public.py (`SYNC_CHANGELOG`) puts `## Update N: <title>` (the GitHub Release title) with the date and the
   public notes into the public CHANGELOG.md, newest first, in the same signed public commit that copies the update.
   Note headings match in any case (`## PUBLIC NOTES` or `## Public notes`).
+- Public gate: the mirror is pushed only after the synced tip's own `.github/scripts/ci-local.sh` (the public CI's
+  steps) passes in a checkout of that exact tip (`PUBLIC_GATE_DIR`); the gated sha is what is pushed. A failed step
+  holds the push and alerts `PUBLIC COPY HELD` naming the failed steps; the tip runs again after
+  `PUBLIC_GATE_RETRY_MINUTES`. The runner box needs slither, semgrep and gitleaks on PATH for it.
 - Public copy, Release and Telegram failures never block the next update; they retry each pass, alerts keyed by cause, hourly.
 - Times are UTC only (`Z`); `subrosa-release-move-launch <ISO Z>` is refused once an update is out.
 

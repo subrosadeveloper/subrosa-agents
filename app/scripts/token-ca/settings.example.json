@@ -14,6 +14,9 @@
   "allowFile": "/etc/subrosa-release/ALLOW_REAL_DEPLOY",
   "signingKey": null,
   "workDir": "/var/lib/subrosa-release/token-ca-work",
+  "publicGateDir": "/var/lib/subrosa-release/token-ca-public-gate",
+  "publicGatePath": "/var/lib/subrosa-release/.bun/bin:/var/lib/subrosa-release/.foundry/bin:/opt/subrosa/bin:/usr/lib/postgresql/18/bin",
+  "publicGateTimeoutS": 10800,
   "siteUrl": null,
   "sync": { "envFile": "/etc/subrosa/public-sync.env", "pushRemote": "origin" },
   "apiEnv": {
