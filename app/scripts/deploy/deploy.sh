@@ -4,7 +4,9 @@
 # Safe to re-run: a stage whose recorded address still holds the recorded code, built from the current build and
 # config (recorded init-code digest), prints "skip" and sends nothing; any other stage deploys again (EVM-1).
 # Off 31337 nothing is broadcast unless SUBROSA_ARM=<chainId> is set (and, on 99901, the chain id is typed again);
-# unarmed, forge simulates against the live chain and the last line says DRY RUN.
+# unarmed, forge simulates against the live chain and the last line says DRY RUN. An armed re-run simulates first: when
+# every stage skips there is nothing to send, so it asks no chain id and uses no signer (no keystore password), runs
+# the read-only final checks (and the source verification on 99901) and ends "done: 0 deployed, N skipped, nothing sent".
 # Resumable: when a broadcast stops part-way, the contracts that did land (code at the simulated address with the
 # simulated codehash) are recorded in deployments/<chainId>.partial.json; the next run starts from that record, skips
 # them and sends only the rest. The partial record is removed once a run completes.
@@ -69,11 +71,6 @@ if [ -n "$(jget "$CFG" .burnEscrowSaltNonce)" ]; then
 fi
 say "config: ok (safe $SAFE)"
 
-MODE="$(arm_or_dry "$CHAIN")"
-SIGNER="$(signer_args "$CHAIN" "$RPC")"
-if [ "$MODE" = "broadcast" ]; then require_clean_tree "$CHAIN" "$RPC"; fi
-if [ "$MODE" = "dry" ]; then SIGNER="${SUBROSA_DEPLOYER:+--sender $SUBROSA_DEPLOYER}"; fi
-
 mkdir -p "$STAGE_DIR" "$LOG_DIR" "$DEPLOY_DIR"
 RUN="$CHAIN-$$"
 PREV="$STAGE_DIR/$RUN-prev.json"
@@ -87,13 +84,49 @@ elif [ -f "$DEPLOY_DIR/$CHAIN.json" ]; then cp "$DEPLOY_DIR/$CHAIN.json" "$PREV"
 cp "$CFG" "$STAGE_DIR/$RUN-config.json"
 LOG="$LOG_DIR/deploy-$CHAIN-$(date -u +%Y%m%dT%H%M%SZ).log"
 
-BFLAG=""
-[ "$MODE" = "broadcast" ] && BFLAG="--broadcast"
-set +e
-( cd "$CONTRACTS" && SUBROSA_CONFIG="$STAGE_DIR/$RUN-config.json" SUBROSA_PREV="$PREV" SUBROSA_OUT="$OUT" \
-  SUBROSA_COMMIT="$(src_commit)" "$FORGE" script script/Deploy.s.sol:Deploy --rpc-url "$RPC" $SIGNER $BFLAG --slow ) > "$LOG" 2>&1
-rc=$?
-set -e
+# run_forge <signer flags> <broadcast flag>: one Deploy.s.sol run, output in $OUT and $OUT.stages
+run_forge() {
+  ( cd "$CONTRACTS" && SUBROSA_CONFIG="$STAGE_DIR/$RUN-config.json" SUBROSA_PREV="$PREV" SUBROSA_OUT="$OUT" \
+    SUBROSA_COMMIT="$(src_commit)" "$FORGE" script script/Deploy.s.sol:Deploy --rpc-url "$RPC" $1 $2 --slow ) > "$LOG" 2>&1
+}
+
+# Armed re-run (a deployment is recorded, no partial one): simulate first, with no signer. forge opens a keystore
+# account (and asks its password) before it runs anything, so when every stage skips (skip, n/a, escrow-live) the
+# run goes on with nothing to send: no chain id prompt, no signer, no broadcast (as apply-listings.sh and
+# timelock/apply.sh stop before their prompt when nothing is due). Anything else: the simulation is dropped and the
+# armed path below runs as before.
+MODE=""
+if [ "$CHAIN" != "31337" ] && [ "${SUBROSA_ARM:-}" = "$CHAIN" ] && [ ! -f "$PARTIAL" ] && [ -f "$DEPLOY_DIR/$CHAIN.json" ]; then
+  SIGNER="$(signer_args "$CHAIN" "$RPC")" # its checks (SUBROSA_SENDER only on a local anvil) apply to this path too
+  PRESEND="${SUBROSA_SENDER:-${SUBROSA_DEPLOYER:-}}"
+  set +e
+  run_forge "${PRESEND:+--sender $PRESEND}" ""
+  rc=$?
+  set -e
+  if [ $rc -eq 0 ] && [ -f "$OUT.stages" ] && [ -s "$OUT.stages" ] \
+    && [ -z "$(awk 'NF && $1 != "skip" && $1 != "n/a" && $1 != "escrow-live"' "$OUT.stages")" ]; then
+    MODE="noop"
+    say "armed: the simulation deploys nothing (every stage skips), so no chain id prompt, no signer and nothing sent"
+  else
+    rm -f "$OUT" "$OUT.stages"
+  fi
+fi
+if [ -z "$MODE" ]; then
+  MODE="$(arm_or_dry "$CHAIN")"
+  SIGNER="$(signer_args "$CHAIN" "$RPC")"
+  if [ "$MODE" = "dry" ]; then SIGNER="${SUBROSA_DEPLOYER:+--sender $SUBROSA_DEPLOYER}"; fi
+fi
+if [ "$MODE" != "dry" ]; then require_clean_tree "$CHAIN" "$RPC"; fi
+
+rc=0
+if [ "$MODE" != "noop" ]; then
+  BFLAG=""
+  [ "$MODE" = "broadcast" ] && BFLAG="--broadcast"
+  set +e
+  run_forge "$SIGNER" "$BFLAG"
+  rc=$?
+  set -e
+fi
 if [ $rc -ne 0 ] || [ ! -f "$OUT.stages" ]; then
   grep -E "Error|error|revert|STOP" "$LOG" | head -5 >&2 || true
   # A broadcast that stopped part-way: keep what landed, so the next run does not deploy it a second time.
@@ -125,7 +158,7 @@ while read -r verb name rest; do
   esac
 done < "$OUT.stages"
 
-if [ "$MODE" = "broadcast" ]; then
+if [ "$MODE" = "broadcast" ] || [ "$MODE" = "noop" ]; then
   if [ $deployed -gt 0 ] || [ ! -f "$DEPLOY_DIR/$CHAIN.json" ]; then
     receipt_blocks "$OUT" "$OUT.stages" "$CHAIN" "$RPC" > "$DEPLOY_DIR/$CHAIN.json.tmp" && mv "$DEPLOY_DIR/$CHAIN.json.tmp" "$DEPLOY_DIR/$CHAIN.json"
     say "wrote deployments/$CHAIN.json"
@@ -157,7 +190,9 @@ if [ "$MODE" = "broadcast" ]; then
 fi
 rm -f "$PREV" "$OUT" "$OUT.stages" "$STAGE_DIR/$RUN-config.json"
 
-if [ "$MODE" = "broadcast" ]; then
+if [ "$MODE" = "noop" ]; then
+  say "done: 0 deployed, $skipped skipped, nothing sent (log $LOG)"
+elif [ "$MODE" = "broadcast" ]; then
   say "done: $deployed deployed, $skipped skipped (log $LOG)"
 else
   say "DRY RUN: simulated only, nothing broadcast ($deployed would deploy, $skipped skip). Set SUBROSA_ARM=$CHAIN to broadcast."

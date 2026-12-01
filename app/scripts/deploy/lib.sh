@@ -1,10 +1,11 @@
 # Shared helpers for the owner-run deploy scripts. Sourced, never run. macOS /bin/bash 3.2: no mapfile, no
 # declare -A, no negative indexes, no "${arr[@]}" on a possibly empty array under set -u.
 # Tools by absolute path. Overrides (tests only): SUBROSA_CONFIG_DIR, SUBROSA_LISTINGS_DIR, SUBROSA_DEPLOYMENTS_DIR,
-# SUBROSA_OUT_DIR, SUBROSA_SENDER (unlocked sender, local RPC only).
+# SUBROSA_OUT_DIR, SUBROSA_SENDER (unlocked sender, local RPC only), SUBROSA_FORGE (a forge stand-in, local RPC only).
 
 CAST="$HOME/.foundry/bin/cast"
 FORGE="$HOME/.foundry/bin/forge"
+[ -z "${SUBROSA_FORGE:-}" ] || FORGE="$SUBROSA_FORGE" # tests only: check_chain refuses it off a local anvil
 JQ="/usr/bin/jq"
 ZERO="0x0000000000000000000000000000000000000000"
 ANVIL_ACCOUNT0="0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266" # public test address of plain anvil (31337 only)
@@ -38,6 +39,7 @@ is_local_rpc() {
 # check_chain <chainId> <rpc>: the RPC must answer with the chain id the caller named.
 check_chain() {
   local got
+  [ -z "${SUBROSA_FORGE:-}" ] || is_local_rpc "$2" || die "SUBROSA_FORGE is only allowed against a local anvil"
   got="$("$CAST" chain-id --rpc-url "$2" 2>/dev/null)" || die "RPC $2 does not answer"
   [ "$got" = "$1" ] || die "RPC $2 is chain $got, not $1"
 }
