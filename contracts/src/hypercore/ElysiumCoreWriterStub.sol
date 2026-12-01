@@ -23,6 +23,10 @@ contract ElysiumCoreWriterStub is IElysiumCoreWriter {
     mapping(address master => mapping(uint64 nonce => uint256)) public reserved;
     /// @notice Gas reserved for one callback (stub value; the predeploy sets its own).
     uint256 public constant CALLBACK_RESERVE = 0.001 ether;
+    /// @notice After this long unsettled, the master may take an intent's reserve back to free escrow (the registrar
+    ///         is gone or never answers); that nonce can then never be settled.
+    uint256 public constant RECLAIM_AFTER = 7 days;
+    mapping(address master => mapping(uint64 nonce => uint64)) public emittedAt;
     uint256 private _lock = 1;
 
     error AlreadyBound();
@@ -34,6 +38,9 @@ contract ElysiumCoreWriterStub is IElysiumCoreWriter {
     error NoEscrow();
     error PayFailed();
     error Reentry();
+    error TooEarly();
+
+    event ReserveReclaimed(address indexed master, uint64 indexed nonce, uint256 amount);
 
     modifier nonReentrant() {
         if (_lock != 1) revert Reentry();
@@ -57,6 +64,7 @@ contract ElysiumCoreWriterStub is IElysiumCoreWriter {
         nonce = ++lastNonce[msg.sender];
         escrow[msg.sender] = free - CALLBACK_RESERVE;
         reserved[msg.sender][nonce] = CALLBACK_RESERVE;
+        emittedAt[msg.sender][nonce] = uint64(block.timestamp);
         emit Intent(msg.sender, nonce, hl, action);
     }
 
@@ -76,6 +84,18 @@ contract ElysiumCoreWriterStub is IElysiumCoreWriter {
             (bool sent,) = payable(registrar).call{value: paid}("");
             if (!sent) revert PayFailed();
         }
+    }
+
+    /// @notice The master takes back an unsettled intent's reserve after RECLAIM_AFTER; settle then reverts for it.
+    function reclaimReserve(uint64 nonce) external nonReentrant {
+        if (nonce == 0 || nonce > lastNonce[msg.sender]) revert UnknownNonce();
+        if (settled[msg.sender][nonce]) revert AlreadySettled();
+        if (block.timestamp < uint256(emittedAt[msg.sender][nonce]) + RECLAIM_AFTER) revert TooEarly();
+        settled[msg.sender][nonce] = true;
+        uint256 r = reserved[msg.sender][nonce];
+        reserved[msg.sender][nonce] = 0;
+        escrow[msg.sender] += r;
+        emit ReserveReclaimed(msg.sender, nonce, r);
     }
 
     function fundEscrow(address master) external payable {
