@@ -1,0 +1,74 @@
+#!/bin/bash
+# Subrosa uptime check (D69 shared box). Run by subrosa-uptime.timer every 2 minutes; reads only, changes nothing.
+# Checks on loopback only:
+#   - every Subrosa unit that is ENABLED is active (a disabled unit is reported "off", never a failure);
+#   - the HTTP health of each enabled service by content: mcp GET /health {"ok":true}, relayer GET /v1/health
+#     {"ok":true,...}; statements has no health route, so any HTTP answer on its port counts as up;
+#   - Postgres cluster 18/subrosa answers pg_isready on 127.0.0.1:5434.
+# Prints one line per check (journal), writes $STATE_DIRECTORY/status.txt, exits 1 when any check fails (the unit
+# then shows failed, which `systemctl --failed` and the release preflight already watch).
+# Optional alert: /etc/subrosa/uptime.env with UPTIME_ALERT_URL=<ops hook>; one POST when the state flips ok->fail or
+# fail->ok (never per run). The hook is the same kind as OPS_ALERT_URL; the URL is never printed.
+# Never touches another tenant's units or ports: only the names below.
+set -u
+export LC_ALL=C
+STATE="${STATE_DIRECTORY:-/var/lib/subrosa-uptime}"
+CURL="curl -s --max-time 5"
+fails=0; lines=()
+
+say() { lines+=("$1"); echo "$1"; }
+
+unit() { # unit <name>; an unreadable state is a failure, never "off" (a sandbox without bus access reads nothing)
+  local e; e="$(systemctl is-enabled "$1" 2>/dev/null)"
+  case "$e" in
+    enabled) ;;
+    disabled|static|masked|masked-runtime|indirect|generated|linked|linked-runtime|alias|transient)
+      say "off  $1 ($e)"; return 1 ;;
+    *) say "FAIL $1 unit state unreadable"; fails=$((fails + 1)); return 1 ;;
+  esac
+  local a; a="$(systemctl is-active "$1" 2>/dev/null)"
+  if [ "$a" = active ]; then say "ok   $1 active"; return 0; fi
+  say "FAIL $1 $a"; fails=$((fails + 1)); return 1
+}
+
+body_ok() { # body_ok <label> <url>
+  local b; b="$($CURL "$2" 2>/dev/null)"
+  case "$b" in
+    *'"ok":true'*) say "ok   $1 $2" ;;
+    *) say "FAIL $1 $2 (no \"ok\":true)"; fails=$((fails + 1)) ;;
+  esac
+}
+
+any_http() { # any_http <label> <url>
+  local c; c="$($CURL -o /dev/null -w '%{http_code}' "$2" 2>/dev/null)"
+  if [ -n "$c" ] && [ "$c" != 000 ]; then say "ok   $1 $2 http $c"; else say "FAIL $1 $2 no answer"; fails=$((fails + 1)); fi
+}
+
+unit postgresql@18-subrosa && {
+  if pg_isready -q -h 127.0.0.1 -p 5434 -t 5; then say "ok   postgres 127.0.0.1:5434 ready"
+  else say "FAIL postgres 127.0.0.1:5434 not ready"; fails=$((fails + 1)); fi
+}
+unit subrosa-firewall
+unit subrosa-mcp && body_ok mcp http://127.0.0.1:3102/health
+unit subrosa-relayer && body_ok relayer http://127.0.0.1:8788/v1/health
+unit subrosa-statements && any_http statements http://127.0.0.1:8790/v1/epochs/latest
+unit subrosa-bot
+unit subrosa-token-listen
+
+now="$(date -u +%FT%TZ)"
+if [ "$fails" -eq 0 ]; then verdict=ok; else verdict="fail ($fails)"; fi
+say "uptime $verdict $now"
+
+prev=""; [ -r "$STATE/status.txt" ] && prev="$(tail -1 "$STATE/status.txt" | awk '{print $2}')"
+if [ -d "$STATE" ] && [ -w "$STATE" ]; then
+  printf '%s\n' "${lines[@]}" > "$STATE/status.txt.new" && mv -f "$STATE/status.txt.new" "$STATE/status.txt"
+fi
+
+cur="${verdict%% *}"
+if [ -n "${UPTIME_ALERT_URL:-}" ] && [ -n "$prev" ] && [ "$prev" != "$cur" ]; then
+  if [ "$cur" = ok ]; then msg="subrosa uptime: recovered $now"
+  else msg="subrosa uptime: $fails check(s) failing $now: $(printf '%s; ' "${lines[@]}" | grep -o 'FAIL[^;]*' | head -3 | tr '\n' ' ')"; fi
+  $CURL -o /dev/null -X POST -H 'Content-Type: text/plain' --data-binary "$msg" "$UPTIME_ALERT_URL" || echo "alert post failed"
+fi
+
+[ "$fails" -eq 0 ]

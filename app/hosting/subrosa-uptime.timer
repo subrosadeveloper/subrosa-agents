@@ -1,0 +1,11 @@
+# Runs the Subrosa uptime check every 2 minutes (subrosa-uptime.service).
+[Unit]
+Description=Subrosa uptime check every 2 minutes
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=2min
+AccuracySec=15s
+
+[Install]
+WantedBy=timers.target

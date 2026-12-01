@@ -1,0 +1,32 @@
+# Subrosa uptime check (one run; started by subrosa-uptime.timer). Reads unit states and loopback health only.
+# Shared-server isolated mode (D69): no capabilities, own slice, no write access outside its state dir.
+# Install: app/hosting/subrosa-uptime -> /usr/local/sbin/subrosa-uptime (root 0755); this file and the timer ->
+# /etc/systemd/system/; `systemctl enable --now subrosa-uptime.timer`. Status: /var/lib/subrosa-uptime/status.txt
+# and `journalctl -u subrosa-uptime`. Optional alert hook: /etc/subrosa/uptime.env (root 0600, UPTIME_ALERT_URL=).
+[Unit]
+Description=Subrosa uptime check (loopback health, read only)
+After=network-online.target
+
+[Service]
+Type=oneshot
+# root, but with no capabilities and a read-only system: a dynamic user gets no answer from systemctl over the
+# system bus ("Transport endpoint is not connected", seen on the box 2026-12-01), which would read every unit as off.
+Slice=subrosa.slice
+Environment=TZ=UTC
+EnvironmentFile=-/etc/subrosa/uptime.env
+StateDirectory=subrosa-uptime
+ExecStart=/usr/local/sbin/subrosa-uptime
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+UMask=0022
+MemoryMax=64M
+TasksMax=32
+TimeoutStartSec=60

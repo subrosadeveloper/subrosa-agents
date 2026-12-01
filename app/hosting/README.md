@@ -7,7 +7,8 @@
 | `mcp.Caddyfile` | the MCP service's reverse proxy |
 | `sbin/subrosa-deploy`, `sbin/subrosa-restart` | root wrappers the release runner calls (sudoers: app/scripts/release/sudoers) |
 | `owner/save-vercel-read-token.sh` | owner script: saves the Vercel token the release runner reads (below) |
-| `test_service_names.py`, `test_deploy_git.py` | unit names match the sudoers lines; the deploy's git handling |
+| `subrosa-uptime`, `subrosa-uptime.{service,timer}` | uptime check every 2 min: enabled units active, loopback health by content, Postgres ready; status in /var/lib/subrosa-uptime/status.txt, optional alert hook in /etc/subrosa/uptime.env |
+| `test_service_names.py`, `test_deploy_git.py`, `test_uptime.py` | unit names match the sudoers lines; the deploy's git handling |
 
 ## Runbook: the Vercel token for "frontend live"
 
