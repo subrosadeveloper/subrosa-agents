@@ -10,5 +10,12 @@
       "verifiedBy": ""
     }
   ],
-  "adapters": []
+  "adapters": [],
+  "book": {
+    "salt": "subrosa-receipts-v1",
+    "reporter": "",
+    "attestation": "",
+    "rotationDelay": 86400,
+    "_note": "the daily statements book (receipts) on the testnet. reporter and attestation (64 hex, no 0x) are the testnet enclave reporter address and compose hash, filled when the testnet enclave runs; rotationDelay 86400 = 1 day (the testnet's shorter delays, as registryDelaySecs). queue-listings.sh adds openBook to the post-deploy Safe batch"
+  }
 }

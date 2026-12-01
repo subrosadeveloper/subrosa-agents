@@ -11,6 +11,13 @@
     }
   ],
   "adapters": [],
+  "book": {
+    "salt": "subrosa-receipts-v1",
+    "reporter": "",
+    "attestation": "",
+    "rotationDelay": 172800,
+    "_note": "the daily statements book (receipts). reporter and attestation (64 hex, no 0x) are the enclave reporter/v1 address and compose hash, filled at launch with weeklyBook; rotationDelay 172800 = 2 days (Backend-Elysium spec, launch step 5). queue-listings.sh adds openBook to the post-deploy Safe batch, book-env.sh writes STATEMENTS_BOOK_ID/OPENED once it is open"
+  },
   "weeklyBook": {
     "salt": "subrosa-weekly-v1",
     "reporter": "",

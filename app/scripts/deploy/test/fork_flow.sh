@@ -22,16 +22,32 @@ fork_rehearse() {
     || fail "deploy run 2 was not all skip / 0 tx"
   ok "fork deploy.sh twice: run 1 deployed $d1, run 2 skipped $d1 with 0 transactions; check-deploy (W1) passed"
 
+  # the committed listings: both receipt books are there with no reporter yet (owner items at launch), so 1 call
+  /bin/bash "$D_DIR/queue-listings.sh" 99901 "$RPC" > "$WORK/q0" 2>&1 || fail "queue 0: $(cat "$WORK/q0")"
+  grep -q 'summary: 0 skipped, 0 differ, 1 to queue' "$WORK/q0" || fail "$(cat "$WORK/q0")"
+  grep -q '^skip book: reporter not set' "$WORK/q0" && grep -q '^skip weeklyBook: reporter not set' "$WORK/q0" \
+    || fail "committed listings: both books should wait for the reporter: $(cat "$WORK/q0")"
+  ok "fork queue-listings, committed listings: queueAsset USDC; book and weeklyBook wait for the reporter (owner item)"
+  # launch: reporter and attestation filled in both books (stand-ins here) -> one batch opens both
+  jedit "$LISTINGS_DIR/99901.json" '.book.reporter = "0x000000000000000000000000000000000000bEEF" | .weeklyBook.reporter = .book.reporter
+    | .book.attestation = "abababababababababababababababababababababababababababababababab" | .weeklyBook.attestation = .book.attestation'
   /bin/bash "$D_DIR/queue-listings.sh" 99901 "$RPC" > "$WORK/q1" 2>&1 || fail "queue 1: $(cat "$WORK/q1")"
   cp "$OUT_DIR/99901/queue-calls.txt" "$WORK/calls1"
   /bin/bash "$D_DIR/queue-listings.sh" 99901 "$RPC" > "$WORK/q2" 2>&1 || fail "queue 2"
   cmp -s "$WORK/calls1" "$OUT_DIR/99901/queue-calls.txt" || fail "queue re-run changed the batch"
-  grep -q 'summary: 0 skipped, 0 differ, 1 to queue' "$WORK/q1" || fail "$(cat "$WORK/q1")"
+  grep -q 'summary: 0 skipped, 0 differ, 3 to queue' "$WORK/q1" || fail "$(cat "$WORK/q1")"
   grep -q "queueAsset USDC $USDC" "$WORK/calls1" || fail "the batch does not queue the bridged USDC"
-  ok "fork queue-listings twice: same 1-call batch (queueAsset USDC, fixed 1 USD, 6 decimals)"
+  grep -q ' openBook subrosa-receipts-v1$' "$WORK/calls1" && grep -q ' openBook subrosa-weekly-v1$' "$WORK/calls1" \
+    || fail "the batch does not open both books: $(cat "$WORK/calls1")"
+  ok "fork queue-listings twice: same 3-call batch (queueAsset USDC fixed 1 USD; openBook daily and weekly)"
   exec_batch 99901 "$SAFE"
   /bin/bash "$D_DIR/queue-listings.sh" 99901 "$RPC" > "$WORK/q3" 2>&1 || fail "queue 3"
   grep -q 'batch: nothing to queue' "$WORK/q3" || fail "after execution: $(cat "$WORK/q3")"
+  grep -q '^skip book: open, same' "$WORK/q3" && grep -q '^skip weeklyBook: open, same' "$WORK/q3" || fail "books not open: $(cat "$WORK/q3")"
+  /bin/bash "$D_DIR/book-env.sh" 99901 "$RPC" > "$WORK/be" 2>&1 || fail "book-env: $(cat "$WORK/be")"
+  grep -q '^STATEMENTS_BOOK_ID=0x' "$DEPLOY_DIR/99901.books.env" && grep -q '^STATEMENTS_WEEKLY_BOOK_ID=0x' "$DEPLOY_DIR/99901.books.env" \
+    || fail "book-env did not write both books"
+  ok "both books open on the fork; book-env wrote STATEMENTS_BOOK_ID and STATEMENTS_WEEKLY_BOOK_ID"
   /bin/bash "$D_DIR/apply-listings.sh" 99901 "$RPC" > "$WORK/a0" 2>&1 || fail "apply early"
   grep -q 'done: nothing due (1 waiting)' "$WORK/a0" || fail "$(cat "$WORK/a0")"
   ok "Safe executed the batch; queue re-run: nothing; apply before eta: 1 waiting"

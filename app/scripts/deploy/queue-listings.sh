@@ -31,6 +31,26 @@ L="$LISTINGS_DIR/$CHAIN.json"
 CFG="$CONFIG_DIR/$CHAIN.json"
 [ -f "$L" ] || die "no listings file $L"
 [ "$("$JQ" 'has("venues")' "$L")" = "false" ] || die "listings/$CHAIN.json names venues: the registry has no venue list (D48), remove the key"
+# Receipt books (rehearsal 2026-12-01): on 99901 the file names both books, the daily `book` and the Plus weekly
+# `weeklyBook`, each with salt, reporter, attestation and rotationDelay. Their reporters are filled together at launch
+# (one Safe batch opens both), so a file with one filled and one empty is refused: one book never opens alone. On every
+# chain a book's rotationDelay is whole seconds within ReceiptBoard's 1 to 30 day range (else the Safe call reverts).
+if [ "$CHAIN" = "99901" ]; then
+  for k in book weeklyBook; do
+    [ "$("$JQ" --arg k "$k" 'has($k)' "$L")" = "true" ] || die "listings/$CHAIN.json has no $k stanza (salt, reporter, attestation, rotationDelay; reporter and attestation empty until launch)"
+  done
+  e1=0; e2=0
+  [ -n "$(jget "$L" .book.reporter)" ] || e1=1
+  [ -n "$(jget "$L" .weeklyBook.reporter)" ] || e2=1
+  [ "$e1" = "$e2" ] || die "listings/$CHAIN.json: fill book.reporter and weeklyBook.reporter together (one is empty), so the Safe batch opens both books"
+fi
+for k in book weeklyBook; do
+  [ "$("$JQ" --arg k "$k" 'has($k)' "$L")" = "true" ] || continue
+  [ -n "$(jget "$L" ".$k.salt")" ] || die "listings/$CHAIN.json: $k.salt is empty"
+  r="$(jget "$L" ".$k.rotationDelay")"
+  case "$r" in ''|*[!0-9]*) die "listings/$CHAIN.json: $k.rotationDelay is not a whole number of seconds" ;; esac
+  [ "$r" -ge 86400 ] && [ "$r" -le 2592000 ] || die "listings/$CHAIN.json: $k.rotationDelay $r is outside ReceiptBoard's 86400 to 2592000 s"
+done
 [ -f "$DEPLOY_DIR/$CHAIN.json" ] || die "no deployments/$CHAIN.json: run deploy.sh first"
 REG="$(deployed_addr "$CHAIN" AgentRegistry)"
 BOARD="$(deployed_addr "$CHAIN" ReceiptBoard)"
