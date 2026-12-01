@@ -31,10 +31,16 @@ Nothing is deployed to mainnet. These steps are what the owner scripts do; run t
    `app/scripts/deploy/out/<chainId>/queue-batch.json` (also `queue-calls.txt`, one call per line). It sends nothing; the
    Safe signers sign and execute the batch. The batch holds only `queueAsset`, `queueAdapter`, `queueVenue` and `openBook`
    calls. A listed asset whose on-chain config differs from the file is
-   reported, not re-queued.
-6. Apply listings. After the delay, `/bin/bash app/scripts/deploy/apply-listings.sh <chainId> <rpcUrl>` applies every queued
-   item whose eta has passed (the apply calls are permissionless) and prints the UTC eta of any that must still wait.
-   It is armed the same way as step 3.
+   reported, not re-queued. On 99901 the listings file names both receipt books (`book`, the daily one, and
+   `weeklyBook`); their reporters are filled together at launch, and a file with one filled and one empty is refused.
+   For launch, `/bin/bash app/scripts/deploy/launch-batch.sh <chainId> <rpcUrl>` runs queue-listings.sh and
+   queue-plans.sh (queuePlan for each plan in the config) and joins both into ONE batch,
+   `app/scripts/deploy/out/<chainId>/launch-batch.json` (and `launch-calls.txt`), so the Safe signs once.
+6. Apply listings and plans. After the delay, `/bin/bash app/scripts/deploy/apply-listings.sh <chainId> <rpcUrl>` applies every queued
+   item whose eta has passed (the apply calls are permissionless) and prints the UTC eta of any that must still wait;
+   then `/bin/bash app/scripts/timelock/apply.sh <chainId> <rpcUrl> plan <ID>` for each plan.
+   They are armed the same way as step 3, and stop before the prompt when nothing is due. An armed deploy.sh re-run
+   with nothing left to deploy also asks no chain id and uses no signer (it ends "nothing sent").
 
 Checks that run in the test suite: `app/scripts/deploy/test/` (owners are the Safe, unarmed is a dry run, a re-run skips,
 the batch holds only queue calls, apply waits for the eta, the wallet doctor). Local public CI steps: `bash .github/scripts/ci-local.sh`.

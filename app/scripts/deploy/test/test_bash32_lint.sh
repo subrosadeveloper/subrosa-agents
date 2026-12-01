@@ -3,7 +3,7 @@
 # runs under /bin/bash (asserted 3.2), uses absolute tool paths, and mkdir -p's its outputs.
 . "$(cd "$(dirname "$0")" && pwd -P)/helpers.sh"
 case "$(/bin/bash --version | head -1)" in *"version 3.2."*) ok "/bin/bash is 3.2" ;; *) fail "/bin/bash is not 3.2" ;; esac
-FILES="$D_DIR/lib.sh $D_DIR/phala-deploy.sh $D_DIR/doctor.sh $D_DIR/deploy.sh $D_DIR/check-deploy.sh $D_DIR/queue-listings.sh $D_DIR/apply-listings.sh $(ls "$T_DIR"/*.sh)"
+FILES="$D_DIR/lib.sh $D_DIR/phala-deploy.sh $D_DIR/doctor.sh $D_DIR/deploy.sh $D_DIR/check-deploy.sh $D_DIR/queue-listings.sh $D_DIR/apply-listings.sh $D_DIR/queue-plans.sh $D_DIR/launch-batch.sh $(ls "$T_DIR"/*.sh)"
 for f in $FILES; do
   b="$(basename "$f")"
   [ "$b" = "test_bash32_lint.sh" ] && continue
@@ -13,7 +13,7 @@ for f in $FILES; do
   /bin/bash -n "$f" || fail "$b does not parse under /bin/bash"
 done
 ok "no mapfile/declare -A/negative index/array expansion/|& in $(echo $FILES | wc -w | tr -d ' ') files"
-for s in deploy.sh check-deploy.sh queue-listings.sh apply-listings.sh; do
+for s in deploy.sh check-deploy.sh queue-listings.sh apply-listings.sh launch-batch.sh; do
   head -1 "$D_DIR/$s" | grep -q '^#!/bin/bash$' || fail "$s shebang"
   grep -q '^set -eu' "$D_DIR/$s" || fail "$s lacks set -eu"
   o="$(/bin/bash "$D_DIR/$s" 2>&1 || true)"
@@ -24,6 +24,7 @@ grep -q 'CAST="$HOME/.foundry/bin/cast"' "$D_DIR/lib.sh" && grep -q 'FORGE="$HOM
 ok "each script runs under /bin/bash and uses ~/.foundry/bin paths"
 grep -q 'mkdir -p "$STAGE_DIR" "$LOG_DIR" "$DEPLOY_DIR"' "$D_DIR/deploy.sh" || fail "deploy.sh mkdir -p"
 grep -q 'mkdir -p "$OUTD"' "$D_DIR/queue-listings.sh" || fail "queue-listings.sh mkdir -p"
+grep -q 'mkdir -p "$OUTD"' "$D_DIR/launch-batch.sh" || fail "launch-batch.sh mkdir -p"
 grep -q 'mkdir -p "$STAGE_DIR" "$LOG_DIR"' "$D_DIR/apply-listings.sh" || fail "apply-listings.sh mkdir -p"
 ok "outputs created with mkdir -p"
 pass
