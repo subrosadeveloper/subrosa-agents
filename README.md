@@ -194,6 +194,8 @@ validates its slice with zod at startup and refuses to start on a bad value, and
 | `STATEMENTS_DEPLOYMENTS_DIR` | `app/deployments` | Where the deployment record is read |
 | `STATEMENTS_API_URL` | - | Public URL printed in statements |
 | `STATEMENTS_CORS_ORIGINS` | - | Comma list of allowed browser origins |
+| `STATEMENTS_WEEKLY_BOOK_ID` | - | Plus weekly attestation book (bytes32, its own book); unset = weekly off |
+| `STATEMENTS_WEEKLY_BOOK_OPENED` | - | UTC day the weekly book opened, YYYY-MM-DD (set with the book id) |
 | `BOT_TOKEN` | - | Telegram bot token |
 | `BOT_WEB_ORIGIN` | - | https origin of the web app. Required |
 | `BOT_GUIDE_URL` | - | https guide link. Required |
