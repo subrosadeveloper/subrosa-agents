@@ -27,7 +27,7 @@ The 9.5 to 9.7 move is a method change, not a code change: the v2 rubric scores 
 | Service | Live check (read-only, 2026-12-01T13:32Z) | Linkage |
 |---|---|---|
 | Site subrosa-agents.com | 200; `/contracts` says "not deployed to Elysium yet" | not re-checked by sha in this run |
-| MCP mcp.subrosa-agents.com/mcp | `/health` 200 `{"ok":true}`; `tools/list` 9 tools; `sbr_version` sha `5eee443`, chain 99901, keyless | runs `5eee443`; `git diff 5eee443 762ebac -- app/src/mcp sdk` is empty, so the live MCP code equals the audited code |
+| MCP mcp.subrosa-agents.com/mcp | `/health` 200 `{"ok":true}`; `tools/list` 11 tools (corrected 2026-12-02 by the step 9 check); `sbr_version` sha `5eee443`, chain 99901, keyless | runs `5eee443`; `git diff 5eee443 762ebac -- app/src/mcp sdk` is empty, so the live MCP code equals the audited code |
 | API api.subrosa-agents.com | `/v1/epochs/latest` 502 (statements service not running, by design until mainnet); `/v1/weekly/epochs/latest` 404 from Caddy (AV2-L1) | no build sha reachable |
 
 Bytecode linkage, Sourcify and role reads: not applicable (nothing deployed).
