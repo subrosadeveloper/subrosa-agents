@@ -233,6 +233,24 @@ export function runway(wallets: WalletLine[], readings: Reading[], nowS: number,
 }
 
 // ───────────── rendering ─────────────
+const ZONE_ABBR: Record<string, string> = { "Europe/Moscow": "MSK" };
+function inZone(d: Date, tz: string) {
+  const p = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone: tz, weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", hour12: false, timeZoneName: "short" })
+    .formatToParts(d).map((x) => [x.type, x.value]));
+  const h = Number(p.hour) % 24;
+  return { day: `${p.weekday} ${p.month} ${p.day}`, h, m: p.minute, name: ZONE_ABBR[tz] ?? p.timeZoneName };
+}
+
+/**
+ * A time for the team: UTC first, then the team's zone and the owner's, DST from the platform's tz data
+ * (crypto-launch-day#1). Same text as release.py zones(): "15:00 UTC Tue Dec 1 (18:00 MSK, 10:00 AM EST Tue Dec 1)".
+ */
+export function zones(iso: string | Date, teamTz = "Europe/Moscow", ownerTz = "America/New_York"): string {
+  const d = typeof iso === "string" ? new Date(iso) : iso;
+  const u = inZone(d, "UTC"), t = inZone(d, teamTz), o = inZone(d, ownerTz);
+  const hh = (x: number) => String(x).padStart(2, "0");
+  return `${hh(u.h)}:${u.m} UTC ${u.day} (${hh(t.h)}:${t.m} ${t.name}, ${o.h % 12 || 12}:${o.m} ${o.h < 12 ? "AM" : "PM"} ${o.name} ${o.day})`;
+}
 export interface LaunchReport {
   title: string; window: string; now: string; chain: string; leftOut: string; six: string[];
   users: number | Missing; vaultsOpened: number | Missing; agentsApproved: number | Missing;

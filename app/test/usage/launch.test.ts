@@ -9,7 +9,7 @@ import path from "node:path";
 import { encodeAbiParameters, encodeEventTopics, parseAbi, type Address, type Hex } from "viem";
 import {
   countFlows, countMcp, parseDeployRecord, parseFundingMap, parseReadings, parseWallets, readFlows, renderMarkdown,
-  renderTelegram, runway, TELEGRAM_MAX, dayText, whoIsTeam, type LaunchReport, type WalletRunway,
+  renderTelegram, runway, TELEGRAM_MAX, dayText, zones, whoIsTeam, type LaunchReport, type WalletRunway,
 } from "../../src/usage/launch";
 import { saveDrafts } from "../../src/usage/drafts";
 import { main, run } from "../../src/usage/main";
@@ -217,6 +217,17 @@ const sample = (): LaunchReport => ({
   notes: ["NOTE: a note."],
 });
 
+describe("zones: every time in UTC, the team's zone and the owner's (crypto-launch-day#1), the same text as release.py", () => {
+  test("winter (EST), summer (EDT, DST checked) and a time that is the day before in New York", () => {
+    expect(zones("2026-12-01T15:00:00Z")).toBe("15:00 UTC Tue Dec 1 (18:00 MSK, 10:00 AM EST Tue Dec 1)");
+    expect(zones("2026-07-01T15:00:00Z")).toBe("15:00 UTC Wed Jul 1 (18:00 MSK, 11:00 AM EDT Wed Jul 1)");
+    expect(zones("2026-12-02T03:30:00Z")).toBe("03:30 UTC Wed Dec 2 (06:30 MSK, 10:30 PM EST Tue Dec 1)");
+    // US DST ends 2026-11-01 at 2 AM EDT (06:00 UTC): 1:30 AM happens twice, once on each side
+    expect(zones("2026-11-01T05:30:00Z")).toBe("05:30 UTC Sun Nov 1 (08:30 MSK, 1:30 AM EDT Sun Nov 1)");
+    expect(zones("2026-11-01T06:30:00Z")).toBe("06:30 UTC Sun Nov 1 (09:30 MSK, 1:30 AM EST Sun Nov 1)");
+  });
+});
+
 describe("renderMarkdown and renderTelegram", () => {
   test("markdown names every source, says unknowns with the reason and flags a low wallet", () => {
     const md = renderMarkdown(sample());
@@ -266,6 +277,7 @@ describe("main: the launch report end to end on the mock chain", () => {
     const mdText = fs.readFileSync(md, "utf8"), tgText = fs.readFileSync(tg, "utf8");
     expect(mdText).toContain("Outside users (on chain, not team-funded): 1");
     expect(mdText).toContain("2 team wallets, 0 team chats, 2 team-funded wallets");
+    expect(mdText).toMatch(/read \d{2}:\d{2} UTC \w{3} \w{3} \d{1,2} \(\d{2}:\d{2} MSK, \d{1,2}:\d{2} [AP]M E[SD]T /);
     expect(mdText).toContain("| relayer |");
     expect(tgText.length).toBeLessThanOrEqual(TELEGRAM_MAX);
     expect(tgText).toContain("Withdrawals: 2");

@@ -12,6 +12,7 @@
 //                       hours between the two readings a burn rate needs (1), days under which a wallet is LOW (10)
 // Launch-day flags (src/usage/launch.ts): --deployments FILE (the deploy record: factory, registry, router, first block),
 //   --funding-map FILE (team sends, "<from> <to> [note]"), --mcp-log FILE..., --wallets FILE (bot wallets for gas runway),
+//   USAGE_TEAM_TZ / USAGE_OWNER_TZ set the drafts' second and third zones (Europe/Moscow, America/New_York).
 //   --readings FILE, --md FILE and --telegram FILE (drafts; src/bin/usage.ts saves them through drafts.ts; nothing is sent).
 import fs from "node:fs";
 import os from "node:os";
@@ -22,7 +23,7 @@ import { createPublicClient, http, parseAbiItem, type Address } from "viem";
 import { ELYSIUM_CHAIN_ID } from "../../../sdk/src/vault";
 import {
   countFlows, countMcp, depositLine, mcpLine, parseDeployRecord, parseFundingMap, parseReadings, parseWallets, readFlows, renderMarkdown,
-  renderTelegram, runway, runwayLine, siteLine, whoIsTeam, withdrawLine, type FlowCounts, type FundingMap, type LaunchReport, type McpCounts, type WalletRunway,
+  renderTelegram, runway, runwayLine, siteLine, whoIsTeam, withdrawLine, zones, type FlowCounts, type FundingMap, type LaunchReport, type McpCounts, type WalletRunway,
 } from "./launch";
 import { countAccess, countChain, countDb, countRelayer, isMissing, parseList, sixLines, type ChainLogs, type Exclusions, type Missing, type Report } from "./report";
 
@@ -199,7 +200,8 @@ export async function run(argv: string[], env: Record<string, string | undefined
   if (o.md || o.telegram) {
     const c = r.chain;
     const rep: LaunchReport = {
-      title: "Subrosa usage", window: o.since ? `since ${o.since}` : "whole record", now, chain: chainName, leftOut: `${leftOut}, ${who.teamFunded.length} team-funded wallets`, six,
+      title: "Subrosa usage", window: o.since ? `since ${zones(o.since, env.USAGE_TEAM_TZ, env.USAGE_OWNER_TZ)}` : "whole record",
+      now: zones(new Date(), env.USAGE_TEAM_TZ, env.USAGE_OWNER_TZ), chain: chainName, leftOut: `${leftOut}, ${who.teamFunded.length} team-funded wallets`, six,
       users: isMissing(c) ? c : c.owners, vaultsOpened: isMissing(c) ? c : c.vaults, agentsApproved: isMissing(c) ? c : c.agentsSet,
       flows, mcp, site, runway: gas, notes: [...notes],
     };
