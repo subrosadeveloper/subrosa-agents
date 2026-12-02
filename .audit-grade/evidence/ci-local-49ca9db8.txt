@@ -1,0 +1,45 @@
+ci-local (.github/scripts/ci-local.sh, every ci.yml step) on a clean clone of private main 49ca9db8, 2026-12-02
+ok    forge
+ok    forge-deep
+ok    sdk-install
+ok    app-install
+ok    sdk-test
+ok    sdk-tsc
+ok    forge-build
+ok    storage-layout
+ok    contract-sizes
+ok    armed-guard
+ok    phala-deploy
+ok    app-test
+ok    app-admission
+ok    app-tsc
+ok    mcp-test
+ok    web-install
+ok    web-build
+ok    web-vitest
+ok    site-deps
+ok    site-build
+ok    site-test
+ok    slither-exceptions
+ok    slither
+ok    semgrep
+ok    vercel-json
+ok    sync-test
+ok    token-ca-test
+ok    token-ca-team
+ok    service-names
+ok    api-caddy
+ok    api-caddy-render
+ok    edge-secret
+ok    uptime-test
+ok    deploy-git
+ok    release-test
+ok    release-wrap
+ok    invariants-rows
+ok    monitor-test
+ok    hygiene
+ok    readme-deployments
+ok    gitleaks
+forge: Ran 28 test suites in 1.61s (6.09s CPU time): 193 tests passed, 0 failed, 4 skipped (197 total tests)
+app-test:  958 pass  0 fail 
+ci-local: all steps passed

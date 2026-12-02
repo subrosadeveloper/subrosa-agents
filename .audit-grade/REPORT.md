@@ -1,5 +1,10 @@
 # Subrosa audit at `762ebac` (audit skill v2, mode full)
 
+> Latest rescore: `49ca9db8` (2026-12-02), security **9.8** (weighted 9.800, no cap), legitimacy **45** Semi-LARP
+> (pre-launch). GATE2-M1 (Medium, found on `6f325af6`) is fixed in `49ca9db8`; DRV-L2, AV2-L1 and AV2-L2 are fixed.
+> Arithmetic in `history.tsv`, ledger in `findings.tsv`, fork run in `evidence/fork-run-49ca9db8.md`. This full report
+> below is unchanged.
+
 2026-12-01 · private dev repo `762ebac` (`main`), public copy `acc6b48` (the sync of `762ebac`, Verified) · Elysium chain 99901, read-only at block 14570847 (2026-12-01T13:32Z) · mode: **full** (first run of the v2 method; the last grade, 9.5 on `5eee443`, used the v1 method) · grader of record: this run.
 
 ## Scores
