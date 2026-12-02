@@ -147,6 +147,17 @@ class TeamCommands(unittest.TestCase):
         with open(os.path.join(TCA, "settings.example.json")) as f:
             self.assertEqual(json.load(f)["releaseArmedFlag"], R.REAL_FLAG)
 
+    def test_token_steps_armed_flag_is_the_runner_flag(self):
+        # /token picks the owner-fix path only when the runner is armed; the flag must be the runner's own
+        # (it was ALLOW_REAL_DEPLOY, a file nothing creates, so an armed runner took the short path)
+        R = load_module("release_for_allow", os.path.join(BACKEND, "app/scripts/release/release.py"))
+        with open(os.path.join(TCA, "token_ca.py")) as f:
+            src = f.read()
+        self.assertIn(f'S("allowFile", "{R.REAL_FLAG}")', src)
+        self.assertNotIn("ALLOW_REAL_DEPLOY", src)
+        with open(os.path.join(TCA, "settings.example.json")) as f:
+            self.assertEqual(json.load(f)["allowFile"], R.REAL_FLAG)
+
     def test_ignored(self):
         self.runner(["pending"])
         cases = [dict(text="/status", chat=-100999), dict(text="/status", ctype="private", chat=MEMBER),

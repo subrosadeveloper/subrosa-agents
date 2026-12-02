@@ -808,7 +808,7 @@ class Pipeline:
             if self.bot.token and str(r.get("chat_id")) == self.bot.chat:
                 self.bot.say(f"Not accepted on the second check: {why}. Nothing was changed.", reply_to=mid)
             return 1
-        armed = os.path.exists(S("allowFile", "/etc/subrosa-release/ALLOW_REAL_DEPLOY")) and os.access(wrapper_path("subrosa-publish-fix"), os.X_OK)
+        armed = os.path.exists(S("allowFile", "/etc/subrosa-release/ALLOW_REAL_RELEASE")) and os.access(wrapper_path("subrosa-publish-fix"), os.X_OK)
         self.st = {"address": r["address"], "chainId": S("chainId"), "acceptedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                    "request": r, "mode": "armed" if armed else "unarmed", "done": []}
         self.save()
