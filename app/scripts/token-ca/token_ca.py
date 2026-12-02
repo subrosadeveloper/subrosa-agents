@@ -9,6 +9,11 @@ Two halves, two users (privilege separation):
                         admin of the group (getChatAdministrators, read live). Everyone else, other chats, DMs and bots
                         are ignored silently. Runs the read-only chain checks, replies with the plain reason on a
                         failure, and on a pass writes ONE request to its spool file.
+                        The same listener (Telegram allows one getUpdates consumer per token) answers anyone in the team
+                        group: /help, /status (the release runner running, paused or not armed, released N of M, next,
+                        held) and /roadmap (the roadmap link and the next 3 updates in UTC, Moscow and New York). It
+                        reads the runner's own files read-only (settings releaseHomeDir, releaseArmedFlag) and sets the
+                        bot's command menu for the team group (setMyCommands) when it starts.
   token_ca.py run       the PIPELINE (root, subrosa-token-ca.service, started by subrosa-token-ca.path when the spool
                         file appears, through /usr/local/sbin/subrosa-token-ca). Treats the spool as untrusted: checks
                         the chat, the sender (admins read again), the address and every chain check itself, records the
@@ -172,7 +177,7 @@ def save(path, obj, mode=0o644):
 # ---------------------------------------------------------------- Telegram
 class Bot:
     def __init__(self, token, chat):
-        self.token, self.chat = token, str(chat)
+        self.token, self.chat, self.username = token, str(chat), None
 
     def call(self, method, fields, timeout=30):
         """One Bot API call: the URL with the token goes to curl in a config on stdin; fields as --form-string."""
@@ -311,6 +316,160 @@ def facts_line():
     return f"contract on {S('chainName', 'Elysium')} {S('chainId')}, symbol {S('symbol')}, {S('decimals')} decimals, supply {human_supply()}"
 
 
+# ---------------------------------------------------------------- team commands (same listener, same getUpdates)
+# crypto-telegram-ops "Team bot with commands": anyone in the team group may ask /help, /status and /roadmap (only
+# /token is admins only). Telegram allows ONE getUpdates consumer per bot token, so this listener answers them too.
+# Read-only: the release runner's own files (release.py STATE_DIR: schedule.json, state.json, PAUSE) and its armed flag.
+# Every time is UTC first, then the team's zone and the owner's (the same format as the runner's posts). The logs keep
+# the message id and one word, never the text.
+TEAM_RE = re.compile(r"^\s*/(help|status|roadmap)(?:@([A-Za-z0-9_]{1,64}))?(?:\s.*)?$", re.S)
+TEAM_LIMIT, TEAM_WINDOW = 5, 60  # answers per person per minute; more are ignored silently
+TEAM_COMMANDS = [("help", "what this bot answers"), ("status", "is the release runner running, paused or not armed"),
+                 ("roadmap", "the roadmap link and the next 3 updates"), ("token", "admins only, launch day: the token address")]
+_asked = {}
+
+
+def _now():
+    return time.time()
+
+
+def parse_iso(t):
+    import calendar
+    return calendar.timegm(time.strptime(t, "%Y-%m-%dT%H:%M:%SZ"))
+
+
+def zones(t):
+    """'15:00 UTC Tue Dec 1 (18:00 MSK, 10:00 AM EST Tue Dec 1)', the same text as release.py zones()."""
+    import datetime as dt
+    from zoneinfo import ZoneInfo
+    u = dt.datetime.fromtimestamp(parse_iso(t) if isinstance(t, str) else t, dt.timezone.utc)
+    team = u.astimezone(ZoneInfo(S("teamTz", "Europe/Moscow")))
+    own = u.astimezone(ZoneInfo(S("ownerTz", "America/New_York")))
+
+    def day(x):
+        return f"{x:%a %b} {x.day}"
+    return (f"{u:%H:%M} UTC {day(u)} ({team:%H:%M} {team.tzname()}, "
+            f"{own.hour % 12 or 12}:{own:%M %p} {own.tzname()} {day(own)})")
+
+
+def runner_view():
+    """What the team may know about the release runner, from its own files. Never raises."""
+    home = S("releaseHomeDir", "/var/lib/subrosa-release/state")
+    v = {"armed": os.path.exists(S("releaseArmedFlag", "/etc/subrosa-release/ALLOW_REAL_RELEASE")), "paused": None, "slots": None}
+    try:
+        with open(os.path.join(home, "PAUSE")) as f:
+            why = f.read().strip()
+        m = re.match(r"^paused by hand at \S+:\s*(.*)$", why)
+        why = (m.group(1) if m else why) or "no reason given"
+        v["paused"] = re.sub(r"[^A-Za-z0-9 .,:_/()-]", "", why)[:150].rstrip(". ")
+    except OSError:
+        pass
+    sched, st = load(os.path.join(home, "schedule.json")), load(os.path.join(home, "state.json"))
+    try:
+        v["slots"] = [{"n": int(u["slot"]), "title": re.sub(r"\s+", " ", str(u.get("title") or ""))[:100], "at": u["at"],
+                       "status": str((st.get("slots") or {}).get(str(u["slot"]), {}).get("status") or "pending")}
+                      for u in sched["slots"]]
+    except (TypeError, KeyError, ValueError, AttributeError):
+        v["slots"] = None
+    return v
+
+
+def update_label(u):
+    return f"Update {u['n']}" + (f", {u['title']}" if u["title"] else "")
+
+
+def mode_line(v):
+    if v["paused"]:
+        return f"Paused: {v['paused']}. No update goes out until it is resumed."
+    if not v["armed"]:
+        return "Not armed yet: no update goes out until the lead arms the runner."
+    return "Running: updates go out on their own at their times."
+
+
+def team_help():
+    return ("Commands for everyone in this group:\n/status: is the release runner running, paused or not armed, how many "
+            "updates are out and what comes next\n/roadmap: the roadmap link and the next 3 updates, times in UTC, "
+            "Moscow and New York\n/help: this list\nGroup admins only, on launch day: /token followed by the token's "
+            "contract address.")
+
+
+def team_status():
+    v = runner_view()
+    out = [mode_line(v)]
+    sl = v["slots"]
+    if sl is None:
+        out.append("I cannot read the release runner's schedule on this server right now, so I cannot say what is out "
+                   "or next. The lead can check it with subrosa-release-status.")
+        return "\n".join(out)
+    by = lambda s: [u for u in sl if u["status"] == s]  # noqa: E731
+    out.append(f"Released {len(by('released'))} of {len(sl)}.")
+    for u in by("in_progress"):
+        out.append(f"Going out now: {update_label(u)}.")
+    nxt = next(iter(by("pending")), None)
+    if nxt:
+        late = parse_iso(nxt["at"]) <= _now()
+        out.append(f"Next: {update_label(nxt)}, " + (f"due since {zones(nxt['at'])}." if late else f"at {zones(nxt['at'])}."))
+    else:
+        out.append("Next: no update is waiting.")
+    held = by("held")
+    out.append(("Held: " + "; ".join(update_label(u) for u in held) + ". A held update is not released; the others continue.")
+               if held else "Held: none.")
+    rb = [u for u in sl if u["status"] in ("rolled_back", "rollback_failed")]
+    if rb:
+        out.append("Rolled back: " + "; ".join(update_label(u) for u in rb) + ". The lead is on it.")
+    return "\n".join(out)
+
+
+def team_roadmap():
+    v = runner_view()
+    out = ["Roadmap: " + S("roadmapUrl", "https://subrosa-agents.com/roadmap/")]
+    if v["slots"] is None:
+        out.append("I cannot read the update times on this server right now.")
+        return "\n".join(out)
+    nxt = [u for u in v["slots"] if u["status"] == "pending"][:3]
+    if nxt:
+        out.append("Next updates:")
+        out += [f"{update_label(u)}: {zones(u['at'])}" for u in nxt]
+    else:
+        out.append("No more updates are waiting right now.")
+    if v["paused"]:
+        out.append("Updates are paused right now, so these times can move.")
+    elif not v["armed"]:
+        out.append("The runner is not armed yet, so these are the planned times; nothing goes out until the lead arms it.")
+    return "\n".join(out)
+
+
+def team_command(bot, text):
+    """The command name when this text is a team command for this bot, else None."""
+    m = TEAM_RE.match(text)
+    if not m:
+        return None
+    if m.group(2) and (not getattr(bot, "username", None) or m.group(2).lower() != bot.username.lower()):
+        return None  # addressed to another bot (or this bot's name is unknown)
+    return m.group(1)
+
+
+def team_allowed(uid):
+    now, seen = _now(), [t for t in _asked.get(uid, []) if _now() - t < TEAM_WINDOW]
+    if len(seen) >= TEAM_LIMIT:
+        _asked[uid] = seen
+        return False
+    _asked[uid] = seen + [now]
+    return True
+
+
+def team_setup(bot):
+    """At listener start: learn this bot's username (getMe) and set its command menu in the team group only."""
+    d = bot.call("getMe", {})
+    bot.username = (d.get("result") or {}).get("username") if d.get("ok") else None
+    if not bot.username:
+        log(f"getMe failed: {str(d.get('description', ''))[:120]}; only bare commands are answered")
+    d = bot.call("setMyCommands", {"commands": json.dumps([{"command": c, "description": t} for c, t in TEAM_COMMANDS]),
+                                   "scope": json.dumps({"type": "chat", "chat_id": int(bot.chat)})})
+    if not d.get("ok"):
+        log(f"setMyCommands failed: {str(d.get('description', ''))[:120]}")
+
+
 # ---------------------------------------------------------------- the listener (unprivileged)
 def accepted_address():
     st = load(os.path.join(C["home"], "state.json"), {}) or {}
@@ -318,11 +477,18 @@ def accepted_address():
 
 
 def listener_handle(bot, msg, started):
-    """One message. Returns a short word for the tests: ignored | asked | refused | failed | spooled."""
+    """One message. Returns a short word for the tests: ignored | answered | asked | refused | failed | spooled."""
     chat = msg.get("chat") or {}
     if str(chat.get("id")) != bot.chat or chat.get("type") not in ("group", "supergroup"):
         return "ignored"
     text = msg.get("text") if isinstance(msg.get("text"), str) else ""
+    cmd = team_command(bot, text)
+    if cmd:
+        frm = msg.get("from") or {}
+        if int(msg.get("date", 0) or 0) < started - 600 or frm.get("is_bot") or not team_allowed(frm.get("id")):
+            return "ignored"
+        bot.say({"help": team_help, "status": team_status, "roadmap": team_roadmap}[cmd](), reply_to=msg.get("message_id"))
+        return "answered"
     m = CMD_RE.match(text)
     if not m and not ASK_RE.match(text):
         return "ignored"
@@ -365,7 +531,8 @@ def cmd_listen(once=False):
     bot = Bot(env["TELEGRAM_BOT_TOKEN"], env["TELEGRAM_CHAT_ID"])
     started = int(time.time())
     st = load(C["listen_state"], {}) or {}
-    log("listening (team group only)")
+    team_setup(bot)
+    log("listening (team group only): /token for admins, /help /status /roadmap for everyone")
     while True:
         poll = 0 if once else 50
         d = bot.call("getUpdates", {"offset": st.get("offset", 0), "timeout": poll, "allowed_updates": '["message"]'}, timeout=poll + 20)

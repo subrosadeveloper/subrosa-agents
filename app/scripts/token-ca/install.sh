@@ -35,6 +35,16 @@ case "${1:-}" in
     TL_SETTINGS="$SETTINGS" python3 -I "$LIBD/token_ca.py" check-settings || true
     echo "listener: $("$SYSTEMCTL" is-active subrosa-token-listen.service 2>/dev/null || true); path unit: $("$SYSTEMCTL" is-active subrosa-token-ca.path 2>/dev/null || true)"
     "$SBIN/subrosa-token-ca" status || true
+    # /status and /roadmap read the runner's state dir as the listener user; say whether it can (no change is made)
+    rh="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("releaseHomeDir") or "")' "$SETTINGS" 2>/dev/null || true)"
+    rh="${rh:-/var/lib/subrosa-release/state}"
+    if [[ -z "$ROOT" ]] && command -v runuser >/dev/null 2>&1; then
+      if runuser -u "$BOTU" -- test -r "$rh/schedule.json" 2>/dev/null; then
+        echo "team commands: the listener can read $rh (/status and /roadmap answer with the runner's schedule)"
+      else
+        echo "team commands: the listener CANNOT read $rh/schedule.json (/status says so); traverse-only grant: setfacl -m u:$BOTU:x $(dirname "$rh")"
+      fi
+    fi
     exit 0 ;;
   --settings) SRC_SETTINGS="${2:?--settings needs a file}" ;;
   "") ;;

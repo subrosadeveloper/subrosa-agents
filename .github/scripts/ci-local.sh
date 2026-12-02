@@ -76,6 +76,7 @@ step vercel-json    .         python3 -I .github/scripts/vercel/test_vercel_json
 step sync-test      .         python3 -I .github/scripts/sync/test_sync_public.py
 # the launch-day token bot: fake Bot API, local anvil (chain id 99901) with mock tokens, throwaway repos and key
 step token-ca-test  .         python3 -I app/scripts/token-ca/test/test_token_ca.py
+step token-ca-team  .         python3 -I app/scripts/token-ca/test/test_team_commands.py
 # one name per service: sudoers, subrosa-deploy and subrosa-restart name only unit files in the repo
 step service-names  .         python3 -I app/hosting/test_service_names.py
 step api-caddy      .         python3 -I app/hosting/test_api_caddy.py
