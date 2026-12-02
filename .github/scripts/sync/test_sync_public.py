@@ -56,7 +56,8 @@ class SyncPublicTest(unittest.TestCase):
         self.manifest = os.path.join(self.side, "manifest.json")
         with open(self.manifest, "w") as f:
             json.dump({"exclude": ["docs/**", "**/docs/**", ".audit-grade/**", "**/*RESUME*"],
-                       "aiNamesAllowedIn": ["vendor/llm.ts"], "guardDenylist": "guard.denylist"}, f)
+                       "aiNamesAllowedIn": ["vendor/llm.ts"], "guardDenylist": "guard.denylist",
+                       "forbiddenSkipPaths": ["art/*.svg"]}, f)
         self.state = os.path.join(self.side, "state.json")
         run(["git", "init", "-q", "-b", "main", self.priv], env=self.base_env)
         run(["git", "config", "commit.gpgsign", "false"], cwd=self.priv, env=self.base_env)
@@ -169,6 +170,23 @@ class SyncPublicTest(unittest.TestCase):
     def test_allowlist_does_not_skip_personal_words(self):
         self.commit({"vendor/llm.ts": "// zorblax\n"}, "add llm")
         self.assert_refused(self.sync(), "file vendor/llm.ts: personal word")
+
+    def test_generated_art_drawing_data_is_skipped_but_its_text_is_not(self):
+        # Lemniscate held a public copy when the word scan matched letters inside generated slot art
+        art = '<svg><path d="M0 0L1 1 zorblax secretcodename"/><polygon points="1,2 quuxhandle"/>' \
+              '<image href="data:image/png;base64,AAzorblax+/="/></svg>\n'
+        self.commit({"art/dots.svg": art}, "add art")
+        self.assertEqual(self.sync("--dry-run").returncode, 0)
+        self.commit({"art/titled.svg": "<svg><title>zorblax</title></svg>\n"}, "add titled art")
+        self.assert_refused(self.sync(), "file art/titled.svg: personal word")
+
+    def test_drawing_data_outside_the_art_paths_is_still_scanned(self):
+        self.commit({"src/icon.svg": '<svg><path d="M0 0 zorblax"/></svg>\n'}, "add icon")
+        self.assert_refused(self.sync(), "file src/icon.svg: personal word")
+
+    def test_home_path_in_art_drawing_data_refused(self):
+        self.commit({"art/p.svg": '<svg><path d="%s"/></svg>\n' % HOME_PATH}, "add p")
+        self.assert_refused(self.sync(), "file art/p.svg: home path")
 
     def test_guard_denylist_word_in_file_refused(self):
         self.commit({"src/f.ts": "// SecretCodeName\n"}, "add f")

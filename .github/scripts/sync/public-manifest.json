@@ -42,5 +42,11 @@
   "site/src/utils/bot-ua.ts": "the landing site's crawler list matches a vendor's public crawler user agent string",
   "app/src/mcp/landing.ts": "the MCP landing page gives copy-paste setup for named AI agent clients (D71); its test checks that text"
  },
+ "forbiddenSkipPaths": [
+  "site/public/assets/*.svg",
+  "site/public/brand/*.svg",
+  "web/public/brand/*.svg"
+ ],
+ "_forbiddenSkipPathsWhy": "generated vector art (halftone, dot grids, chart lines): in these files the word checks skip only the drawing data (SVG d= and points= values, base64 data URIs); titles, text, metadata, path names and the home-path check are still scanned",
  "guardDenylist": ".githooks/public-guard.denylist"
 }

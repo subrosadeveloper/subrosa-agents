@@ -87,6 +87,8 @@ def read_lines(path):
 
 
 CHANGELOG_FILE = "CHANGELOG.md"
+# drawing data inside generated art: SVG path and polygon coordinates, base64 data URIs
+ART_DATA = re.compile(r'(?<![A-Za-z0-9_-])(?:d|points)\s*=\s*(?:"[^"]*"|\'[^\']*\')|data:[A-Za-z0-9.+/-]+;base64,[A-Za-z0-9+/=]+')
 
 
 def load_changelog(path):
@@ -196,6 +198,7 @@ def main():
     manifest = json.load(open(os.path.expanduser(env_.get("SYNC_MANIFEST", os.path.join(HERE, "public-manifest.json")))))
     exclude = manifest.get("exclude", [])
     ai_allowed = manifest.get("aiNamesAllowedIn", [])
+    art_paths = manifest.get("forbiddenSkipPaths", [])
     if not exclude:
         die("the manifest has no exclude list: refusing", 2)
 
@@ -230,10 +233,15 @@ def main():
 
     def hits_in(text, path=None):
         out = []
+        # generated art (manifest "forbiddenSkipPaths"): the word groups skip only the drawing data (SVG d= and
+        # points= values, base64 data URIs), where random letters can form a listed word; the rest of the file,
+        # its path name and the home-path check are scanned in full, so the check is never off
+        art = path is not None and match_glob(path, art_paths)
+        art_text = ART_DATA.sub(" ", text) if art else text
         for label, rx, skip in groups:
             if rx is None or (path is not None and match_glob(path, skip)):
                 continue
-            m = rx.search(text)
+            m = rx.search(text if label == "home path" else art_text)
             if m:
                 out.append(label)
         return out
@@ -315,7 +323,7 @@ def main():
             for h in hits_in(path):
                 problems.append("%s path name %s: %s" % (c[:12], path, h))
             if typ == "blob":
-                ck = (sha, path if any(match_glob(path, s) for _, _, s in groups if s) else "")
+                ck = (sha, path if any(match_glob(path, s) for _, _, s in groups if s) or match_glob(path, art_paths) else "")
                 if ck not in blob_hits:
                     data = blobs.read(sha)
                     res = None
