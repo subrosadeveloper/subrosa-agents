@@ -15,7 +15,7 @@ export default defineConfig({
     { find: /^viem\/accounts$/, replacement: path.resolve(__dirname, "node_modules/viem/_esm/accounts/index.js") },
   ] },
   test: {
-    include: ["test/wiring/**/*.test.ts", "test/wiring/**/*.test.tsx", "test/dashboard/**/*.test.tsx", "test/dashboard/**/*.test.ts"],
+    include: ["test/wiring/**/*.test.ts", "test/wiring/**/*.test.tsx", "test/dashboard/**/*.test.tsx", "test/dashboard/**/*.test.ts", "test/home/**/*.test.tsx"],
     environment: "jsdom", setupFiles: ["./test/setup.ts"], globals: true, css: false, testTimeout: 30_000,
     poolOptions: { forks: { execArgv: nodeWebStorageOff } },
   },
