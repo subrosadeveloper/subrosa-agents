@@ -589,6 +589,17 @@ class Announce(unittest.TestCase):
         self.assertEqual(st["slots"]["1"]["announce"], "done")
         self.assertEqual(st["slots"]["2"]["announce"], "done")
 
+    def test_numbered_poster_fallback_is_logged_never_alerted(self):
+        w = os.path.join(R.CFG["SBIN"], "subrosa-release-announce")
+        with open(w, "w") as f:
+            f.write('#!/bin/sh\ncat > /dev/null\necho "poster set: numbered (no Telegram poster staged)"\necho announced\n')
+        st = {"slots": {"1": {"release": "done", "releaseUrl": "u1"}, "2": {"release": "pending"}, "3": {}}}
+        R.announce_tick(st, self.s)
+        self.assertEqual(st["slots"]["1"]["announce"], "done")
+        self.assertEqual(self.sent, [])  # log only: the post went out
+        log = open(os.path.join(self.d, "log", "release.log")).read()
+        self.assertIn("update-01 used the numbered set", log)
+
     def test_tick_pass_runs_the_announcer_after_releases(self):
         src = open(R.__file__).read()
         self.assertIn("(public_tick, release_tick, announce_tick, enclave_tick)", src)

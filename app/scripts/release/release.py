@@ -1041,6 +1041,7 @@ def release_tick(st, s):
 def announce_tick(st, s):
     """The release announcer: after each GitHub Release, post the square poster with the Release link to the team
     Telegram group, then the wide X poster (root wrapper subrosa-release-announce; the runner never sees the token).
+    The wrapper prefers the unnumbered Telegram set in POSTERS_DIR/telegram/ and says when it used the numbered one.
     In slot order, once per slot; a failure alerts once per cause and is retried first on the next pass."""
     for u in s["slots"]:
         t = st["slots"][str(u["slot"])]
@@ -1056,6 +1057,8 @@ def announce_tick(st, s):
             notify(st, f"TELEGRAM POSTER FAILED for {tag(u)} (the update itself is out; retried every pass): {out.strip()[-200:]}",
                    key="tg-announce")
             return
+        if "poster set: numbered" in out:  # log only: the announcement went out, with the GitHub (numbered) poster
+            say(f"Telegram poster {tag(u)} used the numbered set: no {tag(u)}.png in POSTERS_DIR/telegram yet")
         t["announce"] = "done"
 
 

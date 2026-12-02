@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Root wrapper: post a released update's poster to the team Telegram group (the release announcer). Request JSON on
-stdin: {"tag": "update-NN", "caption": "...", "wide_caption": "..."}. Sends POSTERS_DIR/<tag>.png (square, required)
-with `caption`, then POSTERS_DIR/<tag>-wide.png (the X poster) with `wide_caption` when that file exists. Token and
+stdin: {"tag": "update-NN", "caption": "...", "wide_caption": "..."}. Sends <set>/<tag>.png (square, required) with
+`caption`, then <set>/<tag>-wide.png (the X poster) with `wide_caption` when that file exists. <set> is the Telegram
+set POSTERS_DIR/telegram/ (same art, no update number: Telegram posters carry no number, GitHub Release posters keep
+it) when it holds <tag>.png, else POSTERS_DIR/ itself (the numbered set), and the output says which. Token and
 chat id live in the root-only env file (TG_TOKEN, TG_CHAT); the runner never sees them. POSTERS_DIR belongs to the
 release user, so a poster is opened without following a link, must be a plain file and real PNG bytes: a planted link
 can never send a root-only file to the group. Exit 0 only when Telegram answered ok for every photo, or on a dry run (no TG_TOKEN saved yet). No arguments."""
@@ -30,10 +32,23 @@ if not re.fullmatch(r"(update|bonus)-\d\d|fix-\d{4}-\d\d-\d\d-[a-z0-9-]{1,40}", 
     sys.exit("refused: bad tag")
 
 
-def png(name, required):
-    p = os.path.join(posters, name)
+def tg_dir():
+    """POSTERS_DIR/telegram opened as a real directory (never through a link: the release user owns POSTERS_DIR), or
+    None when there is no Telegram set."""
+    p = os.path.join(posters, "telegram")
     try:
-        fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0))
+        return os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY)
+    except FileNotFoundError:
+        return None
+    except OSError as x:
+        sys.exit(f"refused: {p} is a link or not a folder ({x.strerror})")
+
+
+def png(name, required, dfd=None):
+    p = os.path.join(posters, "telegram", name) if dfd is not None else os.path.join(posters, name)
+    try:
+        flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0)
+        fd = os.open(name, flags, dir_fd=dfd) if dfd is not None else os.open(p, flags)
     except FileNotFoundError:
         if required:
             sys.exit(f"refused: poster {p} missing")
@@ -73,8 +88,15 @@ def send(name, data, caption):
 
 
 tag = q["tag"]
-square = png(f"{tag}.png", True)
-wide = png(f"{tag}-wide.png", False)
+dfd = tg_dir()
+square = png(f"{tag}.png", False, dfd) if dfd is not None else None
+if square is not None:  # the Telegram set: its wide poster too, never a numbered one mixed in
+    wide = png(f"{tag}-wide.png", False, dfd)
+    print("poster set: telegram (no update number)")
+else:
+    square = png(f"{tag}.png", True)
+    wide = png(f"{tag}-wide.png", False)
+    print(f"poster set: numbered (no Telegram poster staged in {os.path.join(posters, 'telegram')})")
 send(f"{tag}.png", square, str(q.get("caption", "")))
 if wide is not None:
     send(f"{tag}-wide.png", wide, str(q.get("wide_caption", "")))

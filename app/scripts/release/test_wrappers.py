@@ -352,6 +352,77 @@ class AnnounceWrapper(unittest.TestCase):
         self.assertNotEqual(p.returncode, 0)
         self.assertIn("sandbox", p.stderr)
 
+    # Telegram set (crypto-telegram-ops: Telegram posters carry no update number; GitHub Release posters keep it)
+    def tg_poster(self, name, data=PNG):
+        os.makedirs(os.path.join(self.posters, "telegram"), exist_ok=True)
+        with open(os.path.join(self.posters, "telegram", name), "wb") as f:
+            f.write(data)
+
+    def test_telegram_set_is_sent_instead_of_the_numbered_one(self):
+        self.poster("update-01.png", PNG + b"numbered-square")
+        self.poster("update-01-wide.png", PNG + b"numbered-wide")
+        self.tg_poster("update-01.png", PNG + b"telegram-square")
+        self.tg_poster("update-01-wide.png", PNG + b"telegram-wide")
+        p = self.run_w()
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("poster set: telegram", p.stdout)
+        self.assertEqual(len(FakeTelegram.photos), 2)
+        self.assertIn(b"telegram-square", FakeTelegram.photos[0][1])
+        self.assertIn(b'filename="update-01.png"', FakeTelegram.photos[0][1])
+        self.assertIn(b"http://127.0.0.1/rel/1", FakeTelegram.photos[0][1])
+        self.assertIn(b"telegram-wide", FakeTelegram.photos[1][1])
+        self.assertFalse(any(b"numbered" in b for _, b in FakeTelegram.photos))
+
+    def test_numbered_set_is_used_and_named_when_no_telegram_poster_is_staged(self):
+        self.poster("update-01.png", PNG + b"numbered-square")
+        self.tg_poster("update-02.png", PNG + b"telegram-other")  # a Telegram set exists, but not for this tag
+        p = self.run_w()
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("poster set: numbered", p.stdout)
+        self.assertEqual(len(FakeTelegram.photos), 1)
+        self.assertIn(b"numbered-square", FakeTelegram.photos[0][1])
+
+    def test_telegram_square_never_gets_a_numbered_wide_mixed_in(self):
+        self.poster("update-01.png", PNG + b"numbered-square")
+        self.poster("update-01-wide.png", PNG + b"numbered-wide")
+        self.tg_poster("update-01.png", PNG + b"telegram-square")
+        p = self.run_w()
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(len(FakeTelegram.photos), 1)
+        self.assertIn(b"telegram-square", FakeTelegram.photos[0][1])
+
+    def test_bonus_tag_uses_the_telegram_set(self):
+        self.poster("bonus-01.png", PNG + b"numbered-square")
+        self.tg_poster("bonus-01.png", PNG + b"telegram-square")
+        p = self.run_w("bonus-01")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn(b"telegram-square", FakeTelegram.photos[0][1])
+
+    def test_linked_telegram_folder_is_refused(self):
+        # the release user owns POSTERS_DIR: a "telegram" link to the root-only folder must never be followed
+        with open(self.conf + "update-01.png", "wb") as f:
+            f.write(PNG + b"root-only-file")
+        self.poster("update-01.png")
+        os.symlink(self.conf.rstrip("/"), os.path.join(self.posters, "telegram"))
+        p = self.run_w()
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("link", p.stderr)
+        self.assertEqual(FakeTelegram.photos, [])
+
+    def test_linked_poster_inside_the_telegram_folder_is_refused(self):
+        self.poster("update-01.png")
+        os.makedirs(os.path.join(self.posters, "telegram"))
+        os.symlink(self.conf + "env", os.path.join(self.posters, "telegram", "update-01.png"))
+        p = self.run_w()
+        self.assertNotEqual(p.returncode, 0)
+        self.assertFalse(any(b"secret" in b for _, b in FakeTelegram.photos))
+
+    def test_non_png_in_the_telegram_folder_is_refused(self):
+        self.poster("update-01.png")
+        self.tg_poster("update-01.png", SECRET.encode())
+        self.assertNotEqual(self.run_w().returncode, 0)
+        self.assertEqual(FakeTelegram.photos, [])
+
     def test_no_bot_token_is_a_dry_run_that_still_checks_the_posters(self):
         # the owner saves the bot token later (set-runner-tokens.sh): until then a dry run, nothing sent, exit 0
         with open(self.conf + "env", "w") as f:

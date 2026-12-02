@@ -67,6 +67,8 @@ git clone -q $PRIV backend
 git clone -q --bare $PUB public-mirror.git
 cp /seed/docs/tech-updates/live-launch/TU*.md notes/
 cp /seed/docs/marketing/posters/updates/update-*.png posters/
+# the Telegram set (no update number) the announcer prefers; GitHub Releases keep the numbered set above
+if [ -d /seed/docs/marketing/posters/updates-telegram ]; then mkdir -p posters/telegram && cp /seed/docs/marketing/posters/updates-telegram/update-*.png posters/telegram/; fi
 cp /seed/docs/sync/public-state.json /seed/docs/sync/public-state.json.map.jsonl /seed/docs/sync/forbidden.txt sync/
 [ -f /seed/docs/sync/scrub.json ] && cp /seed/docs/sync/scrub.json sync/ || true
 EOS
