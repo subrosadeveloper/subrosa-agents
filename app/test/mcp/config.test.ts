@@ -77,3 +77,17 @@ describe("error names", () => {
     for (const n of want) expect(have.has(n) ? n : `missing ${n}`).toBe(n);
   });
 });
+
+// The live server answers tools/list with every tool makeTools builds; the README's count and name list must match it
+// (the smoke plan and hosting runbook said 9 after two prepare tools were added: crypto-agent-mcp section 9).
+describe("README tool count", () => {
+  test("README says the same number of tools as makeTools builds and names each one", async () => {
+    const { makeTools } = await import("../../src/mcp/tools");
+    const names = makeTools({ cfg: loadConfig(BASE) }).map((t) => t.name);
+    const readme = fs.readFileSync(new URL("../../../README.md", import.meta.url), "utf8");
+    const m = readme.match(/^- (\d+) tools \(`sbr_`/m);
+    expect(m).not.toBeNull();
+    expect(Number(m![1])).toBe(names.length);
+    for (const n of names) expect(readme).toContain("`" + n + "`");
+  });
+});
