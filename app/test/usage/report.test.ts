@@ -75,7 +75,7 @@ test("main with no database or RPC says unknown and why; reads gzipped logs; ref
 });
 
 test("the usage module never signs, sends or writes", () => {
-  for (const f of ["report.ts", "main.ts"]) {
+  for (const f of ["report.ts", "main.ts", "launch.ts"]) {
     const src = fs.readFileSync(path.join(import.meta.dir, "../../src/usage", f), "utf8");
     expect(src).not.toMatch(/sendTransaction|writeContract|signTransaction|createWalletClient|privateKey|\binsert\b|\bupdate\b|\bdelete\b|writeFileSync/i);
   }

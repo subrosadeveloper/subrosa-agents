@@ -3,6 +3,10 @@
 # SELECTs in a READ ONLY transaction, log reads, eth_getLogs. Never signs or sends. macOS/Linux bash 3.2.
 #   /bin/bash app/scripts/usage/usage_report.sh [--env-file FILE] [--since ISO_UTC] [--relayer-log FILE]...
 #                                           [--access-log FILE]... [--from-block N]
+#     launch day: [--deployments app/deployments/<chain>.json] [--funding-map FILE] [--mcp-log FILE]...
+#                 [--wallets FILE] [--readings FILE] [--md FILE] [--telegram FILE]
+#   (outside users = vault owners not in the team or the funding map and not paid a listed token by a team wallet;
+#    deposits, withdrawals, MCP calls and gas runway from logged balance reads; the drafts are saved, never sent)
 # Save service logs with time first, e.g.  docker logs --timestamps <relayer container> > relayer.log 2>&1
 # The env file (server-only, never committed) holds USAGE_OWN_IPS, USAGE_TEAM_WALLETS, USAGE_TEAM_CHATS,
 # USAGE_DATABASE_URL, USAGE_RPC_URL, USAGE_CHAIN_ID (99801 or 99901); see app/src/usage/main.ts for the rest.
