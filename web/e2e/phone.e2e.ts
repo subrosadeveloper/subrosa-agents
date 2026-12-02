@@ -39,10 +39,12 @@ test("pick a template and save it", async ({ page }) => {
   await page.getByRole("button", { name: /Save Weekend hedge/ }).click();
   await expect(page.getByRole("status").filter({ hasText: "Saved." })).toBeVisible();
   const post = world.seen.find((s) => s.url.endsWith("/mandate"))!;
-  // D79: the unlocked page names the subscription tag so the enclave can read the plan paid on chain
+  // D79 + GATE2-M1: the unlocked page sends the subscription secret (never the public tag); the enclave computes the
+  // tag and reads the plan paid on chain for it
   const body = JSON.parse(post.body);
-  expect(body.subTag).toMatch(/^0x[0-9a-f]{64}$/);
-  delete body.subTag;
+  expect(body.subSecret).toMatch(/^0x[0-9a-f]{64}$/);
+  expect("subTag" in body).toBe(false);
+  delete body.subSecret;
   expect(body).toEqual({ template: "weekend-hedge", params: { hedgeRatio: 0.5, index: "NDX", venue: "hl-tradexyz" } });
   // the page learned the epoch from one 401 stale_ts and sent the call again; the mandate was posted once after that
   expect(world.seen.filter((s) => s.url.endsWith("/mandate")).length).toBeLessThanOrEqual(2);

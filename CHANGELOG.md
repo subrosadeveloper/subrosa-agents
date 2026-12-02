@@ -5,6 +5,17 @@ Format: a section per milestone, newest first.
 
 ## Unreleased
 
+### Subscription tag is a commitment (GATE2-M1)
+- The subscription tag is public on chain (the router's `Paid` event and `paidUntil`), and the enclave used to accept
+  any tag a master named, so a stranger could use a paying Plus user's plan and fill that user's 3-account set.
+- The device now derives `subSecret = keccak256("subscription-secret/v1" || root)` and pays the router with
+  `tag = keccak256(subSecret)` (`sdk/src/derive.ts` `subscriptionSecret`, `sdk/src/subscription.ts`
+  `subscriptionTagOf`, web and site `session.ts`). The agents and mandate requests carry `subSecret`; the enclave
+  schema computes the tag and drops the secret before any handler, so the plan gate, the sealed tag book, the per-tag
+  account set and the `subtags` volume only ever see a tag the caller can open. A bare `subTag` is refused (400
+  `sub_tag_refused`). The secret is never stored or logged. The weekly statements job still reads the tag from the
+  `subtags` volume. No contract change; nothing was deployed or paid under the old derivation.
+
 ### Region gate restored (D77, replaces D67)
 - The region limits removed under D67 (below) are back, as the spec requires: one closed-region list in
   `sdk/src/geofence.ts` (the venues' own restricted lists plus sanctions, refreshed before launch). An unknown

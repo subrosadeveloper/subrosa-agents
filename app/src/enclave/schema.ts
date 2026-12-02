@@ -6,12 +6,16 @@ import { SENTENCE_MAX_CHARS } from "../mandate/sentence";
 import { MANDATE_KINDS, ParseError, parseMandate, type Mandate, type TemplateId } from "../mandate/parse";
 import type { Network } from "../mandate/markets";
 import { AGENT_VENUES, type AgentVenue } from "./vault";
+import { subscriptionTagOf } from "../../../sdk/src/subscription";
 
 export type Route = "agents" | "agents/active" | "mandate" | "mandate/parse" | "reduce-only" | "tg-link" | "status";
 export const ROUTES: readonly Route[] = ["agents", "agents/active", "mandate", "mandate/parse", "reduce-only", "tg-link", "status"];
 
-/** `subTag`: the user's subscription tag (D79, keccak("subscription/v1" || root), made on the device). A newcomer's is read
- *  for the plan check only; an owner's is sealed for its master. Never posted, never logged. */
+/** `subTag`: the user's subscription tag, computed HERE as keccak256(subSecret) from the `subSecret` the request carries
+ *  (GATE2-M1: the device derives subSecret = keccak256("subscription-secret/v1" || root) and pays the router with this
+ *  tag). The tag is public on chain (Paid event), so a request may never name it: a `subTag` field is refused. The secret
+ *  is dropped here and never reaches a handler, a store or a log. A newcomer's tag is read for the plan check only; an
+ *  owner's is sealed for its master. */
 export interface AgentsBody { venue: AgentVenue; /** No W1 venue takes one; kept so an old field is refused by name. */ accountIndex?: number; subTag?: `0x${string}` }
 export interface ActivateBody { ticket: string; signature: `0x${string}`; reqKey: `0x${string}` }
 export interface MandateBody { template: TemplateId; mandate: Mandate; subTag?: `0x${string}` }
@@ -34,11 +38,12 @@ const ZERO_KEY_RE = /^0x0+$/;
 
 const bad = (error: string): { ok: false; status: 400; error: string } => ({ ok: false, status: 400, error });
 const good = <T>(value: T): Parsed<T> => ({ ok: true, value });
-/** An optional subscription tag: absent = undefined; a 32-byte non-zero hex string (lowercased); anything else = null. */
+/** The subscription tag from an optional `subSecret`: absent = undefined; a 32-byte non-zero hex secret gives
+ *  keccak256(secret) (lowercase); anything else = null. Only the tag leaves this function. */
 function subTagOf(v: unknown): `0x${string}` | undefined | null {
   if (v === undefined) return undefined;
   if (typeof v !== "string" || !KEY_RE.test(v) || ZERO_KEY_RE.test(v)) return null;
-  return v.toLowerCase() as `0x${string}`;
+  return subscriptionTagOf(v.toLowerCase() as `0x${string}`).toLowerCase() as `0x${string}`;
 }
 
 /** Own keys of `o` are a subset of `allowed` (a null-prototype view: "__proto__" and "constructor" are just names). */
@@ -68,13 +73,14 @@ function venueOf(v: unknown, ctx: SchemaCtx): AgentVenue | null {
 function agents(raw: string, ctx: SchemaCtx): Parsed<AgentsBody> {
   const o = objectOf(raw, false);
   if (!o) return bad("bad_body");
-  if (!onlyKeys(o, ["venue", "accountIndex", "subTag"])) return bad("unknown_field");
+  if (!onlyKeys(o, ["venue", "accountIndex", "subSecret", "subTag"])) return bad("unknown_field");
+  if (own(o, "subTag") !== undefined) return bad("sub_tag_refused");
   const venue = venueOf(own(o, "venue"), ctx);
   if (!venue) return bad("bad_venue");
   const ai = own(o, "accountIndex");
   if (ai !== undefined) return bad("bad_account_index");
-  const tag = subTagOf(own(o, "subTag"));
-  if (tag === null) return bad("bad_sub_tag");
+  const tag = subTagOf(own(o, "subSecret"));
+  if (tag === null) return bad("bad_sub_secret");
   return good(tag === undefined ? { venue } : { venue, subTag: tag });
 }
 
@@ -92,11 +98,12 @@ function activate(raw: string): Parsed<ActivateBody> {
 function mandate(raw: string, ctx: SchemaCtx): Parsed<MandateBody> {
   const o = objectOf(raw, false);
   if (!o) return bad("bad_body");
-  if (!onlyKeys(o, ["template", "params", "subTag"])) return bad("unknown_field");
+  if (!onlyKeys(o, ["template", "params", "subSecret", "subTag"])) return bad("unknown_field");
+  if (own(o, "subTag") !== undefined) return bad("sub_tag_refused");
   const template = own(o, "template");
   if (typeof template !== "string" || !(MANDATE_KINDS as readonly string[]).includes(template)) return bad("bad_template");
-  const tag = subTagOf(own(o, "subTag"));
-  if (tag === null) return bad("bad_sub_tag");
+  const tag = subTagOf(own(o, "subSecret"));
+  if (tag === null) return bad("bad_sub_secret");
   try {
     const m = parseMandate(template as TemplateId, own(o, "params"), ctx.nowMs, ctx.network);
     return good(tag === undefined ? { template: template as TemplateId, mandate: m } : { template: template as TemplateId, mandate: m, subTag: tag });

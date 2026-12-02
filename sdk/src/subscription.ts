@@ -2,6 +2,12 @@
 // month (up to 3 strategy accounts, custom mandates). Paid in USDC on Elysium through the SubscriptionRouter (split
 // 80/10/5/5 on chain), from an account other than any strategy master. Plans gate only new accounts and new mandates:
 // closes, revokes and withdrawals never read a plan.
+import { keccak256, type Hex } from "viem";
+
+/** The subscription tag the router is paid with: a commitment to the device-only secret (sdk derive.ts
+ *  subscriptionSecret). The enclave computes it from the secret a request carries and never takes a bare tag. */
+export const subscriptionTagOf = (secret: Hex): Hex => keccak256(secret);
+
 export interface PlanSpec {
   id: number; //            SubscriptionRouter plan id
   name: "Solo" | "Plus";

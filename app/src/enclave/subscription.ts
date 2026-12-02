@@ -120,9 +120,11 @@ export function routerPayments(pub: Pick<PublicClient, "getLogs" | "getTransacti
 }
 
 // ---- the master -> subscription tag half (D79: Plus is read from the on-chain plan payment) ----
-// The tag is keccak("subscription/v1" || root), made on the user's device; the enclave cannot derive it. The owner
-// names it in a signed request once a seat exists, and it is kept sealed under `sub/<master>`: never posted, never
-// logged. No tag = no claim (null), so the plan gate answers no_plan and the weekly check is false (fail closed).
+// The tag is keccak256(subSecret) with subSecret = keccak256("subscription-secret/v1" || root) made on the user's
+// device (GATE2-M1). The tag is public (Paid event), so no request may name it: requests carry subSecret, and the
+// schema (schema.ts) computes the tag and drops the secret before any handler runs. Every tag reaching this module
+// (a newcomer's through the HMAC-bound ticket, an owner's for its seal) was computed that way, so naming a paid tag
+// proves nothing. The tag (never the secret) is kept sealed under `sub/<master>`: never posted, never logged. No tag = no claim (null), so the plan gate answers no_plan and the weekly check is false (fail closed).
 
 const TAG_RE = /^0x[0-9a-f]{64}$/;
 const ZERO_TAG = `0x${"0".repeat(64)}`;
@@ -152,7 +154,8 @@ export function sealedTagBook(s: { seal(n: string, b: Uint8Array): Promise<void>
  *  its payer). No tag = null. A failed chain read throws, and both gates turn a throw into a refusal. */
 export function chainClaimReader(tags: Pick<TagBook, "get">, payments: (tag: Hex) => Promise<Payment[]>): ClaimReader {
   return async (master, named) => {
-    // a named tag (a newcomer's request, bound by its signature) is used for this read only and never sealed here
+    // a named tag (a newcomer's: computed by the enclave from its subSecret, carried in the HMAC-bound ticket) is
+    // used for this read only and never sealed here
     const n = named?.toLowerCase();
     const tag = n !== undefined ? (TAG_RE.test(n) && n !== ZERO_TAG ? (n as Hex) : null) : await tags.get(master);
     if (!tag) return null;

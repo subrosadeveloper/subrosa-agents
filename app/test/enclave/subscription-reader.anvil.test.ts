@@ -1,18 +1,21 @@
 // Row 82 (O:148-149, B:227): the Paid-event half of the ClaimReader. On a local anvil with the real SubscriptionRouter:
-// a payment for the tag keccak256("subscription/v1" || root) (site/src/wiring/session.ts) comes back with its plan,
+// a payment for the tag keccak256(subSecret), subSecret = keccak256("subscription-secret/v1" || root) (GATE2-M1,
+// sdk/src/derive.ts subscriptionSecret, site/src/wiring/session.ts) comes back with its plan,
 // paid-until and the wallet that paid; another tag's payment does not; an RPC failure throws, which planGate turns into
 // no_plan (openings fail closed).
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { concat, createPublicClient, createWalletClient, http, keccak256, toHex, type Address, type Hex } from "viem";
+import { createPublicClient, createWalletClient, http, keccak256, toHex, type Address, type Hex } from "viem";
 import { brand } from "../../../sdk/src/brands/active";
+import { subscriptionSecret } from "../../../sdk/src/derive";
+import { subscriptionTagOf } from "../../../sdk/src/subscription";
 import { planGate, routerPayments } from "../../src/enclave/subscription";
 import { TEMPLATE_IDS } from "../../src/mandate/parse";
 import { art, deployStack, startAnvil, type Chain, type Stack } from "../relayer/helpers";
 
 let ch: Chain, s: Stack, router: Address, payer: Address, usdc: Address;
 const root = keccak256(toHex("a test root"));
-const tag: Hex = keccak256(concat([toHex("subscription/v1"), root]));
-const otherTag: Hex = keccak256(concat([toHex("subscription/v1"), keccak256(toHex("another root"))]));
+const tag: Hex = subscriptionTagOf(subscriptionSecret(root));
+const otherTag: Hex = subscriptionTagOf(subscriptionSecret(keccak256(toHex("another root"))));
 
 async function tx(from: Address, to: Address, abi: any, functionName: string, args: unknown[]) {
   const w = createWalletClient({ transport: http(ch.rpc), account: from, chain: null as any });

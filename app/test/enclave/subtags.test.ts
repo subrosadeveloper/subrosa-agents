@@ -19,7 +19,8 @@ const APP = join(import.meta.dir, "../..");
 const NOW = Date.UTC(2026, 11, 1);
 const PAYER = "0x00000000000000000000000000000000000000a1";
 const ROUTER = "0x00000000000000000000000000000000000000c1", USDC = "0x00000000000000000000000000000000000000c2";
-const PLUS_TAG = keccak256(toHex("subscription/v1 plus")), NONE_TAG = keccak256(toHex("subscription/v1 none"));
+const PLUS_SECRET = keccak256(toHex("subscription-secret/v1 plus")), NONE_SECRET = keccak256(toHex("subscription-secret/v1 none"));
+const PLUS_TAG = keccak256(PLUS_SECRET), NONE_TAG = keccak256(NONE_SECRET); // GATE2-M1: the enclave computes the tag
 const PAID_TOPIC = toEventSelector("Paid(bytes32,uint8,uint8,uint64,uint256)"), TRANSFER = toEventSelector("Transfer(address,address,uint256)");
 const TX = `0x${"ab".repeat(32)}`, BH = `0x${"cd".repeat(32)}`;
 const PORT = 4811;
@@ -63,7 +64,7 @@ describe("D81: the reporter sees the tags the enclave writes", () => {
     const { env, app } = await enclaveWith(dir);
     const u = newUser();
     expect(await reporterWeekly(dir)(u.address, NOW)).toBe(false); // nothing written yet
-    const r = await onboard(app, env, u, "hl-tradexyz", undefined, { subTag: PLUS_TAG });
+    const r = await onboard(app, env, u, "hl-tradexyz", undefined, { subSecret: PLUS_SECRET });
     expect(r.active.status).toBe(200);
     expect(await sealedTagBook(env.sealer).get(u.address)).toBe(PLUS_TAG);
     const f = fileFor(dir, u.address);
@@ -76,7 +77,7 @@ describe("D81: the reporter sees the tags the enclave writes", () => {
   test("a newcomer without a seat writes nothing (refused opening, or an ask never activated)", async () => {
     const dir = tagsDir();
     const { env, app } = await enclaveWith(dir);
-    const refused = await onboard(app, env, newUser(), "hl-tradexyz", undefined, { subTag: NONE_TAG });
+    const refused = await onboard(app, env, newUser(), "hl-tradexyz", undefined, { subSecret: NONE_SECRET });
     expect(refused.active.status).toBe(402);
     expect(readdirSync(dir)).toEqual([]);
   });

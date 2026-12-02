@@ -29,6 +29,14 @@ export function receiptSecret(root: Hex, index: number): Hex {
   return keccak256(concat([toHex("receipt/v1"), root, toHex(index, { size: 4 })]));
 }
 
+/** The subscription secret (GATE2-M1): the device pays the SubscriptionRouter with tag = keccak256(secret)
+ *  (subscriptionTagOf) and sends the secret, never the tag, to the enclave, which computes the tag itself. The tag
+ *  is public on chain (Paid event, paidUntil); only the holder of the root knows the secret behind it, so naming a
+ *  paid tag proves nothing and grants nothing. Domain-separated from every master, receipt secret and request key. */
+export function subscriptionSecret(root: Hex): Hex {
+  return keccak256(concat([toHex("subscription-secret/v1"), root]));
+}
+
 /** Per-master request key. The enclave stores it with the seat when a venue accepts the master's first agent
  *  approval (it travels once, in the body of /agents/active). From then on it alone authenticates the master's
  *  requests: HMAC-SHA256 under it over requestMacMessage, no signature. Domain-separated from the master key and

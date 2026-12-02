@@ -110,7 +110,7 @@ export class Seat {
   lastExpiry(): number { let t = 0; for (const v of VENUES) { const s = this.venues[v]; if (s && s.validUntilMs > t) t = s.validUntilMs; } return t; }
 }
 
-/** `subTag`: the subscription tag a newcomer named when it asked (HMAC-bound here; read by the plan check at activation). */
+/** `subTag`: the subscription tag the enclave computed from the subSecret a newcomer sent when it asked (GATE2-M1; HMAC-bound here; read by the plan check at activation). */
 export interface Ticket { master: string; venue: SeatVenue; t: number; accountIndex?: number; subTag?: string }
 export interface SeatStoreOpts { nowMs?: number; nMax?: number; limits?: Partial<SeatLimits>; logLine?: (s: string) => void }
 export interface ReapOpts {

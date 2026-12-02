@@ -1,7 +1,8 @@
 // D81: weekly Plus tags across containers. The trading enclave keeps each master's subscription tag sealed under
 // sub/<master> (subscription.ts) and also writes the same tag as a small plain file in the `subtags` volume, which the
-// statements reporter mounts read-only. The file holds the tag only (keccak("subscription/v1" || root), made on the
-// user's device; the Paid events naming it are public on chain): no key, no secret, no sealed data. The keeper gets
+// statements reporter mounts read-only. The file holds the tag only (keccak256(subSecret), computed by the enclave from
+// the secret the user's device sent, GATE2-M1; the Paid events naming it are public on chain): no key, no secret
+// (the subSecret is never written anywhere), no sealed data. The keeper gets
 // no mount. One file per master, named by its lowercase address, content exactly the 0x-prefixed lowercase tag.
 // The writer only runs after the sealed put (so only after a seat exists), writes a temp file with mode 640 and
 // renames it into place (a reader never sees half a tag). The reader fails closed: a missing file, a symlink, a file

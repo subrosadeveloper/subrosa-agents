@@ -2,12 +2,13 @@
 // sessionStorage, IndexedDB, cookies or the URL, and no function returns the root or a private key: callers get a
 // Master (index + address), a viem signer for it, or values derived for one purpose (statement key, receipt secret).
 import { privateKeyToAccount, type PrivateKeyAccount } from "viem/accounts";
-import { concat, keccak256, toHex, type Address, type Hex } from "viem";
+import type { Address, Hex } from "viem";
 import { DERIVE_MESSAGE, brand } from "../sdk";
 import { hmac } from "@noble/hashes/hmac.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex, hexToBytes, utf8ToBytes } from "@noble/hashes/utils.js";
-import { deriveMaster, receiptSecret, requestKey, rootFromSignature } from "../../../sdk/src/derive";
+import { deriveMaster, receiptSecret, requestKey, rootFromSignature, subscriptionSecret } from "../../../sdk/src/derive";
+import { subscriptionTagOf } from "../../../sdk/src/subscription";
 import { getWallet } from "./wallet";
 
 export interface Master { readonly index: number; readonly address: Address }
@@ -85,11 +86,16 @@ export function requestKeyFor(m: Master): Hex {
 export function requestMacFor(m: Master, message: string): string {
   return bytesToHex(hmac(sha256, hexToBytes(requestKeyFor(m).slice(2)), utf8ToBytes(message)));
 }
-/** The subscription's opaque tag for the SubscriptionRouter (Backend §9). Domain-separated from every master and
- *  from the receipt tags a statement leaf carries, so the Paid event names no strategy account. */
-export function subscriptionTag(): Hex {
+/** The subscription secret (GATE2-M1): sent to the enclave, which computes the tag from it; never posted on chain,
+ *  never stored here. Domain-separated from every master, receipt secret and request key. */
+export function subscriptionSecretFor(): Hex {
   if (!root) throw new Error("locked: derive your accounts again");
-  return keccak256(concat([toHex("subscription/v1"), root]));
+  return subscriptionSecret(root);
+}
+/** The subscription's opaque tag for the SubscriptionRouter (Backend §9): keccak256 of the subscription secret, a
+ *  commitment only this device can open. The Paid event names no strategy account and the tag alone grants nothing. */
+export function subscriptionTag(): Hex {
+  return subscriptionTagOf(subscriptionSecretFor());
 }
 export function withRoot<T>(fn: (root: Hex) => T): T {
   if (!root) throw new Error("locked: derive your accounts again");
