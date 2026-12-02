@@ -52,6 +52,8 @@ step contract-sizes .         /bin/bash .github/scripts/check-contract-sizes.sh
 step armed-guard    .         /bin/bash app/scripts/deploy/test/test_forge_scripts_refuse_unarmed_99901.sh
 # launch-day Phala enclave deploy: stub CLI and curl, nothing reaches Phala Cloud
 step phala-deploy   .         /bin/bash app/scripts/deploy/test/test_phala_deploy.sh
+# the read-only policy-limits printer: local anvil deploy, a plan and a vault, --fork against that anvil
+step policy-limits  .         /bin/bash app/scripts/ops/test/test_policy_limits.sh
 step app-test       app       bun test
 # the admission model, P1 to P6 after every step: 200 seeds x 2,000 steps (app-test above runs its default 20 seeds)
 step app-admission  app       env ADMISSION_MODEL=enforce ADMISSION_MODEL_SEEDS=200 ADMISSION_MODEL_STEPS=2000 bun test ./test/enclave/admission-model.test.ts
