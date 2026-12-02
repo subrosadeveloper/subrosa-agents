@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, NavLink, Outlet, useLocation } from "react-router-dom";
 import type { AppState } from "../types";
+import { CHAIN_UNREAD_NOTICE, LOADING_NOTICE, OFFLINE_NOTICE } from "../states";
 import { Icon } from "./Icon";
 import { pageMeta, routes } from "./workspaceRoutes";
 import { GlassAppearance, useGlass, WorkspaceDialog } from "./ui/adjustable-glass-dashboard";
@@ -83,6 +84,9 @@ export function DashboardShell({ state }: { state: AppState }) {
   }, [route, hash, meta.title]);
 
   const notices = [
+    state.online === false && OFFLINE_NOTICE,
+    state.loaded === false && state.online !== false && LOADING_NOTICE,
+    state.chainUnread && CHAIN_UNREAD_NOTICE,
     state.relayer === "down" && "The relayer is down. Your exit does not depend on it: you can withdraw and revoke directly from your wallet.",
     state.killSwitch && "The kill switch is on. The agent is not placing new orders. Exit is unaffected.",
     !state.wallet.connected && "No wallet connected. You can still open Exit to withdraw with your wallet.",

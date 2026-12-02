@@ -1,4 +1,5 @@
 import type { AppState } from "../types";
+import { CHAIN_UNREAD_NOTICE, LOADING_NOTICE } from "../states";
 import { countdown } from "../format";
 import { Link } from "react-router-dom";
 import { useEffect, useState } from "react";
@@ -49,7 +50,10 @@ export function Accounts({ state }: { state: AppState }) {
     <>
       <section className="gw-panel wide">
         <p>You can have one to three accounts. Each is derived in your wallet and holds its own funds.</p>
-        {state.accounts.length === 0 && <p className="muted">No accounts yet. Connect a wallet to derive your account.</p>}
+        {state.accounts.length === 0 && (state.chainUnread
+          ? <p className="muted">{CHAIN_UNREAD_NOTICE}</p>
+          : state.loaded === false ? <p className="muted">{LOADING_NOTICE}</p>
+          : <p className="muted">No accounts yet. Connect a wallet to derive your account.</p>)}
         {msg && (msg.err ? <p role="alert" className="err">{msg.text}</p> : <p role="status">{msg.text}</p>)}
         {unlocked && state.accounts.length > 0 && (state.accounts.length < allowed
           ? <p className="row"><button className="btn secondary" onClick={() => act?.addAccount()}>Add account</button></p>

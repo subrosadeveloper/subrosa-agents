@@ -12,6 +12,12 @@ export interface ExitStep { id: string; group: "vault" | "venue" | "revoke"; lab
 
 export interface AppState {
   nowMs: number;
+  /** False until the first read of the chain and services has finished; absent = finished (mocks, tests). */
+  loaded?: boolean;
+  /** True when reading the vaults on the chain failed, so accounts may be missing: not the same as having none. */
+  chainUnread?: boolean;
+  /** False when the browser reports no network; absent = online. */
+  online?: boolean;
   wallet: { connected: boolean; address?: string };
   relayer: "up" | "down";
   /** True when this build has no relayer URL: Status says "Not configured", and the exit treats it as down. */

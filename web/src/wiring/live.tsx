@@ -26,16 +26,29 @@ import { useSyncExternalStore } from "react";
 export const DEFAULT_LIMITS = { perOrderUsd: 500, dayUsd: 5000 };
 const LOCKED = "Sign the message on the Connect page before this.";
 
-const EMPTY: AppState = { nowMs: Date.now(), wallet: { connected: false }, relayer: "up", killSwitch: false, accounts: [], keys: [], statements: [], positions: [], mandate: null, nextRun: null, exitSteps: [] };
+const EMPTY: AppState = { loaded: false, nowMs: Date.now(), wallet: { connected: false }, relayer: "up", killSwitch: false, accounts: [], keys: [], statements: [], positions: [], mandate: null, nextRun: null, exitSteps: [] };
 
 async function getJson<T>(url: string): Promise<T | null> {
   try { const r = await fetch(url, { credentials: "omit", referrerPolicy: "no-referrer" }); return r.ok ? ((await r.json()) as T) : null; } catch { return null; }
 }
 
+/** The browser's own network flag; true where there is no navigator (tests, server). */
+export function isOnline(): boolean {
+  return typeof navigator === "undefined" || navigator.onLine !== false;
+}
+
 export function LiveProvider({ children, render }: { children?: ReactNode; render: (s: AppState) => ReactNode }) {
   useSyncExternalStore(subscribeSession, sessionVersion);
   useSyncExternalStore(subscribeWallet, () => getWallet());
-  const [state, setState] = useState<AppState>(EMPTY);
+  const [state, setState] = useState<AppState>(() => ({ ...EMPTY, online: isOnline() }));
+  // offline: say so at once, and read everything again when the network is back
+  useEffect(() => {
+    const off = () => setState((s) => ({ ...s, online: false }));
+    const on = () => { setState((s) => ({ ...s, online: true })); setTick((t) => t + 1); };
+    window.addEventListener("offline", off);
+    window.addEventListener("online", on);
+    return () => { window.removeEventListener("offline", off); window.removeEventListener("online", on); };
+  }, []);
   const [tick, setTick] = useState(0);
   const chainRef = useRef<number | null>(null);
   const bundles = useRef(new Map<number, true>());
@@ -57,7 +70,7 @@ export function LiveProvider({ children, render }: { children?: ReactNode; rende
     const wallet = getWallet(), masters = currentMasters();
     const chainId = wallet ? await wallet.chainId().catch(() => null) : null;
     chainRef.current = chainId;
-    const next: AppState = { ...EMPTY, nowMs: Date.now(), wallet: wallet ? { connected: true, address: wallet.address } : { connected: false } };
+    const next: AppState = { ...EMPTY, loaded: true, online: isOnline(), nowMs: Date.now(), wallet: wallet ? { connected: true, address: wallet.address } : { connected: false } };
     // services: each one optional, none can fail the page
     let relayerUrl = "", statementsUrl = "";
     try { relayerUrl = service("relayer"); } catch { /* unset */ }
@@ -92,7 +105,7 @@ export function LiveProvider({ children, render }: { children?: ReactNode; rende
         }
         next.accounts = accounts;
         accountsRef.current = accounts;
-      } catch { /* chain unreadable: accounts stay empty, Exit still works */ }
+      } catch { next.chainUnread = true; /* chain unreadable: accounts stay empty (the shell says why), Exit still works */ }
       const sel = next.accounts.some((a) => a.index === selRef.current) ? selRef.current : (next.accounts[0]?.index ?? 0);
       next.selected = sel;
       const note = masters[sel] ? accountNote(masters[sel]) : {};
