@@ -31,8 +31,9 @@ need_tools() {
 
 # is_local_rpc <url>: true only for plain http to 127.0.0.1 or localhost, an optional port, an optional path. Any "@"
 # (userinfo, so the real host comes after it) or any other host is not local: "http://127.0.0.1:1@remote" is remote.
+# A value with a newline or carriage return is not local (grep matches per line).
 is_local_rpc() {
-  case "$1" in *@*) return 1 ;; esac
+  case "$1" in *@*|*$'\n'*|*$'\r'*) return 1 ;; esac
   printf '%s' "$1" | grep -Eq '^http://(127\.0\.0\.1|localhost)(:[0-9]+)?(/[^@]*)?$'
 }
 

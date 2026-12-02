@@ -11,5 +11,8 @@ for u in http://127.0.0.1:8545 http://localhost:8545 http://127.0.0.1 http://loc
 for u in "http://127.0.0.1:1@rpc.elysium.kinetiq.xyz" "http://localhost@rpc.elysium.kinetiq.xyz" "http://127.0.0.1:8545/@evil.example" \
   "http://127.0.0.1.evil.example" "http://localhost.evil.example:8545" "http://127.0.0.1:85x45" "https://127.0.0.1:8545" \
   "https://rpc.elysium.kinetiq.xyz" "http://127.0.0.1:8545 http://evil.example" ""; do remote_ok "$u"; done
+# a value with a newline: grep matched line by line, so a local first line made the whole value "local"
+remote_ok "http://127.0.0.1:8545
+https://rpc.elysium.kinetiq.xyz"
 [ $bad = 0 ] || exit 1
 printf 'PASS %s\n' "$TNAME"
