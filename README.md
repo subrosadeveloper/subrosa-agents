@@ -8,7 +8,8 @@ You pick a mandate template (weekend hedge, protect, quiet dip, or on Plus a cus
 it into rules, and an agent key trades inside those rules from an enclave. The plain-language path (one sentence turned
 into a template by a model in the enclave) is built, but no model provider is chosen in this build, so it answers
 `llm_provider_unset` and you pick a template. The agent key can never withdraw: only the owner takes funds out, at any time, with one signature and
-no pause, registry check or delay of ours. Not deployed yet; no external audit has been done.
+no pause, registry check or delay of ours. Deployed on Elysium on 2026-12-07 (addresses below, verified on Sourcify);
+opens 2026-12-10 18:00 UTC. No external audit has been done.
 
 If Elysium's sequencer will not take your exit transactions, there is a slower route around it through the HyperEVM
 delayed inbox (forced inclusion, about 24 hours): see SECURITY.md "If Elysium will not take your transactions", or run
@@ -55,7 +56,13 @@ through their timelocked queues, owned by a Safe. There are no external Solidity
 <!-- contracts:99901:start -->
 | Chain | Contract | Address | Explorer | Sourcify |
 |---|---|---|---|---|
-| Elysium (99901) | Not deployed yet | | | |
+| Elysium (99901) | `AgentRegistry` | `0xA8e9B4760239E427DC04EBf8Bd8169c18353A3a0` | [explorer](https://elysium.kinetiq.xyz/explorer/address/0xA8e9B4760239E427DC04EBf8Bd8169c18353A3a0) | [Sourcify](https://repo.sourcify.dev/99901/0xA8e9B4760239E427DC04EBf8Bd8169c18353A3a0) |
+| Elysium (99901) | `AgentVaultFactory` | `0x4405a152EA6c833C7Cc3cF04B6F91fb8372a9db1` | [explorer](https://elysium.kinetiq.xyz/explorer/address/0x4405a152EA6c833C7Cc3cF04B6F91fb8372a9db1) | [Sourcify](https://repo.sourcify.dev/99901/0x4405a152EA6c833C7Cc3cF04B6F91fb8372a9db1) |
+| Elysium (99901) | `AgentVaultImplementation` | `0xe4EFb5f4e5D03FC7e89f362C0044b4fe77bECF89` | [explorer](https://elysium.kinetiq.xyz/explorer/address/0xe4EFb5f4e5D03FC7e89f362C0044b4fe77bECF89) | [Sourcify](https://repo.sourcify.dev/99901/0xe4EFb5f4e5D03FC7e89f362C0044b4fe77bECF89) |
+| Elysium (99901) | `ReceiptBoard` | `0x521b69654607731258FD9e2A90479211bdcb514D` | [explorer](https://elysium.kinetiq.xyz/explorer/address/0x521b69654607731258FD9e2A90479211bdcb514D) | [Sourcify](https://repo.sourcify.dev/99901/0x521b69654607731258FD9e2A90479211bdcb514D) |
+| Elysium (99901) | `SubscriptionRouter` | `0xC4d29176A0cB8771b184e0ec95BDbc194Dd0a456` | [explorer](https://elysium.kinetiq.xyz/explorer/address/0xC4d29176A0cB8771b184e0ec95BDbc194Dd0a456) | [Sourcify](https://repo.sourcify.dev/99901/0xC4d29176A0cB8771b184e0ec95BDbc194Dd0a456) |
+| Elysium (99901) | `UniswapV4Adapter` | `0xd113A5b537618543118F317067EF15a2f96904F4` | [explorer](https://elysium.kinetiq.xyz/explorer/address/0xd113A5b537618543118F317067EF15a2f96904F4) | [Sourcify](https://repo.sourcify.dev/99901/0xd113A5b537618543118F317067EF15a2f96904F4) |
+| Elysium (99901) | `UniswapV3Adapter` | `0x93d6AcF12a5e3416E12697b98c14f4D0317ab4c6` | [explorer](https://elysium.kinetiq.xyz/explorer/address/0x93d6AcF12a5e3416E12697b98c14f4D0317ab4c6) | [Sourcify](https://repo.sourcify.dev/99901/0x93d6AcF12a5e3416E12697b98c14f4D0317ab4c6) |
 <!-- contracts:99901:end -->
 
 Generated from `app/deployments/<chainId>.json` by `python3 .github/scripts/readme-deployments.py --write`; CI checks they agree.
