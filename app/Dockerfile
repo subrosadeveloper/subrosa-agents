@@ -14,6 +14,9 @@ RUN cd /srv/app && bun install --frozen-lockfile --production --ignore-scripts &
 COPY sdk/src sdk/src
 COPY app/src app/src
 COPY app/tsconfig.json app/
+# the reporter reads ReceiptBoard's address from app/deployments/<chainId>.json (sdk/src/deployments.ts, statements
+# main.ts); only the chain records (<digits>.json), never the books env or the enclave record written after the CVM
+COPY app/deployments/[0-9]*[0-9].json app/deployments/
 RUN rm -f app/src/enclave/sealer-dev.ts \
  && if grep -rq "class DevSealer" app/src sdk/src; then echo "DevSealer found in image" >&2; exit 1; fi
 
