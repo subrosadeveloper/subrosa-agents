@@ -108,6 +108,16 @@ Steps:
    `app/scripts/deploy/out/99901/attestation.json` (must name the compose hash), and writes
    `app/deployments/99901.enclave.json` (`enclaveUrl`, `statementsUrl`, `url` = `enclaveUrl`, composeHash). A missing,
    plain-http or malformed URL, or a health mismatch, writes no record. CLI output goes to `~/.subrosa/phala/logs/`.
+2b. Launch split (2026-12-07, used on 99901): the books need the reporter address (`reporter/v1`, derived only inside
+   the CVM) and the reporter needs the books, so the CVM goes first. `--stage1` (dry run) and `--stage1-apply` need no
+   books env: the reporter is sealed a sentinel book id (`0x0...01`, never a keccak output), logs
+   `statements reporter=<address>` (statements/main.ts, before any chain read) and refuses. Apply checks the enclave
+   health only, reads that line from `phala cvms logs` (exactly one address), saves the attestation and writes the
+   enclave record with `stage: 1`, `reporter` and `composeHash`, then prints the Safe command
+   (`docs/launch/owner/04-safe-books.sh <reporter> <composeHash>`: openBook daily and weekly in one Safe transaction).
+   After it, `book-env.sh 99901 <rpc>`, then `--books` (dry run) and `--books-apply`: the real books env goes to the
+   same CVM (`envs update`, then `cvms restart`; refused if the compose hash moved), the daily and the weekly book ids
+   must answer at the statements URL, and the record moves to `stage: 2`. Test: `test/test_phala_deploy_stages.sh`.
 3. Teardown: `--teardown` prints `npx -y phala@1.2.7 cvms delete subrosa-enclave` for the owner; it runs nothing. Users'
    exits never depend on the enclave.
 4. Upgrade (D86 enclave batches; the release runner runs it, see app/scripts/release/README.md "Enclave batches"):

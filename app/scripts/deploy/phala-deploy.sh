@@ -9,6 +9,16 @@
 #     creates or deletes a CVM. Then health (composeHash, version, same statements book) and attestation, and the record
 #     is updated. Exit 1: stopped before anything was sent (the old CVM is untouched). Exit 3: the update was sent and a
 #     check failed (the caller puts the previous compose back with another --upgrade).
+# Launch in two stages (2026-12-07): the receipt books need the reporter address, which exists only inside the CVM
+# (reporter/v1), and the reporter needs the books. So:
+#   --stage1 / --stage1-apply   the CVM without the books env: the reporter is sealed a sentinel book id no book can
+#     have (a keccak output is never 0x0...01), so it logs `statements reporter=<address>` (statements/main.ts) and
+#     refuses until stage 2. Apply checks the enclave health only, reads the reporter address from the CVM logs and the
+#     compose hash from cvms get, saves the attestation and writes the enclave record with stage 1, reporter and
+#     composeHash. Then the Safe opens both books (docs/launch/owner/04-safe-books.sh <reporter> <composeHash>).
+#   --books / --books-apply     after book-env.sh wrote the real books env: the same sealed env with the real book ids
+#     and opened days, pushed to the SAME CVM (`envs update`, then `cvms restart`; compose unchanged, so the reporter
+#     key and compose hash stay), then the full health checks (daily and weekly book ids) and the attestation.
 # The owner logs the CLI in once in his own Terminal (`npx -y phala@<pin> login`, device flow); this script never sees a
 # token. Secrets go only into the sealed env file (mode 600 under ~/.subrosa/phala) and reach the CVM encrypted to its
 # key (`phala envs encrypt`, X25519, readable only inside the CVM). Values are never printed: errors name the variable.
@@ -87,13 +97,22 @@ gw_url() { # gw_url <cvms get json> <port>
   printf '%s' "$u"
 }
 
+USAGE="usage: phala-deploy.sh [--dry-run|--apply|--teardown|--upgrade|--stage1|--stage1-apply|--books|--books-apply]"
 MODE="${1:---dry-run}"
+STAGE=""
 case "$MODE" in
   --dry-run|--apply|--teardown|--upgrade) ;;
-  -h|--help) $SED -n '2,19p' "$0"; exit 0 ;;
-  *) die "usage: phala-deploy.sh [--dry-run|--apply|--teardown|--upgrade]" ;;
+  --stage1) STAGE=1; MODE=--dry-run ;;
+  --stage1-apply) STAGE=1; MODE=--apply ;;
+  --books) STAGE=2; MODE=--dry-run ;;
+  --books-apply) STAGE=2; MODE=--apply ;;
+  -h|--help) $SED -n '2,27p' "$0"; exit 0 ;;
+  *) die "$USAGE" ;;
 esac
-[ $# -le 1 ] || die "usage: phala-deploy.sh [--dry-run|--apply|--teardown|--upgrade]"
+[ $# -le 1 ] || die "$USAGE"
+# stage 1 seals this in place of the daily book id: bookId() is a keccak output, so no book can ever have it
+STAGE1_BOOK="0x$(printf '%063d' 0)1"
+[ -z "$STAGE" ] || STAMP="$PHALA_DIR/$CHAIN.dryrun.stage$STAGE.ok"
 printf '%s' "$NAME" | $GREP -Eq '^[a-z0-9][a-z0-9-]{2,39}$' || die "PHALA_CVM_NAME must be 3 to 40 of a-z 0-9 -"
 
 if [ "$MODE" = "--teardown" ]; then
@@ -113,6 +132,14 @@ if [ "$MODE" = "--upgrade" ]; then
   [ -f "$ENCLAVE_REC" ] || die "no enclave record at $ENCLAVE_REC: --upgrade only moves the CVM that --apply created"
   LINKED="$($JQ -r '.cvm // empty' "$ENCLAVE_REC" 2>/dev/null || true)"
   [ "$LINKED" = "$NAME" ] || die "the enclave record links CVM '${LINKED:-none}', not '$NAME': --upgrade only moves the linked CVM"
+fi
+if [ "$STAGE" = 2 ]; then
+  [ -f "$ENCLAVE_REC" ] || die "no enclave record at $ENCLAVE_REC: run --stage1-apply first (--books only reseals the stage 1 CVM)"
+  [ "$($JQ -r '.stage // empty' "$ENCLAVE_REC" 2>/dev/null || true)" = 1 ] || die "the enclave record at $ENCLAVE_REC is not at stage 1: --books runs once, after --stage1-apply"
+  LINKED="$($JQ -r '.cvm // empty' "$ENCLAVE_REC" 2>/dev/null || true)"
+  [ "$LINKED" = "$NAME" ] || die "the enclave record links CVM '${LINKED:-none}', not '$NAME'"
+  REC_HASH="$($JQ -r '.composeHash // empty' "$ENCLAVE_REC")"
+  REC_REPORTER="$($JQ -r '.reporter // empty' "$ENCLAVE_REC")"
 fi
 mkdir -p "$OUT_DIR" "$PHALA_DIR" "$LOG_DIR"
 
@@ -237,7 +264,17 @@ else
   block "no deploy record at $RECORD (needed for the sealed env; --apply refuses without it)"
 fi
 DERIVED="NET STATEMENTS_CHAIN_ID STATEMENTS_BOOK_ID STATEMENTS_BOOK_OPENED STATEMENTS_WEEKLY_BOOK_ID STATEMENTS_WEEKLY_BOOK_OPENED"
-if [ -f "$BOOKS" ]; then
+if [ "$STAGE" = 1 ]; then
+  # no book exists yet: the sentinel keeps the reporter refusing (it logs its address first); weekly stays off
+  add STATEMENTS_BOOK_ID "$STAGE1_BOOK" "stage 1 sentinel"
+  add STATEMENTS_BOOK_OPENED "$($DATE -u +%Y-%m-%d)" "stage 1 sentinel"
+elif [ -f "$BOOKS" ]; then
+  if [ "$STAGE" = 2 ]; then
+    for k in STATEMENTS_BOOK_ID STATEMENTS_WEEKLY_BOOK_ID; do
+      [ -n "$(env_get "$k" "$BOOKS")" ] || block "$k is missing from $BOOKS: the Safe opens both books together (04-safe-books.sh), then book-env.sh"
+    done
+    [ "$(env_get STATEMENTS_BOOK_ID "$BOOKS")" != "$STAGE1_BOOK" ] || block "STATEMENTS_BOOK_ID in $BOOKS is the stage 1 sentinel"
+  fi
   for k in STATEMENTS_BOOK_ID STATEMENTS_BOOK_OPENED STATEMENTS_WEEKLY_BOOK_ID STATEMENTS_WEEKLY_BOOK_OPENED; do
     v="$(env_get "$k" "$BOOKS")"
     case "$k" in
@@ -340,39 +377,76 @@ say "  image:      $REPO@sha256:$DIGEST"
 say "  sealed env: $SEALED (mode 600; values never shown)"
 say "  keys:       $KEYS"
 [ -z "$DROPPED" ] || say "  not sealed (the compose does not forward them):$DROPPED"
-say "  on --apply:"
-say "    1. $CLI_SHOWN deploy -c $CVM_COMPOSE -n $NAME -t $INSTANCE --disk-size $DISK --no-public-logs --secure-time --wait   (no env on this call)"
-say "    2. $CLI_SHOWN envs encrypt $NAME -n -e $SEALED   (X25519 to the CVM's key, kept in memory)"
-say "    3. $CLI_SHOWN envs update $NAME --encrypted-env <that hex>"
+case "$STAGE" in
+  1) say "  stage 1: no book exists yet; the reporter gets the sentinel book id, logs its address and refuses until --books" ;;
+  2) say "  stage 2: the real books env goes to the stage 1 CVM $NAME (compose hash ${REC_HASH:-none}, reporter ${REC_REPORTER:-none})" ;;
+esac
+case "$STAGE" in 1) say "  on --stage1-apply:" ;; 2) say "  on --books-apply:" ;; *) say "  on --apply:" ;; esac
+if [ "$STAGE" = 2 ]; then
+  say "    1. cvms get $NAME --json: the CVM exists and its compose hash is still ${REC_HASH:-none} (no compose change, no deploy)"
+  say "    2. $CLI_SHOWN envs encrypt $NAME -n -e $SEALED   (X25519 to the CVM's key, kept in memory)"
+  say "    3. $CLI_SHOWN envs update $NAME --encrypted-env <that hex>, then $CLI_SHOWN cvms restart $NAME   (sealed /data stays)"
+else
+  say "    1. $CLI_SHOWN deploy -c $CVM_COMPOSE -n $NAME -t $INSTANCE --disk-size $DISK --no-public-logs --secure-time --wait   (no env on this call)"
+  say "    2. $CLI_SHOWN envs encrypt $NAME -n -e $SEALED   (X25519 to the CVM's key, kept in memory)"
+  say "    3. $CLI_SHOWN envs update $NAME --encrypted-env <that hex>"
+fi
 say "    4. cvms get $NAME --json: the gateway URLs of ports $ENCLAVE_PORT (enclave api) and $STATEMENTS_PORT (statements) and the compose hash;"
-say "       GET <enclaveUrl>/v1/health must report that composeHash and version $VERSION; GET <statementsUrl>/v1/epochs/latest must name the daily book"
+if [ "$STAGE" = 1 ]; then
+  say "       GET <enclaveUrl>/v1/health must report that composeHash and version $VERSION (statements refuses until stage 2);"
+  say "       cvms logs $NAME: exactly one 'statements reporter=<address>' (the reporter/v1 address, public)"
+else
+  say "       GET <enclaveUrl>/v1/health must report that composeHash and version $VERSION; GET <statementsUrl>/v1/epochs/latest must name the daily book"
+  [ "$STAGE" != 2 ] || say "       and GET <statementsUrl>/v1/weekly/epochs/latest the weekly book"
+fi
 say "    5. cvms attestation $NAME --json saved to $OUT_DIR/attestation.json, must name the compose hash"
-say "    6. writes $ENCLAVE_REC (enclaveUrl, statementsUrl, composeHash)"
+case "$STAGE" in
+  1) say "    6. writes $ENCLAVE_REC (stage 1, reporter, composeHash, enclaveUrl, statementsUrl) and prints the Safe books command" ;;
+  2) say "    6. updates $ENCLAVE_REC (stage 2, book ids, booksAt)" ;;
+  *) say "    6. writes $ENCLAVE_REC (enclaveUrl, statementsUrl, composeHash)" ;;
+esac
 
 if [ "$MODE" = "--dry-run" ]; then
   printf '%s\n' "$DIGEST_ALL" > "$STAMP"
-  say "DRY RUN: nothing sent (only the read-only 'phala status'). Next: --apply after the owner's go."
+  case "$STAGE" in
+    1) say "DRY RUN: nothing sent (only the read-only 'phala status'). Next: --stage1-apply after the owner's go." ;;
+    2) say "DRY RUN: nothing sent (only the read-only 'phala status'). Next: --books-apply." ;;
+    *) say "DRY RUN: nothing sent (only the read-only 'phala status'). Next: --apply after the owner's go." ;;
+  esac
   exit 0
 fi
 
 # ---- apply ----
-[ -f "$STAMP" ] && [ "$(cat "$STAMP")" = "$DIGEST_ALL" ] || die "no passing dry run for these inputs: run --dry-run first and read the plan"
+NEXT_DRY="--dry-run"; [ "$STAGE" = 1 ] && NEXT_DRY="--stage1"; [ "$STAGE" = 2 ] && NEXT_DRY="--books"
+[ -f "$STAMP" ] && [ "$(cat "$STAMP")" = "$DIGEST_ALL" ] || die "no passing dry run for these inputs: run $NEXT_DRY first and read the plan"
 LOG="$LOG_DIR/deploy-$($DATE -u +%Y%m%dT%H%M%SZ).log"
 : > "$LOG"
-if phala cvms get "$NAME" --json >> "$LOG" 2>&1; then
-  die "a CVM named $NAME already exists: this script only creates (owner: --teardown, or set PHALA_CVM_NAME)"
+if [ "$STAGE" = 2 ]; then
+  J="$(phala cvms get "$NAME" --json 2>> "$LOG")" || die "no CVM named $NAME: --books-apply only reseals the stage 1 CVM (log: $LOG)"
+  NOW_HASH="$(printf '%s' "$J" | $JQ -r '.compose_hash // empty' 2>/dev/null || true)"
+  [ -n "$NOW_HASH" ] && [ "$NOW_HASH" = "$REC_HASH" ] || die "CVM $NAME reports compose hash '${NOW_HASH:-none}', the stage 1 record '$REC_HASH': the books were opened for that build (nothing sent)"
+  say "resealing $NAME with the books env (log: $LOG)"
+else
+  if phala cvms get "$NAME" --json >> "$LOG" 2>&1; then
+    die "a CVM named $NAME already exists: this script only creates (owner: --teardown, or set PHALA_CVM_NAME)"
+  fi
+  say "deploying $NAME (log: $LOG)"
+  phala deploy -c "$CVM_COMPOSE" -n "$NAME" -t "$INSTANCE" --disk-size "$DISK" --no-public-logs --secure-time --wait >> "$LOG" 2>&1 \
+    || die "phala deploy failed (log: $LOG)"
 fi
-say "deploying $NAME (log: $LOG)"
-phala deploy -c "$CVM_COMPOSE" -n "$NAME" -t "$INSTANCE" --disk-size "$DISK" --no-public-logs --secure-time --wait >> "$LOG" 2>&1 \
-  || die "phala deploy failed (log: $LOG)"
 ENC="$(phala envs encrypt "$NAME" -n -e "$SEALED" 2>> "$LOG")" || die "phala envs encrypt failed (log: $LOG)"
 printf '%s' "$ENC" | $GREP -Eq '^[0-9a-fA-F]+$' || die "phala envs encrypt returned no hex (log: $LOG)"
 phala envs update "$NAME" --encrypted-env "$ENC" >> "$LOG" 2>&1 || die "phala envs update failed (log: $LOG)"
 ENC=""
 say "sealed env pushed (encrypted to the CVM)"
+if [ "$STAGE" = 2 ]; then
+  phala cvms restart "$NAME" >> "$LOG" 2>&1 || die "phala cvms restart failed (log: $LOG; the new env is pushed, restart it from the dashboard)"
+  say "CVM restarted with the books env"
+fi
 
 BOOK_WANT="$(env_get STATEMENTS_BOOK_ID "$SEALED" | tr 'A-F' 'a-f')"
-i=0; URL=""; SURL=""; CVM_HASH=""; GOT_HASH=""; GOT_VER=""; GOT_BOOK=""
+WEEKLY_WANT="$(env_get STATEMENTS_WEEKLY_BOOK_ID "$SEALED" | tr 'A-F' 'a-f')"
+i=0; URL=""; SURL=""; CVM_HASH=""; GOT_HASH=""; GOT_VER=""; GOT_BOOK=""; GOT_WEEKLY=""
 while [ "$i" -lt "$TRIES" ]; do
   i=$((i + 1))
   J="$(phala cvms get "$NAME" --json 2>> "$LOG" || true)"
@@ -383,9 +457,18 @@ while [ "$i" -lt "$TRIES" ]; do
     H="$("$CURL" -fsS --max-time 10 "$URL/v1/health" 2>> "$LOG" || true)"
     GOT_HASH="$(printf '%s' "$H" | $JQ -r '.composeHash // empty' 2>/dev/null || true)"
     GOT_VER="$(printf '%s' "$H" | $JQ -r '.version // empty' 2>/dev/null || true)"
-    S="$("$CURL" -fsS --max-time 10 "$SURL/v1/epochs/latest" 2>> "$LOG" || true)"
-    GOT_BOOK="$(printf '%s' "$S" | $JQ -r '.bookId // empty' 2>/dev/null | tr 'A-F' 'a-f' || true)"
-    [ "$GOT_HASH" = "$CVM_HASH" ] && [ "$GOT_VER" = "$VERSION" ] && [ "$GOT_BOOK" = "$BOOK_WANT" ] && break
+    if [ "$STAGE" = 1 ]; then
+      [ "$GOT_HASH" = "$CVM_HASH" ] && [ "$GOT_VER" = "$VERSION" ] && break
+    else
+      S="$("$CURL" -fsS --max-time 10 "$SURL/v1/epochs/latest" 2>> "$LOG" || true)"
+      GOT_BOOK="$(printf '%s' "$S" | $JQ -r '.bookId // empty' 2>/dev/null | tr 'A-F' 'a-f' || true)"
+      if [ "$STAGE" = 2 ]; then
+        W="$("$CURL" -fsS --max-time 10 "$SURL/v1/weekly/epochs/latest" 2>> "$LOG" || true)"
+        GOT_WEEKLY="$(printf '%s' "$W" | $JQ -r '.bookId // empty' 2>/dev/null | tr 'A-F' 'a-f' || true)"
+      fi
+      [ "$GOT_HASH" = "$CVM_HASH" ] && [ "$GOT_VER" = "$VERSION" ] && [ "$GOT_BOOK" = "$BOOK_WANT" ] \
+        && { [ "$STAGE" != 2 ] || [ "$GOT_WEEKLY" = "$WEEKLY_WANT" ]; } && break
+    fi
   fi
   [ "$i" -lt "$TRIES" ] && sleep "$NAP"
 done
@@ -394,18 +477,63 @@ done
 if [ "$GOT_HASH" != "$CVM_HASH" ] || [ "$GOT_VER" != "$VERSION" ]; then
   die "health mismatch at $URL/v1/health: composeHash '${GOT_HASH:-none}' vs CVM '${CVM_HASH:-none}', version '${GOT_VER:-none}' vs '$VERSION' (the CVM is up; owner: --teardown if it stays wrong)"
 fi
-if [ "$GOT_BOOK" != "$BOOK_WANT" ]; then
+if [ "$STAGE" != 1 ] && [ "$GOT_BOOK" != "$BOOK_WANT" ]; then
   die "statements health mismatch at $SURL/v1/epochs/latest: bookId '${GOT_BOOK:-none}' vs the sealed STATEMENTS_BOOK_ID (the CVM is up; owner: --teardown if it stays wrong)"
+fi
+if [ "$STAGE" = 2 ] && [ "$GOT_WEEKLY" != "$WEEKLY_WANT" ]; then
+  die "statements health mismatch at $SURL/v1/weekly/epochs/latest: bookId '${GOT_WEEKLY:-none}' vs the sealed STATEMENTS_WEEKLY_BOOK_ID (the CVM is up)"
+fi
+if [ "$STAGE" = 2 ] && [ "$CVM_HASH" != "$REC_HASH" ]; then
+  die "CVM $NAME now reports compose hash $CVM_HASH, the books were opened for $REC_HASH"
+fi
+REPORTER=""
+if [ "$STAGE" = 1 ]; then
+  # the reporter's one public line (statements/main.ts); read-only, the owner's logged-in CLI. The restart loop
+  # repeats it: every copy must name the same address.
+  i=0; RC="${PHALA_REPORTER_CONTAINER:-reporter}"
+  while [ "$i" -lt "$TRIES" ]; do
+    i=$((i + 1))
+    L="$(phala cvms logs "$NAME" --container "$RC" --tail 2000 2>> "$LOG" || true)"
+    # the container name is the compose service's on dstack; if it is named otherwise, read every container's log
+    printf '%s' "$L" | $GREP -q 'statements reporter=0x' || L="$(phala cvms logs "$NAME" --tail 2000 2>> "$LOG" || true)"
+    ADDRS="$(printf '%s\n' "$L" | $SED -n 's/.*statements reporter=\(0x[0-9a-fA-F]\{40\}\).*/\1/p' | $SORT -u)"
+    n="$(printf '%s' "$ADDRS" | $GREP -c . || true)"
+    if [ "$n" -gt 1 ]; then die "the CVM logs name $n different reporter addresses (log: $LOG)"; fi
+    if [ "$n" = 1 ]; then REPORTER="$ADDRS"; break; fi
+    [ "$i" -lt "$TRIES" ] && sleep "$NAP"
+  done
+  L=""
+  [ -n "$REPORTER" ] || die "no 'statements reporter=' line in the CVM logs after $TRIES tries (the CVM is up; read it in the Phala dashboard logs of the reporter container, log: $LOG)"
+  printf '%s' "$CVM_HASH" | $GREP -Eq '^[0-9a-f]{64}$' || die "compose hash '$CVM_HASH' is not 64 lower-case hex (the books' attestation)"
 fi
 ATT="$OUT_DIR/attestation.json"
 phala cvms attestation "$NAME" --json > "$ATT" 2>> "$LOG" || die "phala cvms attestation failed (log: $LOG)"
 $GREP -qF "$CVM_HASH" "$ATT" || die "attestation $ATT does not name compose hash $CVM_HASH"
-$JQ -n --arg url "$URL" --arg surl "$SURL" --arg ch "$CVM_HASH" --arg v "$VERSION" --arg name "$NAME" --arg img "$REPO@sha256:$DIGEST" \
-  --arg cs "$COMPOSE_SHA" --arg cli "phala@$PHALA_PIN" --arg at "$($DATE -u +%Y-%m-%dT%H:%M:%SZ)" --argjson chain "$CHAIN" \
-  '{chainId:$chain, cvm:$name, url:$url, enclaveUrl:$url, statementsUrl:$surl, composeHash:$ch, version:$v, image:$img, composeFileSha256:$cs, cli:$cli, instance:"'"$INSTANCE"'", deployedAt:$at}' \
-  > "$ENCLAVE_REC.tmp.$$"
+AT="$($DATE -u +%Y-%m-%dT%H:%M:%SZ)"
+if [ "$STAGE" = 2 ]; then
+  $JQ --arg b "$BOOK_WANT" --arg w "$WEEKLY_WANT" --arg at "$AT" '. + {stage:2, bookId:$b, weeklyBookId:$w, booksAt:$at}' \
+    "$ENCLAVE_REC" > "$ENCLAVE_REC.tmp.$$" || die "could not update $ENCLAVE_REC"
+else
+  $JQ -n --arg url "$URL" --arg surl "$SURL" --arg ch "$CVM_HASH" --arg v "$VERSION" --arg name "$NAME" --arg img "$REPO@sha256:$DIGEST" \
+    --arg cs "$COMPOSE_SHA" --arg cli "phala@$PHALA_PIN" --arg at "$AT" --argjson chain "$CHAIN" \
+    '{chainId:$chain, cvm:$name, url:$url, enclaveUrl:$url, statementsUrl:$surl, composeHash:$ch, version:$v, image:$img, composeFileSha256:$cs, cli:$cli, instance:"'"$INSTANCE"'", deployedAt:$at}' \
+    > "$ENCLAVE_REC.tmp.$$"
+  if [ "$STAGE" = 1 ]; then
+    $JQ --arg r "$REPORTER" '. + {stage:1, reporter:$r}' "$ENCLAVE_REC.tmp.$$" > "$ENCLAVE_REC.tmp2.$$"
+    mv "$ENCLAVE_REC.tmp2.$$" "$ENCLAVE_REC.tmp.$$"
+  fi
+fi
 chmod 644 "$ENCLAVE_REC.tmp.$$"
 mv "$ENCLAVE_REC.tmp.$$" "$ENCLAVE_REC"
 say "enclave live: $URL (composeHash $CVM_HASH, version $VERSION, attestation $ATT)"
+if [ "$STAGE" = 1 ]; then
+  say "statements waits for its books at $SURL (stage 1: the reporter refuses until --books)"
+  say "STAGE1 reporter=$REPORTER composeHash=$CVM_HASH"
+  say "wrote $ENCLAVE_REC. Next, the Safe opens both books (signers 1 and 2, on the owner's Mac):"
+  say "  /bin/bash ~/Documents/GitHub/Subrosa/docs/launch/owner/04-safe-books.sh $REPORTER $CVM_HASH"
+  say "then: book-env.sh $CHAIN <rpcUrl>, phala-deploy.sh --books, phala-deploy.sh --books-apply"
+  exit 0
+fi
 say "statements live: $SURL (book $BOOK_WANT)"
+[ "$STAGE" != 2 ] || say "weekly live: $SURL/v1/weekly (book $WEEKLY_WANT)"
 say "wrote $ENCLAVE_REC. Next: render and install the api host Caddy (app/hosting/render-api-caddy.sh), then the bot and site env (app/scripts/deploy/README.md)."
