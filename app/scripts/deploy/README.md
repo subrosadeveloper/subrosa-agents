@@ -1,6 +1,6 @@
 # Deploy from a fresh clone
 
-Nothing is deployed to mainnet. These steps are what the owner scripts do; run them first against a local anvil
+Deployed to Elysium 99901 on 2026-12-07 (record: app/deployments/99901.json). These steps are what the owner scripts do; run them first against a local anvil
 (chain 31337), where they always broadcast. Requirements: Foundry (`~/.foundry/bin/forge` and `cast`), `jq`, `/bin/bash`.
 
 1. Fill the config. `contracts/script/config/<chainId>.json` needs `safe`, `usdc` and the four `payees` (ops, treasury,

@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes. No release has been tagged and nothing is deployed. Dates are commit dates.
+All notable changes. Contracts deployed on Elysium (99901) on 2026-12-07; no release tagged yet. Dates are commit dates.
 Format: a section per milestone, newest first.
 
 ## Unreleased

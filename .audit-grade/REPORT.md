@@ -1,5 +1,8 @@
 # Subrosa audit at `762ebac` (audit skill v2, mode full)
 
+> Deploy verify 2026-12-07: the 7 contracts on Elysium 99901 match the audited code (7/7, Sourcify match); see
+> `evidence/verify-2026-12-07.md`. Sections below that say "not deployed" describe the pre-deploy state.
+
 > Latest rescore: `49ca9db8` (2026-12-02), security **9.8** (weighted 9.800, no cap), legitimacy **45** Semi-LARP
 > (pre-launch). GATE2-M1 (Medium, found on `6f325af6`) is fixed in `49ca9db8`; DRV-L2, AV2-L1 and AV2-L2 are fixed.
 > Arithmetic in `history.tsv`, ledger in `findings.tsv`, fork run in `evidence/fork-run-49ca9db8.md`. This full report
