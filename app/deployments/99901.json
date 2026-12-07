@@ -1,0 +1,40 @@
+{
+  "chainId": 99901,
+  "addresses": {
+    "AgentRegistry": "0xA8e9B4760239E427DC04EBf8Bd8169c18353A3a0",
+    "AgentVaultFactory": "0x4405a152EA6c833C7Cc3cF04B6F91fb8372a9db1",
+    "AgentVaultImplementation": "0xe4EFb5f4e5D03FC7e89f362C0044b4fe77bECF89",
+    "ReceiptBoard": "0x521b69654607731258FD9e2A90479211bdcb514D",
+    "SubscriptionRouter": "0xC4d29176A0cB8771b184e0ec95BDbc194Dd0a456",
+    "UniswapV4Adapter": "0xd113A5b537618543118F317067EF15a2f96904F4",
+    "UniswapV3Adapter": "0x93d6AcF12a5e3416E12697b98c14f4D0317ab4c6"
+  },
+  "blocks": {
+    "AgentRegistry": 19277647,
+    "AgentVaultFactory": 19277658,
+    "AgentVaultImplementation": 19277658,
+    "ReceiptBoard": 19277666,
+    "SubscriptionRouter": 19277686,
+    "UniswapV4Adapter": 19277696,
+    "UniswapV3Adapter": 19277706
+  },
+  "codehash": {
+    "AgentRegistry": "d666b668614eee0719fd9ff40ed4c6a0e7fc7e0cd8755ae840adbdb2fffae1db",
+    "AgentVaultFactory": "138a260fb7dad9fb7520ebc35ebb5350545a3ec7469c61109d434833f9210c8d",
+    "AgentVaultImplementation": "b915eb821c10a02cd0f5663e2cf0ce4a13d2c1cd56ed361d1646124ae5de1e87",
+    "ReceiptBoard": "536a139815fb169b948afd880843346cab1d6595e1d0c2c0b31244570256d990",
+    "SubscriptionRouter": "039f04b89f0c535538b7092722eb5d43ab7db9e1f45c03b855e2a7c875640589",
+    "UniswapV4Adapter": "2f9879ea9c6d748f064b38a16d5a573e316ed7967d11442fa7ac71f0b6a8a794",
+    "UniswapV3Adapter": "57572c3aca719b8ffe78d0b559c18ccd0bc98ab2c199e261fd285dc016a0cbe9"
+  },
+  "initcode": {
+    "AgentRegistry": "e7e99760d4ca70b805f38707121c0588af6fce6be46da40598d09d1bf8f02743",
+    "AgentVaultFactory": "42dc15687baa8a84c2597eab428c299e805349ca40406868d35cb3e17e342dd7",
+    "AgentVaultImplementation": "a8a94ed2d9eb9edbfdbe448b71dd52da10180a262d178bd7f26ee9c4bfecc691",
+    "ReceiptBoard": "cfedb10b96786ab63951c2bbf6df5e8418fe2b2382e6227a75cd5e67b143cd73",
+    "SubscriptionRouter": "a8124deaa514927c6390bd7270a0ca33447b77ae9417fc432572aad5c5f3399b",
+    "UniswapV4Adapter": "8cb7843b24d333f0a82b79aa1ad4e181e620c4a100ceaa3fad3b160fbc44911d",
+    "UniswapV3Adapter": "1f57e7b38d86e13712cd43cbe26e5e89f032e441311f64df2080883af11199c3"
+  },
+  "commit": "d8cc7fb5"
+}
