@@ -268,7 +268,7 @@ export const footer = {
   social: [
     { label: "GitHub", href: "https://github.com/subrosadeveloper/subrosa-agents" },
     { label: "X", href: "#social" },
-    { label: "Telegram", href: "#social" },
+    { label: "Telegram", href: "https://t.me/subrosaelysium" },
   ] satisfies NavLink[],
   columns: [
     {
