@@ -143,3 +143,95 @@ This report; `findings.tsv` and `history.tsv` (rows appended); `history/REPORT-r
 
 ---
 *An AI audit is a strong pre-audit signal, not a substitute for a human audit before large TVL. A legitimacy score says nothing about token price or returns.*
+
+## Verify 2026-12-07
+
+Mode: **verify + legit** (said out loud: `verify` because the contracts went live on Elysium 99901 at 13:07Z today,
+`legit` to rescore the Legitimacy Score with the deployment as evidence; security is not regraded and is carried from
+the last grade of record, **9.8 no cap on `49ca9db8`**). Commit `d241ca55` (private dev repo, branch `launch-move-1`);
+public copy still `5bde253d` (the sync of `49ca9db8`). Chain 99901, read-only, blocks 19286723 to 19290386
+(2026-12-07, 13:25Z to 13:30Z). Nothing was signed, sent or run outside the scratch worktree. Raw outputs:
+`evidence/verify-2026-12-07.md`.
+
+### Deploy verdict: matches (7 of 7)
+
+| Contract | Address | Runtime vs build of `d241ca55` | Sourcify | Owner / power | Verdict |
+|---|---|---|---|---|---|
+| AgentRegistry | 0xA8e9B4760239E427DC04EBf8Bd8169c18353A3a0 | identical (6821 B, no immutables) | match | Safe; pendingOwner 0; delay 172800 s | **matches** |
+| AgentVaultFactory | 0x4405a152EA6c833C7Cc3cF04B6F91fb8372a9db1 | identical, 8 immutables masked (registry, implementation read back) | match | no owner | **matches** |
+| AgentVault implementation | 0xe4EFb5f4e5D03FC7e89f362C0044b4fe77bECF89 | identical (7822 B) | match (runtime) | initializer locked: slot 9 `_lock` = 1, owner 0 | **matches** |
+| ReceiptBoard | 0x521b69654607731258FD9e2A90479211bdcb514D | identical (3889 B) | match | no global owner; no book open | **matches** |
+| SubscriptionRouter | 0xC4d29176A0cB8771b184e0ec95BDbc194Dd0a456 | identical, 2 immutables masked (USDC read back) | match | Safe; pendingOwner 0; DELAY 172800 s; payees = config | **matches** |
+| UniswapV4Adapter | 0xd113A5b537618543118F317067EF15a2f96904F4 | identical, 8 immutables masked (PoolManager read back) | match | no owner; not listed (D45) | **matches** |
+| UniswapV3Adapter | 0x93d6AcF12a5e3416E12697b98c14f4D0317ab4c6 | identical, 4 immutables masked (SwapRouter02 read back) | match | no owner; not listed | **matches** |
+
+- Build settings have no metadata hash (`bytecode_hash = "none"`, `cbor_metadata = false`), so linkage is by the full
+  runtime with immutables masked, byte for byte: stronger than a metadata compare. Live codehashes equal the
+  deployment record.
+- Source: the record names `d8cc7fb5`; `git diff d8cc7fb5 d241ca55 -- contracts/src` is empty, and
+  `git diff --stat 49ca9db8 d241ca55 -- contracts/` is one line, `contracts/script/config/99901.json` (the Safe address
+  filled in). **The contracts source does not differ between `49ca9db8` (graded 9.8) and `d241ca55`.**
+- No proxies: EIP-1967 implementation and admin slots are zero on every contract; nothing is upgradeable.
+- Owner Safe 0x3D0c7777B8a7714Ce172955255DaFf2b3f7F445D: Safe 1.4.1, the official SafeL2 1.4.1 singleton, the
+  SafeProxy 1.4.1 runtime, threshold **2 of 3**, owners equal the config, no module, no guard, the 1.4.1 fallback
+  handler. Nonce 1: its one transaction (0xa86b701b..., block 19282261) queued USDC in the registry and plans 1 and 2 in
+  the router, ETA 2026-12-09T13:15:56Z; nothing applied yet.
+- Deployer EOA 0xc4b01d44...48a9 holds nothing: both owned contracts emitted `OwnershipTransferred(0x0, Safe)` in
+  their constructors. No contract is owned by an EOA.
+- Backend linkage: none yet. The MCP still reports sha `5eee443` and `"deployed":false`; the enclave API answers 502
+  (not up); the enclave `/v1/health` reports `ENCLAVE_VERSION` (default `0.1.0`) and `composeHash`, not a git sha.
+
+### Legitimacy Score (no token: P8 dropped, P3 x 1.2)
+
+Stage: on chain the project is **deployed but closed** (no listing applied, no book open, enclave down), so P2 is scored
+in full, P3 is capped at half (15), P4 = 0 and gate L3 (74) applies. Points are earned only by what the public copy and
+public surfaces show; the private deployment record does not count.
+
+| Row | Max | Last (43, `49ca9db8`) | (a) Now | (b) After the 1.16 sync | (c) After launch | Why it moves |
+|---|---|---|---|---|---|---|
+| P1a | 5 | 4 | **5** | 5 | 5 | public CI green on `5bde253d`, 5 daily runs to 47775665127 (H); (b) needs green CI on the new tip |
+| P1b | 5 | 5 | 5 | 5 | 5 | own code, THIRD_PARTY.md (H) |
+| P1c | 5 | 3 | 3 | 3 | 3 | one big publish then increments (M); history cannot change |
+| P2a | 4 | 0 | 0 | **4** | 4 | (a) no public file names an address; README and /contracts say "Not deployed yet" (H). (b) deployment file plus the generated README table with explorer and Sourcify links |
+| P2b | 5 | 0 | 0 | **4** | 4 | 7/7 Sourcify `match` and 7/7 explorer-verified (M: Sourcify reports partial, exact is impossible with metadata off; the explorer gives no flag). (a) 0: not linked to the project publicly |
+| P2c | 6 | 0 | 0 | **4** | 6 | contracts only: runtime identical to the build (H). 6 needs a backend reporting the matching sha (MCP redeploy or `ENCLAVE_VERSION`) |
+| P3a | 12 | 0 | 0 | 0 | **8** | (c) team-run core flow on production with tx hashes; 12 needs an outside user |
+| P3b | 8 | 3 | 3 | 3 | 3 | home page still states Elysium spot and plain-language rules with no label (H, live page) |
+| P3c | 5 | 4 | 4 | 4 | 4 | no fixtures presented as live (M) |
+| P4a | 6 | 0 | 0 | 0 | 0 | closed-stage rule; (c) 0 until 5+ outside wallets in 30 days |
+| P4b | 4 | 0 | 0 | 0 | **2** | live and no metric published: 2 |
+| P5a | 6 | 4 | 4 | 4 | 4 | two home page lines (disputed spot check, kept); (b) holds only if README:11, SECURITY.md:3 and /contracts change from "Not deployed yet" in the same move |
+| P5b | 4 | 2 | 2 | 2 | 2 | status labels in README and SECURITY.md; missing on the home page |
+| P5c | 5 | 5 | 5 | 5 | 5 | no audit, partner or investor claim (H) |
+| P6 | 10 | 9 | 9 | 9 | 9 | floor(9.8), carried |
+| P7a | 2 | 1 | 1 | **2** | 2 | roles and holders published (SECURITY.md table) and the chain matches: Safe owner, 48 h delays (H once the addresses are public) |
+| P7b | 2 | 1 | 1 | **2** | 2 | 2-of-3 Safe of three distinct EOAs behind 48 h delays holds every admin role (H on chain; who holds each key is not visible on chain) |
+| P7c | 1 | 1 | 1 | 1 | 1 | `withdraw` owner-only, no pause (H) |
+
+Arithmetic (sum to one decimal, stage rules, then gates, then round):
+- **(a) now:** P1 13 + P2 0 + P3 (0+3+4) x 1.2 = 8.4 + P4 0 + P5 11 + P6 9 + P7 3 = **44.4 -> 44, Semi-LARP**. L3 (74)
+  applies, not binding; SCAM, L1, L2 clear. Change from 43: +1 (P1a, public CI now green on the synced launch commit).
+  The deployment itself earns nothing yet because no public surface links the addresses to the project.
+- **(b) after the 1.16 sync** (deploy record, README table regenerated, README/SECURITY.md/contracts-page status lines
+  updated, noindex removed, Telegram link, b03, green public CI; still closed): 13 + 12 + 8.4 + 0 + 11 + 9 + 5 =
+  **58.4 -> 58, Legit**. L3 (74) applies, not binding. The noindex removal, the Telegram link and b03 move no row.
+- **(c) after launch** (USDC and plans applied after 2026-12-09T13:15:56Z, enclave up, books open, team smoke test with
+  tx hashes, a backend reporting the launch sha): 13 + 14 + (8+3+4) x 1.2 = 18 + 2 + 11 + 9 + 5 = **72 -> 72, Legit**.
+  Live: no stage cap; L3 lifts (no open High, coverage 100%). Without the backend sha, P2c stays 4: **70, Legit**.
+- Coverage 100% of weight resolved in every column; about 25% rests on M evidence (P1c, P2b, P3c, P5a, P5b).
+
+### Path to Legit (ranked by points per hour)
+
+| # | Fix | Effort | Points | Running (a) | Proof we accept |
+|---|---|---|---|---|---|
+| 1 | In the 1.16 move: `python3 -I .github/scripts/readme-deployments.py --write` (the `--check` exits 1 on `d241ca55` today, so CI fails without it), and change README:11, SECURITY.md:3 and the site's /contracts page from "Not deployed yet" to "deployed 2026-12-07, opens <launch time>". Publishing addresses while those lines remain would cost P5a 1 per line | S | +14 (P2a 4, P2b 4, P2c 4, P7a 1, P7b 1) | 58 Legit | public README table with 7 explorer and Sourcify links; `--check` exit 0; green public CI on the new tip |
+| 2 | Redeploy the MCP at the 1.16 tip with the filled pin, so `sbr_version` reports the tip and `"deployed":true` (today it says `false` against a live deployment) | S | +2 (P2c 4 -> 6, M) | 60 | `sbr_version` sha equals the public tip |
+| 3 | Home page: label "Elysium spot" and the plain-language rules as planned or off at launch (owner's copy decision) | S | +10 (P5a +2, P5b +2, P3b 3 -> 8 = +6) | 70 | live page read shows the labels |
+| 4 | Launch: apply USDC and both plans after the ETA, open the books, run the core flow on production and publish the tx hashes | M | +11.6 (P3a +9.6, P4b +2) | 82 | tx hashes on 99901, open book id, health 200 |
+| 5 | Set `ENCLAVE_VERSION` to the launch sha in the enclave compose (alternative to 2, H) | S | +2 if 2 not done | | `/v1/health` version equals the tag |
+| 6 | Outside users (cannot be bought): 5+ wallets not funded by the team in 30 days, then 25+; an outside user's full flow | | +3 / +6 (P4a), +4.8 (P3a 8 -> 12) | | funding trace of each wallet |
+| 7 | Not reachable without a redeploy: P2b exact match (metadata is off by design; not worth a redeploy); P1c history | | +1, +2 | | |
+
+A run that reaches 75 (items 1 to 4 together) needs the step 9 independent check before it is published.
+This is an AI pass: a strong pre-audit signal, not a substitute for a human audit before large TVL. A good
+Legitimacy Score says nothing about token price or returns.
