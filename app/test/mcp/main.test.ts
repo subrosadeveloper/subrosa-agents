@@ -30,11 +30,12 @@ describe("mcp main", () => {
       const reader = p.stderr.getReader();
       let log = "";
       for (let i = 0; i < 100 && !log.includes("listening"); i++) { const { value, done } = await reader.read(); if (done) break; log += new TextDecoder().decode(value); }
-      expect(log).toContain("public keyless mode: chain 99901, 11 tools, no contracts pinned (NOT_DEPLOYED)");
+      expect(log).toContain("public keyless mode: chain 99901, 11 tools, contracts pinned");
       expect(log).toContain(`listening on 127.0.0.1:${port}`);
       const url = `http://127.0.0.1:${port}/mcp`;
       const r = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "sbr_vault", arguments: { vault: "0x0000000000000000000000000000000000000001" } } }) });
-      expect(((await r.json()) as any).result.structuredContent.error).toBe("NOT_DEPLOYED");
+      // contracts pinned since the 2026-12-07 deploy: the tool reaches the chain read, which fails on a dead RPC
+      expect(((await r.json()) as any).result.structuredContent.error).toBe("RPC_UNAVAILABLE");
       expect((await fetch(url, { headers: { accept: "text/event-stream" } })).status).toBe(405);
       const big = "x".repeat(70_000);
       expect((await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: `{"pad":"${big}"}` })).status).toBe(413);

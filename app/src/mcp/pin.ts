@@ -1,11 +1,19 @@
 // Pinned deployment for the hosted MCP server. It must stay EQUAL to the deployment record
-// app/deployments/<chainId>.json (test/mcp/config.test.ts). Before the Elysium deploy there is no 99901 record, so
-// the pin is empty and every deployment-using tool answers NOT_DEPLOYED. After the deploy (or a timelock change of a
+// app/deployments/<chainId>.json (test/mcp/config.test.ts). Filled from the Elysium deploy record of
+// 2026-12-07; with no record a chain's pin is empty and every deployment-using tool answers NOT_DEPLOYED. After a redeploy (or a timelock change of a
 // pinned address), copy the record's "addresses" map here in the same commit.
 import { getAddress, type Address } from "viem";
 
 export const PINNED: Record<number, Readonly<Record<string, Address>>> = {
-  99901: {},
+  99901: {
+    AgentRegistry: getAddress("0xA8e9B4760239E427DC04EBf8Bd8169c18353A3a0"),
+    AgentVaultFactory: getAddress("0x4405a152EA6c833C7Cc3cF04B6F91fb8372a9db1"),
+    AgentVaultImplementation: getAddress("0xe4EFb5f4e5D03FC7e89f362C0044b4fe77bECF89"),
+    ReceiptBoard: getAddress("0x521b69654607731258FD9e2A90479211bdcb514D"),
+    SubscriptionRouter: getAddress("0xC4d29176A0cB8771b184e0ec95BDbc194Dd0a456"),
+    UniswapV4Adapter: getAddress("0xd113A5b537618543118F317067EF15a2f96904F4"),
+    UniswapV3Adapter: getAddress("0x93d6AcF12a5e3416E12697b98c14f4D0317ab4c6"),
+  },
 };
 
 /** Chain facts the server states (docs/research/elysium-facts.md; USDC equals contracts/script/config/99901.json). */

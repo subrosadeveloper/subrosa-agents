@@ -4,7 +4,7 @@
 Proved for each project:
   - pinned commands (web: Vercel's Bun with the frozen lockfile; site: npm ci --ignore-scripts);
   - web is retired: every path redirects to the site dashboard;
-  - web sends X-Robots-Tag: noindex, nofollow on every path (pre-launch; it comes off at launch);
+  - web sends no X-Robots-Tag noindex (it came off at launch, 2026-12-07);
   - no ignoreCommand: every commit builds. Vercel compares with the last attempted deploy, so a skipped commit hid
     earlier changes for good (2026-11-28).
   python3 -I .github/scripts/vercel/test_vercel_json.py
@@ -46,10 +46,8 @@ def main():
     check(any(r.get("source") == "/:path*" and r.get("destination") == "https://subrosa-agents.com/dashboard/" and r.get("permanent")
               for r in web.get("redirects", [])) and not web.get("rewrites"),
           "web: retired, every path redirects to https://subrosa-agents.com/dashboard/ (owner 2026-11-29)")
-    robots = [h for blk in web.get("headers", []) if blk.get("source") == "/(.*)" for h in blk.get("headers", [])
-              if h.get("key") == "X-Robots-Tag"]
-    check(len(robots) == 1 and robots[0].get("value") == "noindex, nofollow",
-          "web: X-Robots-Tag noindex, nofollow on every path (pre-launch)")
+    robots = [h for blk in web.get("headers", []) for h in blk.get("headers", []) if h.get("key") == "X-Robots-Tag"]
+    check(not robots, "web: no X-Robots-Tag noindex (removed at launch, 2026-12-07)")
     check(site.get("installCommand", "").startswith("npm ci --ignore-scripts"), "site: install is npm ci --ignore-scripts")
 
     # The glass workspace app (../web) ships inside the site build (owner 2026-11-30: the new dashboard replaces the
