@@ -70,7 +70,7 @@ export const siteConfig = {
    * The site's real X/Twitter handle (`"@acme"`), or `undefined` — the
    * generator then omits the tags. Never invent one: it tags a stranger.
    */
-  twitterHandle: undefined as string | undefined,
+  twitterHandle: "@Subrosaprotocol" as string | undefined,
   /** Author / creator / publisher — the brand, not the agency. */
   author: "Subrosa Agents",
   /** Browser theme-color (address bar / PWA) — the brand's ground. */

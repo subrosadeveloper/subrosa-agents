@@ -267,7 +267,7 @@ export const footer = {
   tagline: "Private agents for public markets",
   social: [
     { label: "GitHub", href: "https://github.com/subrosadeveloper/subrosa-agents" },
-    { label: "X", href: "#social" },
+    { label: "X", href: "https://x.com/Subrosaprotocol" },
     { label: "Telegram", href: "https://t.me/subrosaelysium" },
   ] satisfies NavLink[],
   columns: [
