@@ -80,10 +80,12 @@ Still open on launch day (the 2026-12-01 dry run found them; nothing here closes
   (`ENCLAVE_EDGE_SECRET_SHA256` to the enclave, `STATEMENTS_CORS_ORIGINS` to the reporter), before that pin:
   `b493bed931be5b1a01b3814f9fcf86dfded4b968749b57948363872d92c3ab0e` (`bash app/scripts/enclave/app-compose.sh --check`;
   was `8a7ffc4d...` before D84, `5626014a...` before D83).
-- Pinned 2026-12-01: image `ghcr.io/subrosadeveloper/subrosa-enclave@sha256:977b7890f51f2c3e24c68a3f0d11385a42740f83c1bdc30fb069b933e59c063e`,
-  built linux/amd64 by `.github/workflows/enclave-image.yml` on the public repo (run 46702225812, public commit 868ab1c,
-  the sync of private ccd58df7; the image holds only app/package.json, bun.lock, tsconfig, app/src and sdk/src).
-  Compose hash after the pin: `a5b2779d71721dd6e439c4315a72633d6e49ac64341c9c7366a149aecf99f855`.
+- Pinned 2026-12-07: image `ghcr.io/subrosadeveloper/subrosa-enclave@sha256:a9c4068fd04eaef3fa2828d14771e1ee376d84fcb3925bc5a76e4489c1999fae`,
+  built linux/amd64 by `.github/workflows/enclave-image.yml` on the public repo (run 47852689531, public commit 69ef06f,
+  the sync of private 0a1ec146; the image holds app/package.json, bun.lock, tsconfig, app/src, sdk/src and
+  app/deployments). Compose hash after the pin: `c890f961e86c60c742934975bf042c42d54d6f128be2b54c945e47c66df14bd4`.
+  A local amd64 build of the same tree gives a different digest: the pin always comes from this workflow.
+  Before: 977b7890 (2026-12-01, public 868ab1c), compose hash a5b2779d.
   `PHALA_IMAGE_REPO=ghcr.io/subrosadeveloper/subrosa-enclave`.
 
 Steps:

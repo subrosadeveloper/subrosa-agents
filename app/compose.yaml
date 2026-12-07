@@ -14,7 +14,7 @@ services:
     # FS-2: the image is named by digest, never by tag. app/scripts/enclave/build.sh rebuilds it from this repo (the build
     # is reproducible), `--check` refuses a digest that differs from this line and `--pin` rewrites it. The name has no
     # registry yet: a real host needs <registry>/subrosa-enclave@sha256:... of the linux/amd64 build (README).
-    image: subrosa-enclave@sha256:977b7890f51f2c3e24c68a3f0d11385a42740f83c1bdc30fb069b933e59c063e
+    image: subrosa-enclave@sha256:a9c4068fd04eaef3fa2828d14771e1ee376d84fcb3925bc5a76e4489c1999fae
     read_only: true
     user: "1000:1000"
     cap_drop: [ALL]
@@ -70,7 +70,7 @@ services:
     restart: unless-stopped
   keeper:
     # W1.5 intent signer (D47): holds the keeper key only; W1 derives it and submits nothing
-    image: subrosa-enclave@sha256:977b7890f51f2c3e24c68a3f0d11385a42740f83c1bdc30fb069b933e59c063e
+    image: subrosa-enclave@sha256:a9c4068fd04eaef3fa2828d14771e1ee376d84fcb3925bc5a76e4489c1999fae
     read_only: true
     user: "1000:1000"
     cap_drop: [ALL]
@@ -88,7 +88,7 @@ services:
     restart: unless-stopped
   reporter:
     # ReceiptBoard reporter (the statements job): holds the reporter key only
-    image: subrosa-enclave@sha256:977b7890f51f2c3e24c68a3f0d11385a42740f83c1bdc30fb069b933e59c063e
+    image: subrosa-enclave@sha256:a9c4068fd04eaef3fa2828d14771e1ee376d84fcb3925bc5a76e4489c1999fae
     read_only: true
     user: "1000:1000"
     cap_drop: [ALL]
