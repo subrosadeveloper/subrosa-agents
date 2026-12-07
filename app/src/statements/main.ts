@@ -49,6 +49,9 @@ export async function start(env: Record<string, string | undefined> = processEnv
   // the reporter container: it may derive the reporter key, never the agent root or the keeper key (keyroles.ts)
   const sealer = bindKeyRole(await makeSealer(c), keyRole(env.ENCLAVE_KEY_ROLE, "reporter"));
   const reporter = await reporterSigner(sealer);
+  // launch stage 1: the public reporter address, logged before any chain read so the owner can read it from the CVM
+  // logs and open the receipt books with it while this service still refuses (no book yet). Never a key.
+  console.log(`statements reporter=${reporter.address}`);
   const fromEnv = claimReaderFromEnv(env, sealer, "reporter");
   const read = claims ?? fromEnv?.read; // AV2-I4: the weekly gate reads the chain, not "nobody"
   const board = new Board(loadDeployments(c.STATEMENTS_CHAIN_ID, c.STATEMENTS_DEPLOYMENTS_DIR).ReceiptBoard, c.STATEMENTS_RPC_URL);
