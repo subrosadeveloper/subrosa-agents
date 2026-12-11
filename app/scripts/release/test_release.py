@@ -41,13 +41,21 @@ class T(unittest.TestCase):
         self.assertEqual(s["slots"][71]["at"], "2026-12-04T14:00:00Z")
 
     def test_not_armed_without_flag_and_env(self):
-        # the real flag is a fixed root path; on a dev machine or in tests it never exists
-        self.assertFalse(os.path.exists(R.REAL_FLAG))
-        with self.assertRaises(R.Refused):
-            R.guard()
-        os.environ[R.ARM_ENV] = "1"
-        with self.assertRaises(R.Refused):
-            R.guard()
+        # the real flag is a fixed root path that exists on the armed box (the public gate runs there), so the guard is
+        # proven against a flag path that does not exist; the fixed path itself is checked by test_real_flag_path_fixed
+        real = R.REAL_FLAG
+        try:
+            R.REAL_FLAG = os.path.join(tempfile.mkdtemp(), "ALLOW_REAL_RELEASE")
+            with self.assertRaises(R.Refused):
+                R.guard()
+            os.environ[R.ARM_ENV] = "1"
+            with self.assertRaises(R.Refused):
+                R.guard()
+        finally:
+            R.REAL_FLAG = real
+
+    def test_real_flag_path_fixed(self):
+        self.assertEqual(R.REAL_FLAG, "/etc/subrosa-release/ALLOW_REAL_RELEASE")
 
     def test_local_targets(self):
         for ok in ("/srv/x.git", "file:///srv/x.git", "http://127.0.0.1:48810", "http://localhost:48810/x"):

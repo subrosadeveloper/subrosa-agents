@@ -9,7 +9,7 @@ it into rules, and an agent key trades inside those rules from an enclave. The p
 into a template by a model in the enclave) is built, but no model provider is chosen in this build, so it answers
 `llm_provider_unset` and you pick a template. The agent key can never withdraw: only the owner takes funds out, at any time, with one signature and
 no pause, registry check or delay of ours. Deployed on Elysium on 2026-12-07 (addresses below, verified on Sourcify);
-opens 2026-12-10 18:00 UTC. No external audit has been done.
+opens 2026-12-11 19:00 UTC. No external audit has been done.
 
 If Elysium's sequencer will not take your exit transactions, there is a slower route around it through the HyperEVM
 delayed inbox (forced inclusion, about 24 hours): see SECURITY.md "If Elysium will not take your transactions", or run

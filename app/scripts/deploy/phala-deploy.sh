@@ -45,6 +45,7 @@ CURL="${PHALA_CURL:-/usr/bin/curl}"
 JQ=/usr/bin/jq
 SHASUM=/usr/bin/shasum
 STAT=/usr/bin/stat
+filemode() { if [ "$(uname -s)" = Darwin ]; then $STAT -f %Lp "$1"; else $STAT -c %a "$1"; fi; }
 SED=/usr/bin/sed
 AWK=/usr/bin/awk
 GREP=/usr/bin/grep
@@ -289,7 +290,7 @@ fi
 if [ ! -f "$OP_ENV" ]; then
   block "no operator env at $OP_ENV (mode 600; keys: ENCLAVE_OPERATOR_TOKEN_SHA256 ENCLAVE_BOT_TOKEN_SHA256 ENCLAVE_EDGE_SECRET_SHA256 REGION_* STATEMENTS_RPC_URL STATEMENTS_DATABASE_URL ENCLAVE_MAINNET_PROOFS_JSON)"
 else
-  [ "$($STAT -f %Lp "$OP_ENV")" = 600 ] || block "operator env $OP_ENV must be mode 600 (chmod 600 it)"
+  [ "$(filemode "$OP_ENV")" = 600 ] || block "operator env $OP_ENV must be mode 600 (chmod 600 it)"
   [ -O "$OP_ENV" ] || block "operator env $OP_ENV is not owned by this user"
   n=0
   while IFS= read -r line || [ -n "$line" ]; do

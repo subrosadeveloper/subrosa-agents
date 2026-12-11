@@ -1,6 +1,6 @@
 # Security
 
-Subrosa is deployed on Elysium since 2026-12-07 (opens 2026-12-10 18:00 UTC) and has no external audit. It runs on Elysium (chain 99901, testnet 99801; gas in HYPE, the
+Subrosa is deployed on Elysium since 2026-12-07 (opens 2026-12-11 19:00 UTC) and has no external audit. It runs on Elysium (chain 99901, testnet 99801; gas in HYPE, the
 vault holds USDC) and trades Hyperliquid perps and HIP-3 markets.
 
 Trust layers, strongest first: your wallet (the exit is never gated); Hyperliquid's own agent limits (an agent key

@@ -26,6 +26,8 @@ BOT_HASH="bb$(printf '%062d' 9)"
 EDGE_HASH="ee$(printf '%062d' 5)"
 
 BIN="$WORK/bin"; STATE="$WORK/stub"; mkdir -p "$BIN" "$STATE"
+# file mode, portable: BSD stat on macOS, GNU stat on Linux (the public gate runs on the Linux box)
+if [ "$(uname -s)" = Darwin ]; then STATMODE="/usr/bin/stat -f %Lp"; else STATMODE="/usr/bin/stat -c %a"; fi
 cat > "$BIN/npx" <<EOF
 #!/bin/bash
 [ "\$1" = "-y" ] && [ "\$2" = "phala@$PIN" ] || { echo "stub: unpinned call" >&2; exit 97; }
@@ -41,7 +43,7 @@ case "\$1 \${2:-}" in
               touch "$STATE/deployed"; echo "CVM created"; exit 0 ;;
   "envs encrypt") f=""; while [ \$# -gt 0 ]; do [ "\$1" = "-e" ] && f="\$2"; shift; done
                   [ -f "\$f" ] || { echo "stub: no env file" >&2; exit 2; }
-                  [ "\$(/usr/bin/stat -f %Lp "\$f")" = 600 ] || { echo "stub: env file not 600" >&2; exit 2; }
+                  [ "\$($STATMODE "\$f")" = 600 ] || { echo "stub: env file not 600" >&2; exit 2; }
                   printf 'e1e2e3e4'; exit 0 ;;
   "envs update") touch "$STATE/env-updated"; echo "updated"; exit 0 ;;
   "cvms get") [ -f "$STATE/deployed" ] || { echo "CVM not found" >&2; exit 1; }
@@ -121,7 +123,7 @@ grep -q "DRY RUN" "$WORK/out-dry.txt" || fail "no DRY RUN line"
 grep -q '0.116' "$WORK/out-dry.txt" || fail "hourly cost missing"
 [ "$(grep -vc '^status' "$STATE/argv.log")" = 0 ] || fail "dry run called more than status: $(cat "$STATE/argv.log")"
 SEALED="$WORK/phala/99901.sealed.env"
-[ "$(/usr/bin/stat -f %Lp "$SEALED")" = 600 ] || fail "sealed env is not mode 600"
+[ "$($STATMODE "$SEALED")" = 600 ] || fail "sealed env is not mode 600"
 for k in NET STATEMENTS_CHAIN_ID STATEMENTS_BOOK_ID STATEMENTS_BOOK_OPENED ENCLAVE_OPERATOR_TOKEN_SHA256 STATEMENTS_DATABASE_URL ENCLAVE_MAINNET_PROOFS_JSON; do
   grep -q "^$k=" "$SEALED" || fail "sealed env lacks $k"
 done
@@ -160,7 +162,8 @@ setup_inputs; /usr/bin/grep -v '^ENCLAVE_EDGE_SECRET_SHA256=' "$EDGE_OPF" > "$ED
 run "$WORK/out-edge-none.txt" && fail "mainnet without the edge hash passed"
 grep -q 'ENCLAVE_EDGE_SECRET_SHA256 must be the sha256' "$WORK/out-edge-none.txt" || fail "missing edge hash not named: $(cat "$WORK/out-edge-none.txt")"
 [ ! -f "$WORK/phala/99901.sealed.env" ] || fail "a sealed env was written without the edge hash"
-setup_inputs; /usr/bin/sed -i '' "s/^ENCLAVE_EDGE_SECRET_SHA256=.*/ENCLAVE_EDGE_SECRET_SHA256=${RPC_MARK}/" "$EDGE_OPF"
+setup_inputs; /usr/bin/sed "s/^ENCLAVE_EDGE_SECRET_SHA256=.*/ENCLAVE_EDGE_SECRET_SHA256=${RPC_MARK}/" "$EDGE_OPF" > "$EDGE_OPF.new" \
+  && cat "$EDGE_OPF.new" > "$EDGE_OPF" && rm -f "$EDGE_OPF.new"   # portable in-place edit that keeps the file's 600 mode
 run "$WORK/out-edge-bad.txt" && fail "a malformed edge hash passed"
 grep -q 'ENCLAVE_EDGE_SECRET_SHA256' "$WORK/out-edge-bad.txt" || fail "malformed edge hash not named"
 NOEDGE="$WORK/compose-noedge.yaml"

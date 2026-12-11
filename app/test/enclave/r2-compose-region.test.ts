@@ -63,6 +63,7 @@ describe("r2-r2_enclave-03 compose forwards the region settings", () => {
     const port = 20000 + Math.floor(Math.random() * 20000);
     const env = { ...composeEnv({}), ...imageEnv(port), ENCLAVE_JOBS: "api" };
     await expect(start(env)).rejects.toThrow(/region gate closed to everyone/);
-    await expect(start({ ...env, REGION_CLOSED: "1" }).then((s) => { s.stop(); return "up"; })).resolves.toBe("up");
+    const port2 = port === 39999 ? 20000 : port + 1; // a fresh port: the refused boot above may still hold the first
+    await expect(start({ ...env, ...imageEnv(port2), REGION_CLOSED: "1" }).then((s) => { s.stop(); return "up"; })).resolves.toBe("up");
   }, 60_000);
 });
